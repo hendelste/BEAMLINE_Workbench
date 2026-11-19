@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beamline-workbench"
+version = "0.210"
+description = "RML-based RAY beamline scans with a Python API and desktop interface"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy", "matplotlib"]
+
+[project.optional-dependencies]
+survey = ["scipy"]
+monitoring = ["psutil"]
+all = ["scipy", "psutil"]
+
+[project.scripts]
+beamline-workbench = "beamline_workbench._application:main"
+
+[tool.setuptools]
+packages = ["beamline_workbench"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+beamline_workbench = ["data/*"]
