@@ -1,19 +1,19 @@
 # BEAMLINE Workbench 0.600
 
-Desktop-Anwendung zur Analyse von Synchrotron-Beamlines aus RML-Dateien. Die Workbench berechnet die Strahlführung, spektrale Transmission und Auflösung sowie die thermische Belastung optischer Elemente. **Internal** ist der Standardtracer. **RAY-UI** kann separat installiert und als Tracer ausgewählt werden.
+Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
 
-## Funktionen
+## Features
 
-- **Side view** zeigt die RML-Geometrie, getracete Strahlen mit RMS-Divergenz oder eine Präsentationsgrafik mit schematischer Strahlhülle und Weglängenskala. Die Präsentationsansicht lässt sich im Format 16:9 als PNG, PDF oder SVG exportieren.
-- **Source**, **Energy curves** und **Energy/c maps** zeigen Quellenstrahlung, Transmission, Fluss am Experiment, Auflösung und Spotgröße.
-- **Heatload** berechnet absorbierte Leistung und Leistungsdichte. **Cooling & deformation** berechnet Temperatur und thermoelastische Verformung per FEM. **Beam comparison** vergleicht bei einem Betriebspunkt Fokus, Spotposition, Photonenspektrum und Auflösung mit und ohne Verformung. Beide Traces verwenden dieselben Startsamples aus dem Breitbandspektrum.
-- **Broadband** zeigt Spektren und Footprints entlang der Beamline.
+- **Side view** shows the RML geometry, traced rays with RMS divergence, or a schematic with a beam envelope and a path-length scale. Export the schematic as a 16:9 PNG, PDF, or SVG.
+- **Source**, **Energy curves**, and **Energy/c maps** show source radiation, transmission, flux at the sample, resolving power, and spot size.
+- **Heatload** calculates absorbed power and power density. **Cooling & deformation** uses finite element analysis to calculate temperature and thermoelastic deformation. **Beam comparison** compares the focus, spot position, photon spectrum, and resolving power at one operating point with and without deformation. Both traces use the same initial broadband ray samples.
+- **Broadband** shows spectra and footprints along the beamline.
 
-## Installation und Start
+## Installation and launch
 
-Vorausgesetzt wird Python ab Version 3.10 mit Tkinter. Führe die Befehle im Projektordner aus. Der Zusatz `[cooling]` installiert `scikit-fem` für die FEM-Kühlungsrechnung und den Vergleich mit Verformung. Für die übrigen Funktionen genügt `pip install -e .` im gewählten Python-Environment.
+The Workbench requires Python 3.10 or later with Tkinter. Run the commands from the project directory. The `[cooling]` extra installs `scikit-fem` for finite element calculations and beam comparisons with deformation. For the other features, `pip install -e .` is sufficient in your chosen Python environment.
 
-**Windows mit PowerShell**
+**Windows with PowerShell**
 
 ```powershell
 py -3 -m venv .venv
@@ -21,9 +21,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe beamline_workbench_v0600.py --rml files/ENERGIZE_SH.rml
 ```
 
-**Ubuntu oder Debian**
+**Ubuntu or Debian**
 
-Installiere bei Bedarf `python3-venv` und `python3-tk` über die Paketverwaltung.
+Install `python3-venv` and `python3-tk` through your package manager if needed.
 
 ```bash
 python3 -m venv .venv
@@ -31,22 +31,22 @@ python3 -m venv .venv
 .venv/bin/python beamline_workbench_v0600.py --rml files/ENERGIZE_SH.rml
 ```
 
-### RAY-UI einrichten
+### Set up RAY-UI
 
-Installiere RAY-UI separat, wenn du den externen Tracer verwenden möchtest. Wähle unter **Settings → Files** den Launcher oder übergib ihn beim Start mit `--ray`. Unter Windows ist das `rayui-background.exe`, unter Linux `rayui-background` oder der mitgelieferte Wrapper `rayui.sh`. Bei einer Linux-Installation mit Wrapper stellt dieser die mitgelieferten Bibliotheken bereit.
+Install RAY-UI separately to use the external tracer. Select its launcher under **Settings → Files**, or pass it at startup with `--ray`. Use `rayui-background.exe` on Windows. On Linux, use `rayui-background` or the supplied `rayui.sh` wrapper, which configures the bundled libraries.
 
-### Beispiel mit ENERGIZE
+### Try ENERGIZE
 
-Öffne **Side view**, wähle **Internal** und rechne mit **Trace beam** bei **800 eV** und **c = 1,5**. Die Ansicht wechselt zu **Traced rays**. Für eine Foliengrafik wähle unter **Beam display** die Ansicht **Schematic** und klicke auf **Export figure**. **Tab help · F1** zeigt die Kurzhilfe zum aktiven Reiter.
+Open **Side view**, select **Internal**, and click **Trace beam** at **800 eV** and **c = 1.5**. The display switches to **Traced rays**. To create a figure for a slide, select **Schematic** under **Beam display** and click **Export figure**. Press **F1** to see help for the active tab.
 
-## Ergebnisse und Tests
+## Results and tests
 
-Den Ausgabeordner stellst du unter **Settings → Files** oder per `--output` ein. Standardmäßig liegt er unter `results/`. Git ignoriert `results/` und `beamline_results/`. Mit **Open saved result…** kannst du lokale Ergebnisdateien erneut öffnen.
+Set the output directory under **Settings → Files** or with `--output`. The default directory is `results/`. Git ignores both `results/` and `beamline_results/`. Use **Open saved result…** to reopen local result files.
 
-Die automatisierten Tests startest du mit dem Python-Interpreter aus dem Workbench-Environment.
+Run the automated tests with the Python interpreter from the Workbench environment.
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Für die Integration mit RAY-UI gibt es zusätzlich [validate_workbench_v0600.py](validate_workbench_v0600.py) und einen [Docker-Test für Ubuntu 24.04](tests/ubuntu/Dockerfile). Hinweise zur Herkunft der eingebetteten optischen Materialdaten stehen im [Quelltext](beamline_workbench_v0600.py).
+To check the RAY-UI integration, use [validate_workbench_v0600.py](validate_workbench_v0600.py) or the [Docker test for Ubuntu 24.04](tests/ubuntu/Dockerfile). The [source file](beamline_workbench_v0600.py) documents the provenance of the embedded optical material data.
