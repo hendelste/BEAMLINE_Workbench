@@ -1,0 +1,169 @@
+"""Read and write Workbench result bundles and tabular exports."""
+import copy as _statistics_copy
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+import numpy as np
+
+from .json_io import _atomic_json
+
+
+def _safe_stem(text: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_.")
+    return value or "beamline"
+
+RESULT_FIELDS=('source_flux','transmission_percent','beamline_flux','resolving_power','spot_hor_um',
+               'spot_ver_um','axuv_current_A','gaasp_current_A','auplate_current_A')
+DERIVED_MAP_FIELDS=('grating_efficiency_percent','premirror_reflectivity_percent')
+SAVED_FIELD_NAMES=(*RESULT_FIELDS,*DERIVED_MAP_FIELDS)
+
+def _json_native(value):
+    if isinstance(value,dict): return {str(k):_json_native(v) for k,v in value.items()}
+    if isinstance(value,(list,tuple,set)): return [_json_native(v) for v in value]
+    if isinstance(value,Path): return str(value)
+    if isinstance(value,np.ndarray): return value.tolist()
+    if isinstance(value,np.generic): return value.item()
+    return value
+
+def save_result(bundle,directory):
+    directory=Path(directory).expanduser().resolve(); directory.mkdir(parents=True,exist_ok=True)
+    stem=_safe_stem(Path(bundle['metadata']['config']['rml_path']).stem)
+    path=directory/f"beamline_{stem}_{bundle['metadata']['mode'].lower()}_{bundle['metadata']['optics_mode']}.npz"
+    metadata={key:_json_native(bundle.get(key)) for key in ('metadata','validation','exact_values')}
+    arrays={key:np.asarray(bundle[key]) for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
+    field_names=[key for key in SAVED_FIELD_NAMES if key in bundle.get('fields',{})]
+    arrays.update({f'field_{key}':np.asarray(bundle['fields'][key]) for key in field_names})
+    arrays['document_json']=np.asarray(json.dumps(metadata,ensure_ascii=False,allow_nan=True))
+    temporary=path.with_name(path.name+'.tmp')
+    with temporary.open('wb') as handle: np.savez_compressed(handle,**arrays)
+    os.replace(temporary,path)
+    _atomic_json(path.with_suffix('.json'),metadata)
+    _export_scan_csv(bundle,path.with_suffix('.csv'))
+    return str(path)
+
+def load_result(path):
+    path=Path(path).expanduser().resolve()
+    if path.is_dir():
+        matches=sorted(path.glob('beamline_*.npz'),key=lambda p:p.stat().st_mtime)
+        if not matches: raise FileNotFoundError('No saved result bundle in directory.')
+        if len(matches)>1: raise ValueError('Several result bundles found; select the .npz file explicitly.')
+        path=matches[0]
+    with np.load(path,allow_pickle=False) as archive:
+        result={key:archive[key].copy() for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
+        field_names=[key[len('field_'):] for key in archive.files if key.startswith('field_')]
+        result['fields']={field:archive['field_'+field].copy() for field in field_names}
+        result.update(json.loads(str(archive['document_json'].item())))
+    shape=(len(result['c_values']),len(result['energies']))
+    if not set(RESULT_FIELDS)<=set(result['fields']):
+        raise ValueError('Saved result is missing required result fields.')
+    if any(matrix.shape!=shape for matrix in result['fields'].values()): raise ValueError('Saved result grid dimensions are inconsistent.')
+    if result['harmonic'].shape!=(shape[1],): raise ValueError('Saved harmonic grid is inconsistent.')
+    for key in ('exact_mask','validation_mask','allowed_mask','uncertainty'):
+        if result[key].shape!=shape: raise ValueError(f'Saved {key} dimensions are inconsistent.')
+    return result
+
+def _export_scan_csv(bundle,path):
+    import csv
+    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    if bundle.get('metadata',{}).get('thermal_comparison'):
+        point=bundle['metadata']['experiment_point']
+        fields=('centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
+                'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power')
+        with path.open('w',encoding='utf-8',newline='') as handle:
+            writer=csv.writer(handle)
+            writer.writerow(('trace','energy_eV','c','harmonic',*fields))
+            for name,metrics in point['metrics'].items():
+                writer.writerow((name,point['energy'],point['cff'],point['harmonic'],
+                                 *[metrics.get(field) for field in fields]))
+            delta=point['thermal']['delta']
+            writer.writerow(('Change (with - without)',point['energy'],point['cff'],point['harmonic'],
+                             *[delta.get(field) for field in fields]))
+        return str(path.resolve())
+    partial=bool(bundle.get('metadata',{}).get('partial') or bundle.get('metadata',{}).get('preview'))
+    statistics=_statistics_cells(bundle)
+    energy_only=_energy_only_result(bundle)
+    with path.open('w',encoding='utf-8',newline='') as handle:
+        writer=csv.writer(handle)
+        field_names=[name for name in SAVED_FIELD_NAMES if name in bundle.get('fields',{})]
+        writer.writerow(['energy_eV',*([] if energy_only else ['c']),'harmonic','origin',*field_names,'sampling_indicator',*STATISTICS_EXPORT_FIELDS])
+        for row,c_value in enumerate(bundle['c_values']):
+            for column,energy in enumerate(bundle['energies']):
+                origin=('unavailable' if not bundle['allowed_mask'][row,column] else
+                        'validation-exact' if bundle['validation_mask'][row,column] else
+                        'exact' if bundle['exact_mask'][row,column] else
+                        'provisional-survey' if partial and bundle.get('metadata',{}).get('preview_model')=='provisional-survey' and np.isfinite(bundle['fields']['beamline_flux'][row,column]) else
+                        'pending' if partial else 'surrogate')
+                recorded=statistics.get((row,column),{})
+                extra=[]
+                for name in STATISTICS_EXPORT_FIELDS:
+                    value=recorded.get(name)
+                    if isinstance(value,(dict,list)):value=json.dumps(value,sort_keys=True,allow_nan=True)
+                    extra.append(value)
+                writer.writerow([float(energy),*([] if energy_only else [float(c_value)]),int(bundle['harmonic'][column]),origin,
+                    *[float(bundle['fields'][field][row,column]) for field in field_names],
+                    float(bundle['uncertainty'][row,column]),*extra])
+    return str(path.resolve())
+
+STATISTICS_EXPORT_FIELDS = ('actual_number_rays','launched_rays_total',
+    'sample_incoming_rays','sample_outgoing_rays','count_relative_error','flux_relative_error',
+    'effective_sample_size','statistics_basis','statistics_status','adaptive_passes',
+    'quality_target_met','metric_relative_change','zero_hit_probability_upper95',
+    'adaptive_settings','adaptive_trace_history')
+
+def _plot_grid(bundle):
+    energies = np.asarray(bundle['energies'], dtype=float)
+    c_values = np.asarray(bundle['c_values'], dtype=float)
+    if energies.ndim != 1 or c_values.ndim != 1 or not energies.size or not c_values.size:
+        raise ValueError('The result does not contain a valid energy/c grid.')
+    if not np.all(np.isfinite(energies)) or not np.all(np.isfinite(c_values)):
+        raise ValueError('Energy and c coordinates must be finite.')
+    return energies, c_values
+
+def _energy_only_result(bundle):
+    metadata=bundle.get('metadata') or {}
+    return metadata.get('scan_axis')=='energy' or metadata.get('monochromator_type')=='DCM'
+
+def _statistics_recorded(row):
+    return any(row.get(key) is not None for key in
+        ('actual_number_rays','launched_rays_total','sample_incoming_rays','sample_outgoing_rays',
+         'flux_relative_error','count_relative_error','effective_sample_size'))
+
+def statistics_rows(bundle):
+    """Detached exact-point rows; uncertainties retain their stored fractions."""
+    rows=[]
+    for value in bundle.get('exact_values') or []:
+        if not isinstance(value,dict):continue
+        row=_statistics_copy.deepcopy(value)
+        row['c_applicable']=not _energy_only_result(bundle)
+        available=_statistics_recorded(row)
+        row['statistics_available']=available
+        if not available:
+            # Earlier result files did not record statistics. Dataclass defaults
+            # in a reused old cache do not turn those into measured pass counts.
+            row['adaptive_passes']=None;row['quality_target_met']=None
+            row['statistics_status']=row.get('statistics_status') or 'not_recorded'
+        rows.append(row)
+    return rows
+
+def _statistics_cells(bundle):
+    energy,c_values=_plot_grid(bundle);shape=(len(c_values),len(energy))
+    allowed=np.asarray(bundle.get('allowed_mask',np.ones(shape)),dtype=bool)
+    exact=np.asarray(bundle.get('exact_mask',np.ones(shape)),dtype=bool)
+    harmonic=np.asarray(bundle.get('harmonic',np.zeros(len(energy))),dtype=int)
+    energies={round(float(v),9):i for i,v in enumerate(energy)}
+    factors={round(float(v),9):i for i,v in enumerate(c_values)}
+    cells={}
+    for row in statistics_rows(bundle):
+        try:
+            r=factors.get(round(float(row.get('cff',row.get('c'))),9))
+            c=energies.get(round(float(row['energy_eV']),9))
+            if r is None or c is None or not allowed[r,c] or not exact[r,c]:continue
+            selected=int(harmonic[c]) if harmonic.shape==energy.shape else None
+            actual=row.get('harmonic')
+            actual=-1 if actual is None else int(actual)
+            if selected is not None and ((selected>0 and actual!=selected) or (selected<=0 and actual>0)):continue
+            cells[r,c]=row
+        except (TypeError,ValueError,KeyError,OverflowError):continue
+    return cells

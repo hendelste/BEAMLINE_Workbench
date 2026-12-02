@@ -1,0 +1,841 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<lab>
+ <version>1.16</version>
+ <beamline>
+  <object name="Gaussian Undulator" type="Gaussian Undulator" uuid="09b2e5df-fec3-42b2-a843-8324b467065e">
+   <param id="numberRays" enabled="T">200000</param>
+   <param id="acceleratorDataSource" comment="by data file" enabled="T">1</param>
+   <param id="acceleratorName" comment="BESSY II" enabled="T">0</param>
+   <param id="operatingMode" comment="Multi Bunches 300 mA" enabled="T">1</param>
+   <param id="insertionDeviceDataSource" comment="by data file" enabled="T">1</param>
+   <param id="insertionDeviceName" comment="CPMU17" enabled="T">0</param>
+   <param id="segmentName" comment="S12L" enabled="T">11</param>
+   <param id="twissParametersName" comment="MCPMU17_MID" auto="T" enabled="T">8</param>
+   <param id="acceleratorDataFile" enabled="F">BESSY_II.json</param>
+   <param id="acceleratorDataVersion" enabled="F">2.0 (bessy2reflat 0.5.0)</param>
+   <param id="displayAcceleratorParameters" comment="no" enabled="T">0</param>
+   <param id="electronEnergy" unit="GeV" auto="T" enabled="T">1.7185</param>
+   <param id="electronEnergySpread" auto="T" enabled="T">0.00070462</param>
+   <param id="ringCurrent" unit="mA" auto="T" enabled="T">300</param>
+   <param id="naturalEmittance" unit="m.rad" auto="T" enabled="T">7.642080000000001e-09</param>
+   <param id="couplingConstant" auto="T" enabled="T">0.015953</param>
+   <param id="epsilonX" unit="m.rad">7.52208e-09</param>
+   <param id="epsilonY" unit="m.rad">1.2e-10</param>
+   <param id="betaX" unit="m" auto="T" enabled="T">4.43192</param>
+   <param id="alphaX" auto="T" enabled="T">2.13249</param>
+   <param id="etaX" unit="m" auto="T" enabled="T">-0.00333</param>
+   <param id="etaSx" unit="m" auto="T" enabled="T">-0.00119</param>
+   <param id="betaY" unit="m" auto="T" enabled="T">1.20728</param>
+   <param id="alphaY" auto="T" enabled="T">0.10855</param>
+   <param id="etaY" unit="m" auto="T" enabled="T">0</param>
+   <param id="etaSy" auto="T" enabled="T">0</param>
+   <param id="electronDistributionType" comment="derived by accelerator parameters" enabled="T">1</param>
+   <param id="electronSigmaX" unit="µm" enabled="F">182.6000094160039</param>
+   <param id="electronSigmaXs" unit="µrad" enabled="F">97.03723813774022</param>
+   <param id="electronSigmaY" unit="µm" enabled="F">12.03633223610681</param>
+   <param id="electronSigmaYs" unit="µrad" enabled="F">10.02835898320327</param>
+   <param id="undulatorType" comment="horizontal" auto="T" enabled="T">0</param>
+   <param id="undulatorInclinationAngle" unit="°" enabled="T">45</param>
+   <param id="undulatorEllipticityRatio" enabled="T">1</param>
+   <param id="undulatorFieldPhase" unit="°" enabled="T">90</param>
+   <param id="undulatorPeriodLength" unit="mm" auto="F" enabled="T">20</param>
+   <param id="undulatorNumberOfPeriods" auto="F" enabled="T">73</param>
+   <param id="undulatorEndCorrectionMagnet" comment="no" enabled="T">0</param>
+   <param id="effectiveNumberOfPeriods">73</param>
+   <param id="undulatorMinimalEnergyAt1stHarmonic" unit="eV" auto="F" enabled="T">425</param>
+   <param id="undulatorHarmonic" enabled="T">1</param>
+   <param id="undulatorLength" unit="m">1.46</param>
+   <param id="undulatorMinimalEnergyAtnthHarmonic" unit="eV">425</param>
+   <param id="undulatorMaximalEnergyAtnthHarmonic" unit="eV">1402.25</param>
+   <param id="undulatorMotionMode" comment="harmonic energy" enabled="T">0</param>
+   <param id="photonEnergyAtNthHarmonic" unit="eV" enabled="T">425</param>
+   <param id="photonEnergyAt1stHarmonic" unit="eV" enabled="T">425</param>
+   <param id="photonEnergy" unit="eV">425</param>
+   <param id="photonWavelength" unit="nm">2.91728</param>
+   <param id="deflectionParameterK">2.14449</param>
+   <param id="energySpreadType" comment="white band" enabled="T">0</param>
+   <param id="energySpreadUnit" comment="%" enabled="T">1</param>
+   <param id="energySpread" enabled="T">0.1</param>
+   <param id="photonsPerSecAtHarmonics" unit="ph/s">1.39167e+15</param>
+   <param id="photonsPerSecAtHarmonicsPerMilleBW" unit="ph/s/‰BW">1.39167e+15</param>
+   <param id="spectralBrightnessPerMilleBW" unit="ph/s/mm²/mrad²/‰BW">2.99414e+18</param>
+   <param id="coherentFluxPerMilleBW" unit="ph/s/‰BW">6.37041e+12</param>
+   <param id="coherentFraction" unit="%">0.457754</param>
+   <param id="totalPower" unit="kW">1.07922</param>
+   <param id="coherenceAngleX" unit="µrad">1.26726</param>
+   <param id="coherenceAngleY" unit="µrad">12.2244</param>
+   <param id="sigmaType" comment="Type 3: σᵣ = √(2λₚL)/2π, σ'ᵣ = √(λₚ/2L)" enabled="T">4</param>
+   <param id="totalSigmaType" comment="standard" enabled="T">0</param>
+   <param id="undulatorSigma" unit="µm">14.6893</param>
+   <param id="undulatorSigmaS" unit="µrad">31.608</param>
+   <param id="sourceWidth" unit="µm">183.19</param>
+   <param id="sourceHeight" unit="µm">18.9907</param>
+   <param id="horDiv" unit="µrad">102.055</param>
+   <param id="verDiv" unit="µrad">33.1607</param>
+   <param id="forwardRadiationConeSigma" unit="µrad">44.7005</param>
+   <param id="linearPol_0" auto="T" enabled="T">1</param>
+   <param id="linearPol_45" auto="T" enabled="T">0</param>
+   <param id="circularPol" auto="T" enabled="T">0</param>
+   <param id="sourcePulseType" comment="all rays start simultaneously" enabled="T">0</param>
+   <param id="sourcePulseLength" unit="psec" enabled="F">0</param>
+   <param id="sourcePathLength" unit="µm">0</param>
+   <param id="phaseJitter">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>1.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>1.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>1.0000000000000000</z>
+   </param>
+  </object>
+  <object name="Aperture" type="Aperture" uuid="cbcd112d-abf2-45bb-87d9-e04e63655cd0">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="maskType" comment="positiv" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">5</param>
+   <param id="totalHeight" unit="mm" enabled="T">5</param>
+   <param id="polygon2D" enabled="F">[[-10.0,-0.5],[10.0,-0.5],[10.0,0.5],[-10.0,0.5]]</param>
+   <param id="distancePreceding" unit="mm" enabled="T">10000</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>10000.0000000000000000</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>1.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>1.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>1.0000000000000000</z>
+   </param>
+  </object>
+  <object name="M1" type="Toroid" uuid="4cf555ea-4d90-41d4-b199-c50bc217bd71">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">30</param>
+   <param id="totalLength" unit="mm" enabled="T">500</param>
+   <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
+   <param id="entranceArmLengthSag" unit="mm" enabled="T">12000</param>
+   <param id="exitArmLengthSag" unit="mm" enabled="T">100000000000000</param>
+   <param id="entranceArmLengthMer" unit="mm" enabled="T">12000</param>
+   <param id="exitArmLengthMer" unit="mm" enabled="T">8000</param>
+   <param id="longRadius" unit="mm" auto="T" enabled="T">785790.2384931594</param>
+   <param id="shortRadius" unit="mm" auto="T" enabled="T">293.2080200107471</param>
+   <param id="showNumericalParameters" comment="No" enabled="T">0</param>
+   <param id="iterationDeltaZ" auto="T" enabled="T">0.0001</param>
+   <param id="iterationNumberOfSteps" auto="T" enabled="T">1000</param>
+   <param id="distancePreceding" unit="mm" enabled="T">2000</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">270</param>
+   <param id="alpha1" unit="rad">0.0122173</param>
+   <param id="beta1" unit="rad">0.0122173</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="coatingFile" absolute="" enabled="F"></param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="roughnessCoating1" unit="nm" enabled="T">0.3</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F">Cr</param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">6</param>
+   <param id="roughnessCoating2" unit="nm" enabled="F">0.3</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">7.18</param>
+   <param id="atomicWeightCoating2" unit="u">51.996</param>
+   <param id="coatingBilayerThickness" unit="nm">36</param>
+   <param id="coatingThicknessRatio">0.833333</param>
+   <param id="materialTopLayer" enabled="F">B4C</param>
+   <param id="thicknessTopLayer" unit="nm" enabled="F">4</param>
+   <param id="roughnessTopLayer" unit="nm" enabled="F">0.3</param>
+   <param id="densityTopLayer" unit="g/cm³" auto="T" enabled="F">2.25</param>
+   <param id="atomicWeightTopLayer" unit="u">55.26</param>
+   <param id="lateralThicknessGradientCoating" comment="No" enabled="T">0</param>
+   <param id="gradientC1B1" enabled="F">0</param>
+   <param id="gradientC1B2" enabled="F">0</param>
+   <param id="gradientC1B3" enabled="F">0</param>
+   <param id="gradientC1B4" enabled="F">0</param>
+   <param id="gradientC1B5" enabled="F">0</param>
+   <param id="gradientC1B6" enabled="F">0</param>
+   <param id="gradientC1B7" enabled="F">0</param>
+   <param id="gradientC1B8" enabled="F">0</param>
+   <param id="alignmentError" comment="Yes" enabled="T">0</param>
+   <param id="translationXerror" unit="mm" enabled="T">0</param>
+   <param id="translationYerror" unit="mm" enabled="T">0</param>
+   <param id="translationZerror" unit="mm" enabled="T">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="T">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="T">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="T">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>0.0000000000000000</y>
+    <z>12000.0000000000000000</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>-1.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.9999253696604520</x>
+    <y>0.0000000000000000</y>
+    <z>-0.0122170008352472</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0122170008352472</x>
+    <y>0.0000000000000000</y>
+    <z>0.9999253696604520</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">1.5</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.5</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+  </object>
+  <object name="Premirror M2" type="Plane Mirror" uuid="5f8a7475-4129-4727-957b-484b92916e26">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">25</param>
+   <param id="totalLength" unit="mm" enabled="T">650</param>
+   <param id="grazingIncAngle" unit="°" enabled="F">3.864398779729186</param>
+   <param id="distancePreceding" unit="mm" enabled="F">6152.634520608342</param>
+   <param id="azimuthalAngle" unit="°" enabled="F">0</param>
+   <param id="alpha1" unit="rad">0.0674465</param>
+   <param id="beta1" unit="rad">0.0674465</param>
+   <param id="systemMount" comment="SX700 (as premirror of a grating)" enabled="T">1</param>
+   <param id="nextElementPositioning" comment="Beam" enabled="T">0</param>
+   <param id="premirrorShiftZ" unit="mm" enabled="T">-330</param>
+   <param id="pimpaleAlpha1" unit="°" enabled="T">1</param>
+   <param id="pimpaleAlpha2" unit="°" enabled="T">2</param>
+   <param id="pimpaleAlpha3" unit="°" enabled="T">3</param>
+   <param id="distancePremirrorGrating" enabled="T">148.716</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="reflectivitySenkrecht" enabled="T">0.426876</param>
+   <param id="reflectivityParallel" enabled="T">0.419736</param>
+   <param id="reflectivityPhase" enabled="T">179.131</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0.2</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="coatingFile" absolute="" enabled="F"></param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="roughnessCoating1" unit="nm" enabled="T">0.2</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F">Cr</param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">6</param>
+   <param id="roughnessCoating2" unit="nm" enabled="F">0.3</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">7.18</param>
+   <param id="atomicWeightCoating2" unit="u">51.996</param>
+   <param id="coatingBilayerThickness" unit="nm">36</param>
+   <param id="coatingThicknessRatio">0.833333</param>
+   <param id="materialTopLayer" enabled="F">C</param>
+   <param id="thicknessTopLayer" unit="nm" enabled="F">0.4</param>
+   <param id="roughnessTopLayer" unit="nm" enabled="F">0.3</param>
+   <param id="densityTopLayer" unit="g/cm³" auto="T" enabled="F">2.26</param>
+   <param id="atomicWeightTopLayer" unit="u">12.011</param>
+   <param id="lateralThicknessGradientCoating" comment="No" enabled="T">0</param>
+   <param id="gradientC1B1" enabled="F">0</param>
+   <param id="gradientC1B2" enabled="F">0</param>
+   <param id="gradientC1B3" enabled="F">0</param>
+   <param id="gradientC1B4" enabled="F">0</param>
+   <param id="gradientC1B5" enabled="F">0</param>
+   <param id="gradientC1B6" enabled="F">0</param>
+   <param id="gradientC1B7" enabled="F">0</param>
+   <param id="gradientC1B8" enabled="F">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>145.9114107369543376</x>
+    <y>-12.1949167622828050</y>
+    <z>17970.3172504072135780</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.9997014897811831</x>
+    <y>0.0000000000000000</y>
+    <z>-0.0244321781526532</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>-0.0016466153922636</x>
+    <y>0.9977263481164902</y>
+    <z>-0.0673752397538009</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0243766278847781</x>
+    <y>0.0673953579568518</y>
+    <z>0.9974285166059945</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">0.5</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.05</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+  </object>
+  <object name="PG" type="Plane Grating" uuid="0a37ceb5-e43d-4cb0-b577-6f1c6f3cc77c">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">20</param>
+   <param id="totalLength" unit="mm" enabled="T">150</param>
+   <param id="gratingMount" comment="in-plane geometry - classical" enabled="T">0</param>
+   <param id="elementMovement" comment="c-Factor E𝛾 and m" enabled="T">3</param>
+   <param id="systemMount" comment="SX700 (external premirror)" enabled="T">1</param>
+   <param id="distancePreceding" unit="mm" enabled="F">148.716456777093</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">180</param>
+   <param id="halfConeAngle" unit="°" enabled="T">10</param>
+   <param id="pimpaleX0" unit="mm" enabled="T">6300</param>
+   <param id="pimpaleY0" unit="mm" enabled="T">20</param>
+   <param id="premirrorMountPsi0" unit="°" enabled="T">0</param>
+   <param id="angleDefinition" comment="α, β and 2θ to normal" enabled="T">0</param>
+   <param id="alpha" unit="°" auto="T" enabled="T">87.62383152155452</param>
+   <param id="beta" unit="°" auto="T" enabled="T">-84.64737091898711</param>
+   <param id="deviationAngle" unit="°" auto="T" enabled="T">172.2712024405416</param>
+   <param id="grazingAlpha" unit="°" auto="T" enabled="T">2.376168478445479</param>
+   <param id="grazingBeta" unit="°" auto="T" enabled="T">5.352629081012893</param>
+   <param id="grazingDeviationAngle" unit="°" auto="T" enabled="T">7.728797559458371</param>
+   <param id="azimuthalAlpha" unit="°" auto="T" enabled="T">87.62383152155452</param>
+   <param id="azimuthalBeta" unit="°" auto="T" enabled="T">-84.64737091898711</param>
+   <param id="designEnergyMounting" unit="eV" auto="T" enabled="T">425</param>
+   <param id="followingMode" comment="off" enabled="T">0</param>
+   <param id="sourcePhotonEnergy" unit="eV">0</param>
+   <param id="cFactor" enabled="T">2.25</param>
+   <param id="orderDiffraction" enabled="T">1</param>
+   <param id="calculatedPhotonEnergy" unit="eV">425</param>
+   <param id="lineSpacing" comment="constant" enabled="T">0</param>
+   <param id="vlsDefinition" comment="RAY Standard" enabled="F">0</param>
+   <param id="vlsUseDesignParameters" comment="No (direct Input of Coefficients)" enabled="F">0</param>
+   <param id="vlsDesignParameterSelection" comment="Entrance, Exit Arm Length, α, E𝛾, m and d0" enabled="F">0</param>
+   <param id="designEntranceArmLength" unit="mm" enabled="T">0</param>
+   <param id="designExitArmLength" unit="mm" enabled="T">0</param>
+   <param id="vlsDesignAlphaAngle" unit="°" enabled="T">0</param>
+   <param id="vlsDesignGrazingAlphaAngle" unit="°" enabled="T">0</param>
+   <param id="vlsDesignEnergy" unit="eV" enabled="T">0</param>
+   <param id="vlsDesignDiffractionOrder" enabled="T">0</param>
+   <param id="lineDensity" unit="l/mm" enabled="T">1200</param>
+   <param id="vlsParameter1" auto="F" enabled="T">0</param>
+   <param id="vlsParameter2" auto="F" enabled="T">0</param>
+   <param id="vlsParameter3" auto="F" enabled="T">0</param>
+   <param id="vlsParameter4" auto="F" enabled="T">0</param>
+   <param id="vlsParameter5" auto="F" enabled="T">0</param>
+   <param id="vlsParameter6" auto="F" enabled="T">0</param>
+   <param id="lineProfile" comment="blazed" enabled="T">0</param>
+   <param id="gratingEfficiency" enabled="T">1</param>
+   <param id="blazeAngle" unit="°" enabled="T">0.9</param>
+   <param id="aspectAngle" unit="°" enabled="T">176.4</param>
+   <param id="antiBlazeAngleDisplay" unit="°">2.7</param>
+   <param id="grooveDepth" unit="nm" enabled="T">15</param>
+   <param id="grooveRatio" enabled="T">0.65</param>
+   <param id="leftWallAngle" unit="°" enabled="T">0</param>
+   <param id="rightWallAngle" unit="°" enabled="T">0</param>
+   <param id="grooveBottom" unit="µm">0.541667</param>
+   <param id="grooveTop" unit="µm">0.291667</param>
+   <param id="additionalOrder" comment="off" enabled="T">0</param>
+   <param id="fullEfficiency" comment="off" enabled="T">0</param>
+   <param id="multilayerFourierCoefficients" auto="T" enabled="T">11</param>
+   <param id="multilayerIntegrationSteps" auto="T" enabled="T">50</param>
+   <param id="reflectivitySenkrecht" enabled="T">0.0990255</param>
+   <param id="reflectivityParallel" enabled="T">0.0968603</param>
+   <param id="reflectivityPhase" enabled="T">-0.888941</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0.2</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F"></param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">0</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">0</param>
+   <param id="atomicWeightCoating2" unit="u">0</param>
+   <param id="coatingBilayerThickness" unit="nm">30</param>
+   <param id="coatingThicknessRatio">1</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>153.9227222921937255</x>
+    <y>20.0000209662190365</y>
+    <z>18298.1193827768292977</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>-0.9997014897811831</x>
+    <y>0.0000000000000000</y>
+    <z>0.0244321781526532</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.0022791599416489</x>
+    <y>-0.9956394310604134</y>
+    <z>0.0932573254369686</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0243256399554742</x>
+    <y>0.0932851720140789</y>
+    <z>0.9953422225159847</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">0.5</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.05</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+   <param id="entranceArmLength" unit="mm" enabled="T">100</param>
+   <param id="virtualSourceDistance" unit="mm">506.25</param>
+  </object>
+  <object name="M3" type="Cylinder" uuid="c81bef2d-1a5f-4054-aec7-b052b0a5b9b6">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">15</param>
+   <param id="totalLength" unit="mm" enabled="T">200</param>
+   <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
+   <param id="entranceArmLength" unit="mm" enabled="T">100000000000000</param>
+   <param id="exitArmLength" unit="mm" enabled="T">9500</param>
+   <param id="bendingRadius" comment="Short Radius rho" enabled="T">1</param>
+   <param id="radius" unit="mm" auto="T" enabled="T">232.1230158476445</param>
+   <param id="distancePreceding" unit="mm" enabled="T">2000</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">270</param>
+   <param id="alpha1" unit="rad">0.0122173</param>
+   <param id="beta1" unit="rad">0.0122173</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0.3</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="coatingFile" absolute="" enabled="F"></param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="roughnessCoating1" unit="nm" enabled="T">0.3</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F">Cr</param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">6</param>
+   <param id="roughnessCoating2" unit="nm" enabled="F">0.3</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">7.18</param>
+   <param id="atomicWeightCoating2" unit="u">51.996</param>
+   <param id="coatingBilayerThickness" unit="nm">36</param>
+   <param id="coatingThicknessRatio">0.833333</param>
+   <param id="materialTopLayer" enabled="F">B4C</param>
+   <param id="thicknessTopLayer" unit="nm" enabled="F">4</param>
+   <param id="roughnessTopLayer" unit="nm" enabled="F">0.3</param>
+   <param id="densityTopLayer" unit="g/cm³" auto="T" enabled="F">2.25</param>
+   <param id="atomicWeightTopLayer" unit="u">55.26</param>
+   <param id="lateralThicknessGradientCoating" comment="No" enabled="T">0</param>
+   <param id="gradientC1B1" enabled="F">0</param>
+   <param id="gradientC1B2" enabled="F">0</param>
+   <param id="gradientC1B3" enabled="F">0</param>
+   <param id="gradientC1B4" enabled="F">0</param>
+   <param id="gradientC1B5" enabled="F">0</param>
+   <param id="gradientC1B6" enabled="F">0</param>
+   <param id="gradientC1B7" enabled="F">0</param>
+   <param id="gradientC1B8" enabled="F">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>202.7870785975000274</x>
+    <y>20.0000209662189796</y>
+    <z>20297.5223623391939327</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>-0.0000000000000000</x>
+    <y>-1.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.9993283937786562</x>
+    <y>0.0000000000000000</y>
+    <z>-0.0366437087065563</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0366437087065563</x>
+    <y>-0.0000000000000000</y>
+    <z>0.9993283937786561</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">1</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.3</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+  </object>
+  <object name="ExitSlit" type="Slit" uuid="0d0b155a-c008-4d17-b2a2-058bb12bc231">
+   <param id="openingShape" comment="rectangle" enabled="T">0</param>
+   <param id="openingWidth" unit="mm" enabled="T">40</param>
+   <param id="openingHeight" unit="mm" enabled="T">0.05</param>
+   <param id="centralBeamstop" comment="none" enabled="T">0</param>
+   <param id="stopWidth" unit="mm" enabled="F">20</param>
+   <param id="stopHeight" unit="mm" enabled="F">1</param>
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">50</param>
+   <param id="totalHeight" unit="mm" enabled="T">50</param>
+   <param id="distancePreceding" unit="mm" enabled="T">9500</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">0</param>
+   <param id="slitDiffraction" comment="on" enabled="T">1</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>666.8598916558260044</x>
+    <y>20.0000209662187167</y>
+    <z>29786.1806670828154893</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.9988061373414341</x>
+    <y>0.0000000000000000</y>
+    <z>-0.0488497697956133</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.0000000000000000</x>
+    <y>1.0000000000000000</y>
+    <z>0.0000000000000000</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0488497697956133</x>
+    <y>-0.0000000000000000</y>
+    <z>0.9988061373414340</z>
+   </param>
+  </object>
+  <object name="KB_ver" type="Ellipsoid" uuid="9d9e284a-5c7d-44b2-8f83-d7fc78807d55">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">25</param>
+   <param id="totalLength" unit="mm" enabled="T">140</param>
+   <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
+   <param id="entranceArmLength" unit="mm" enabled="T">3800</param>
+   <param id="exitArmLength" unit="mm" enabled="T">1300</param>
+   <param id="designGrazingIncAngle" unit="°" auto="T" enabled="T">0.7</param>
+   <param id="longHalfAxisA" unit="mm" auto="T" enabled="T">2550</param>
+   <param id="shortHalfAxisB" unit="mm" auto="T" enabled="T">27.15364138522943</param>
+   <param id="centerEllipsoidY0" unit="mm">-23.667</param>
+   <param id="centerEllipsoidZ0" unit="mm">1250.07</param>
+   <param id="tangentAngleEllipsoid" unit="°">0.34315</param>
+   <param id="RxyUpstreamEdge" unit="mm">24.0711</param>
+   <param id="RxyCenter" unit="mm">23.667</param>
+   <param id="RxyDownstreamEdge" unit="mm">23.232</param>
+   <param id="figureRotation" comment="plane" enabled="T">1</param>
+   <param id="parameter_a11" enabled="F">1</param>
+   <param id="shortHalfAxisC" unit="mm">inf</param>
+   <param id="distancePreceding" unit="mm" enabled="T">3800</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">0</param>
+   <param id="alpha" unit="rad">0.0122173</param>
+   <param id="beta" unit="rad">0.0122173</param>
+   <param id="parameter_a33">0.00011339</param>
+   <param id="parameter_a34">0.141746</param>
+   <param id="parameter_a44">2.84217e-14</param>
+   <param id="alpha1" unit="rad">0.0062282</param>
+   <param id="beta1" unit="rad">0.0182064</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0.2</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="coatingFile" absolute="" enabled="F"></param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="roughnessCoating1" unit="nm" enabled="T">0.2</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F">Cr</param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">6</param>
+   <param id="roughnessCoating2" unit="nm" enabled="F">0.2</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">7.18</param>
+   <param id="atomicWeightCoating2" unit="u">51.996</param>
+   <param id="coatingBilayerThickness" unit="nm">36</param>
+   <param id="coatingThicknessRatio">0.833333</param>
+   <param id="materialTopLayer" enabled="F">B4C</param>
+   <param id="thicknessTopLayer" unit="nm" enabled="F">4</param>
+   <param id="roughnessTopLayer" unit="nm" enabled="F">0.2</param>
+   <param id="densityTopLayer" unit="g/cm³" auto="T" enabled="F">2.25</param>
+   <param id="atomicWeightTopLayer" unit="u">55.26</param>
+   <param id="lateralThicknessGradientCoating" comment="No" enabled="T">0</param>
+   <param id="gradientC1B1" enabled="F">0</param>
+   <param id="gradientC1B2" enabled="F">0</param>
+   <param id="gradientC1B3" enabled="F">0</param>
+   <param id="gradientC1B4" enabled="F">0</param>
+   <param id="gradientC1B5" enabled="F">0</param>
+   <param id="gradientC1B6" enabled="F">0</param>
+   <param id="gradientC1B7" enabled="F">0</param>
+   <param id="gradientC1B8" enabled="F">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="misalignmentCoordinateSystem" comment="Ellipsoid" enabled="T">0</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>852.4890168791564520</x>
+    <y>20.0000209662186101</y>
+    <z>33581.6439889802641119</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.9988061373414341</x>
+    <y>0.0000000000000000</y>
+    <z>-0.0488497697956133</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>-0.0005967976783946</x>
+    <y>0.9999253696604520</y>
+    <z>-0.0122024154141503</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0488461241207066</x>
+    <y>0.0122170008352471</y>
+    <z>0.9987315961002615</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">0.1</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.05</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+  </object>
+  <object name="KB_hor" type="Ellipsoid" uuid="8818d24a-ff03-4fbd-8f68-dbb5c821bb8a">
+   <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
+   <param id="totalWidth" unit="mm" enabled="T">25</param>
+   <param id="totalLength" unit="mm" enabled="T">370</param>
+   <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
+   <param id="entranceArmLength" unit="mm" enabled="T">14200</param>
+   <param id="exitArmLength" unit="mm" enabled="T">1000</param>
+   <param id="designGrazingIncAngle" unit="°" auto="T" enabled="T">0.7</param>
+   <param id="longHalfAxisA" unit="mm" auto="T" enabled="T">7600</param>
+   <param id="shortHalfAxisB" unit="mm" auto="T" enabled="T">46.03718663862625</param>
+   <param id="centerEllipsoidY0" unit="mm">-22.8252</param>
+   <param id="centerEllipsoidZ0" unit="mm">6600.12</param>
+   <param id="tangentAngleEllipsoid" unit="°">0.607902</param>
+   <param id="RxyUpstreamEdge" unit="mm">24.6849</param>
+   <param id="RxyCenter" unit="mm">22.8252</param>
+   <param id="RxyDownstreamEdge" unit="mm">20.7395</param>
+   <param id="figureRotation" comment="plane" enabled="T">1</param>
+   <param id="parameter_a11" enabled="F">1</param>
+   <param id="shortHalfAxisC" unit="mm">inf</param>
+   <param id="distancePreceding" unit="mm" enabled="T">300</param>
+   <param id="azimuthalAngle" unit="°" enabled="T">270</param>
+   <param id="alpha" unit="rad">0.0122173</param>
+   <param id="beta" unit="rad">0.0122173</param>
+   <param id="parameter_a33">3.66936e-05</param>
+   <param id="parameter_a34">0.242182</param>
+   <param id="parameter_a44">-4.54747e-13</param>
+   <param id="alpha1" unit="rad">0.00160741</param>
+   <param id="beta1" unit="rad">0.0228272</param>
+   <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
+   <param id="materialSubstrate" enabled="T">Si</param>
+   <param id="roughnessSubstrate" unit="nm" enabled="T">0</param>
+   <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
+   <param id="atomicWeightSubstrate" unit="u">28.0855</param>
+   <param id="surfaceCoating" comment="One coating" enabled="T">1</param>
+   <param id="coatingFile" absolute="" enabled="F"></param>
+   <param id="numberLayer" enabled="F">2</param>
+   <param id="materialCoating1" enabled="T">Pt</param>
+   <param id="thicknessCoating1" unit="nm" enabled="T">30</param>
+   <param id="roughnessCoating1" unit="nm" enabled="T">0.2</param>
+   <param id="densityCoating1" unit="g/cm³" auto="T" enabled="T">21.41</param>
+   <param id="atomicWeightCoating1" unit="u">195.08</param>
+   <param id="materialCoating2" enabled="F">Cr</param>
+   <param id="thicknessCoating2" unit="nm" enabled="F">6</param>
+   <param id="roughnessCoating2" unit="nm" enabled="F">0.2</param>
+   <param id="densityCoating2" unit="g/cm³" auto="T" enabled="F">7.18</param>
+   <param id="atomicWeightCoating2" unit="u">51.996</param>
+   <param id="coatingBilayerThickness" unit="nm">36</param>
+   <param id="coatingThicknessRatio">0.833333</param>
+   <param id="materialTopLayer" enabled="F">B4C</param>
+   <param id="thicknessTopLayer" unit="nm" enabled="F">4</param>
+   <param id="roughnessTopLayer" unit="nm" enabled="F">0.2</param>
+   <param id="densityTopLayer" unit="g/cm³" auto="T" enabled="F">2.25</param>
+   <param id="atomicWeightTopLayer" unit="u">55.26</param>
+   <param id="lateralThicknessGradientCoating" comment="No" enabled="T">0</param>
+   <param id="gradientC1B1" enabled="F">0</param>
+   <param id="gradientC1B2" enabled="F">0</param>
+   <param id="gradientC1B3" enabled="F">0</param>
+   <param id="gradientC1B4" enabled="F">0</param>
+   <param id="gradientC1B5" enabled="F">0</param>
+   <param id="gradientC1B6" enabled="F">0</param>
+   <param id="gradientC1B7" enabled="F">0</param>
+   <param id="gradientC1B8" enabled="F">0</param>
+   <param id="alignmentError" comment="No" enabled="T">1</param>
+   <param id="misalignmentCoordinateSystem" comment="Ellipsoid" enabled="T">0</param>
+   <param id="translationXerror" unit="mm" enabled="F">0</param>
+   <param id="translationYerror" unit="mm" enabled="F">0</param>
+   <param id="translationZerror" unit="mm" enabled="F">0</param>
+   <param id="rotationXerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationYerror" unit="mrad" enabled="F">0</param>
+   <param id="rotationZerror" unit="mrad" enabled="F">0</param>
+   <param id="worldPosition" unit="mm">
+    <x>867.1395731711992312</x>
+    <y>27.3296744120145476</y>
+    <z>33881.1963840311073000</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.0011935062783625</x>
+    <y>-0.9997014897811831</y>
+    <z>0.0244030094874893</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>0.9981349765720725</x>
+    <y>-0.0002984879408979</y>
+    <z>-0.0610448969891615</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0610339584676572</x>
+    <y>0.0244303547709017</y>
+    <z>0.9978366668345757</z>
+   </param>
+   <param id="slopeError" comment="Yes" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="" enabled="F"></param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
+   <param id="edgeDiffraction" comment="off" enabled="T">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">0.1</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.05</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
+   <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
+   <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
+  </object>
+  <object name="DetectorAtFocus" type="ImagePlane" uuid="4b0be5c9-16e7-4f91-9395-74f8f07b0692">
+   <param id="distanceImagePlane" unit="mm" enabled="T">1000</param>
+   <param id="worldPosition" unit="mm">
+    <x>940.3631924962825224</x>
+    <y>51.7545593098211469</y>
+    <z>34878.2127964189203340</z>
+   </param>
+   <param id="worldXdirection" unit="mm">
+    <x>0.9973148334982783</x>
+    <y>-0.0005969313292830</y>
+    <z>-0.0732309125799298</z>
+   </param>
+   <param id="worldYdirection" unit="mm">
+    <x>-0.0011935062783625</x>
+    <y>0.9997014897811831</y>
+    <z>-0.0244030094874893</z>
+   </param>
+   <param id="worldZdirection" unit="mm">
+    <x>0.0732236193250833</x>
+    <y>0.0244248848978066</y>
+    <z>0.9970164123878122</z>
+   </param>
+  </object>
+ </beamline>
+ <drawing>
+  <mainBeamThickness>0</mainBeamThickness>
+  <header>true</header>
+  <axes>true</axes>
+  <names>true</names>
+  <angles>true</angles>
+  <scaling>0</scaling>
+  <scaleLinear>0.521</scaleLinear>
+  <scaleExponent>0.679</scaleExponent>
+  <scaleLinearOffset>400</scaleLinearOffset>
+  <scaleExponentiallyOffset>600</scaleExponentiallyOffset>
+  <verticalStretchEnabled>false</verticalStretchEnabled>
+  <verticalStretchFactor>1</verticalStretchFactor>
+  <fontSizeElement>32</fontSizeElement>
+  <fontSizeAxis>24</fontSizeAxis>
+  <fontSizeHeader>36</fontSizeHeader>
+  <roundOpticalAxisToWholeMm>false</roundOpticalAxisToWholeMm>
+  <distanceOffsets>
+   <element distanceOffset="0" uuid="09b2e5df-fec3-42b2-a843-8324b467065e"/>
+   <element distanceOffset="0" uuid="cbcd112d-abf2-45bb-87d9-e04e63655cd0"/>
+   <element distanceOffset="0" uuid="4cf555ea-4d90-41d4-b199-c50bc217bd71"/>
+   <element distanceOffset="0" uuid="5f8a7475-4129-4727-957b-484b92916e26"/>
+   <element distanceOffset="0" uuid="0a37ceb5-e43d-4cb0-b577-6f1c6f3cc77c"/>
+   <element distanceOffset="0" uuid="c81bef2d-1a5f-4054-aec7-b052b0a5b9b6"/>
+   <element distanceOffset="0" uuid="0d0b155a-c008-4d17-b2a2-058bb12bc231"/>
+   <element distanceOffset="0" uuid="9d9e284a-5c7d-44b2-8f83-d7fc78807d55"/>
+   <element distanceOffset="0" uuid="8818d24a-ff03-4fbd-8f68-dbb5c821bb8a"/>
+   <element distanceOffset="0" uuid="4b0be5c9-16e7-4f91-9395-74f8f07b0692"/>
+  </distanceOffsets>
+ </drawing>
+</lab>

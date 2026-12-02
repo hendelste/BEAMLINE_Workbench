@@ -1,0 +1,202 @@
+"""Read RML documents and resolve optics controls without launching RAY."""
+import hashlib
+import math
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def _xml_value(element):
+    children=list(element)
+    if not children: return (element.text or '').strip()
+    return dict(text=(element.text or '').strip(), attributes=dict(element.attrib),
+                children=[dict(tag=child.tag,**dict(value=_xml_value(child))) for child in children])
+
+def inspect_pgm_controls(raw, selection=''):
+    """Identify PGM/DCM controls without guessing an ambiguous exit slit.
+
+    Accept the public inspect_rml document or an already parsed XML root. All
+    values are original RML values. A selected slit must be downstream of the
+    monochromator and expose RAY's vertical openingHeight parameter.
+    """
+    if isinstance(raw, ET.Element):
+        objects=raw.findall('./beamline/object')
+        if not objects and raw.tag=='beamline': objects=raw.findall('./object')
+        components=[dict(index=i+1,name=o.get('name',''),type=o.get('type',''),
+            parameters=[dict(id=p.get('id',p.tag),text=(p.text or '').strip(),attributes=dict(p.attrib)) for p in o])
+            for i,o in enumerate(objects)]
+    elif isinstance(raw,dict):
+        components=raw.get('components',[])
+    else:
+        raise TypeError('PGM inspection needs an RML inspection document or XML root.')
+    def parameters(obj):
+        return {p.get('id'):p for p in obj.get('parameters',[])}
+    def numeric(obj,key):
+        item=parameters(obj).get(key,{})
+        try:
+            value=float(item.get('text',item.get('value')))
+            return value if math.isfinite(value) else None
+        except (TypeError,ValueError,OverflowError):
+            return None
+    grating_index=next((i for i,o in enumerate(components)
+        if 'cFactor' in parameters(o) and 'lineDensity' in parameters(o)),None)
+    crystal_indices=[i for i,o in enumerate(components) if 'crystal' in str(o.get('type','')).lower()]
+    dcm_available=grating_index is None and len(crystal_indices)>=2
+    mono_index=grating_index if grating_index is not None else crystal_indices[1] if dcm_available else None
+    result=dict(pgm_available=grating_index is not None,dcm_available=dcm_available,
+        monochromator_type='PGM' if grating_index is not None else 'DCM' if dcm_available else None,
+        grating_name=None,line_density_l_mm=None,
+        exit_slit_name=None,exit_slit_height_mm=None,candidates=[],exit_slit_candidates=[],
+        ambiguous=False,selection_reason='No PGM grating or DCM crystal pair was found.',
+        selection_error=None)
+    if mono_index is None:
+        if selection:
+            result['selection_error']='No PGM or DCM is available for selecting an exit slit.'
+        return result
+    if grating_index is not None:
+        grating=components[grating_index]
+        result.update(grating_name=grating.get('name'),line_density_l_mm=numeric(grating,'lineDensity'))
+    candidates=[]
+    for i,obj in enumerate(components[mono_index+1:],start=mono_index+1):
+        if 'slit' not in str(obj.get('type','')).lower() or 'openingHeight' not in parameters(obj):
+            continue
+        name=str(obj.get('name',''))
+        if not name:
+            continue
+        words=re.sub(r'[^a-z0-9]+',' ',name.lower()).strip()
+        positive=any(word in words for word in ('exit','energy','austritt','energie')) or words in ('es','es1','es2')
+        negative=any(word in words for word in ('horizontal','entrance','eintritt'))
+        candidates.append(dict(name=name,height_mm=numeric(obj,'openingHeight'),
+            index=obj.get('index',i+1),type=obj.get('type',''),
+            explicit_exit_name=positive,other_slit_name=negative))
+    result['candidates']=candidates
+    result['exit_slit_candidates']=[c['name'] for c in candidates]
+    chosen=None
+    if selection:
+        chosen=next((c for c in candidates if c['name']==selection),None)
+        if chosen is None:
+            result['selection_error']=f'Exit slit element {selection!r} is not an eligible downstream slit.'
+            result['selection_reason']=result['selection_error']
+        else:
+            result['selection_reason']='Exit slit selected explicitly.'
+    else:
+        named=[c for c in candidates if c['explicit_exit_name']]
+        neutral=[c for c in candidates if not c['other_slit_name']]
+        if len(named)==1:
+            chosen=named[0]
+            result['selection_reason']='Unique downstream slit with an exit/energy name.'
+        elif len(named)>1:
+            result['ambiguous']=True
+            result['selection_reason']='Several downstream slits have exit/energy names; choose the intended exit slit.'
+        elif len(candidates)==1 and len(neutral)==1:
+            chosen=candidates[0]
+            result['selection_reason']='Only one neutral downstream slit is available.'
+        elif candidates:
+            result['ambiguous']=len(candidates)>1
+            result['selection_reason']=('Several downstream slits are available; choose the intended exit slit.'
+                if len(candidates)>1 else 'The only downstream slit is named horizontal/entrance; choose explicitly if it is intended.')
+        else:
+            result['selection_reason']='No downstream slit with openingHeight was found.'
+    if chosen is not None:
+        result.update(exit_slit_name=chosen['name'],exit_slit_height_mm=chosen['height_mm'])
+    return result
+
+def resolve_pgm_controls(raw, config):
+    """Resolve original/effective values and only the physical XML overrides."""
+    selected=inspect_pgm_controls(raw,config.get('exit_slit_element',''))
+    if selected['selection_error']:
+        raise ValueError(selected['selection_error'])
+    density=config.get('grating_line_density_l_mm')
+    height=config.get('exit_slit_height_mm')
+    if density is not None and not selected['pgm_available']:
+        raise ValueError('A grating line-density override requires a PGM grating in the RML.')
+    if height is not None and not selected['exit_slit_name']:
+        raise ValueError('Choose an exit slit element before overriding its height. '+selected['selection_reason'])
+    original=dict(grating_line_density_l_mm=selected['line_density_l_mm'],
+                  exit_slit_height_mm=selected['exit_slit_height_mm'])
+    effective=dict(grating_line_density_l_mm=original['grating_line_density_l_mm'] if density is None else float(density),
+                   exit_slit_height_mm=original['exit_slit_height_mm'] if height is None else float(height))
+    settings=[]
+    for key,element,parameter in (
+        ('grating_line_density_l_mm',selected['grating_name'],'lineDensity'),
+        ('exit_slit_height_mm',selected['exit_slit_name'],'openingHeight')):
+        value=effective[key]
+        if element is not None and value is not None and value!=original[key]:
+            settings.append(dict(element=element,parameter=parameter,value=float(value)))
+    settings.sort(key=lambda s:(s['element'],s['parameter']))
+    return dict(grating_name=selected['grating_name'],exit_slit_name=selected['exit_slit_name'],
+                monochromator_type=selected.get('monochromator_type'),
+                crystal_names=[c['name'] for c in (raw.get('components',[]) if isinstance(raw,dict) else [])
+                               if 'crystal' in c.get('type','').lower()],
+        selection_reason=selected['selection_reason'],candidates=selected['candidates'],
+        requested={key:config.get(key) for key in ('grating_line_density_l_mm','exit_slit_height_mm','exit_slit_element')},
+        original=original,effective=effective,parameter_settings=settings,cache_overrides=list(settings))
+
+def inspect_rml(path):
+    path=Path(path).expanduser().resolve()
+    content=path.read_bytes()
+    root=ET.fromstring(content)
+    objects=root.findall('./beamline/object')
+    if not objects and root.tag=='beamline': objects=root.findall('./object')
+    if not objects: raise ValueError('The RML has no beamline objects.')
+    # Flatten nested XML without losing duplicated IDs or nested component values.
+    def visit(element,prefix=''):
+        rows=[]
+        for child in element:
+            name=child.get('id') or child.get('name') or child.tag
+            location=f'{prefix}/{name}' if prefix else name
+            rows.append(dict(id=name,path=location,value=(child.text or '').strip(),
+                             attributes=dict(child.attrib),xml=ET.tostring(child,encoding='unicode')))
+            rows.extend(visit(child,location))
+        return rows
+    components=[]
+    for index,obj in enumerate(objects):
+        components.append(dict(index=index+1,name=obj.get('name') or f'Element {index+1}',
+                         type=obj.get('type','unknown'),attributes=dict(obj.attrib),
+                         parameters=[dict(id=p.get('id',p.tag),value=_xml_value(p),
+                             text=(p.text or '').strip(),attributes=dict(p.attrib),
+                             xml=ET.tostring(p,encoding='unicode')) for p in obj],
+                         flat_parameters=visit(obj)))
+    source=components[0]; target=components[-1]
+    grating=next((o for o in components if any(p['id']=='cFactor' for p in o['parameters'])),None)
+    def value(obj,key):
+        if obj is None: return None
+        return next((p['text'] for p in obj['parameters'] if p['id']==key),None)
+    summary=dict(filename=path.name,path=str(path),source=source['name'],source_type=source['type'],
+                 target=target['name'],grating=grating['name'] if grating else None,
+                 reference_c=float(value(grating,'cFactor')) if grating else None,
+                 line_density_l_mm=value(grating,'lineDensity'),ring_current_mA=value(source,'ringCurrent'),
+                 number_rays_rml=value(source,'numberRays'),object_count=len(components),
+                 source_bandwidth_rml=value(source,'energySpread') or value(source,'bandwidth'),
+                 flux_units='ph/s (RAY output; source normalization and bandwidth from RML)')
+    document=dict(summary=summary,source=source,grating=grating,components=components,
+                  global_parameters=visit(root),rml_sha256=hashlib.sha256(content).hexdigest())
+    document['pgm_controls']=inspect_pgm_controls(document)
+    summary['exit_slit_name']=document['pgm_controls']['exit_slit_name']
+    summary['exit_slit_height_mm']=document['pgm_controls']['exit_slit_height_mm']
+    summary['monochromator_type']=document['pgm_controls']['monochromator_type']
+    return document
+
+
+def _layout_parameters(component):
+    return {p.get('id'): p for p in component.get('parameters', [])}
+
+
+def _layout_scalar(parameters, key, default=None, length=False):
+    row = parameters.get(key)
+    if row is None:
+        return default
+    try:
+        value = float(row.get('text', row.get('value', '')))
+        if not math.isfinite(value):
+            return default
+        if length:
+            unit = str(row.get('attributes', {}).get('unit', 'mm')).strip().lower()
+            factors = {'': 1., 'mm': 1., 'm': 1000., 'cm': 10., 'µm': .001,
+                       'μm': .001, 'um': .001, 'nm': .000001}
+            if unit not in factors:
+                return default
+            value *= factors[unit]
+        return value
+    except (TypeError, ValueError, OverflowError):
+        return default

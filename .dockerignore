@@ -1,0 +1,13 @@
+**
+!pyproject.toml
+!beamline_workbench_v0600.py
+!validate_workbench_v0600.py
+!beamline_core/
+!beamline_core/*.py
+!files/
+!files/**
+!tests/
+!tests/test_workbench_v0600.py
+!tests/ubuntu/
+!tests/ubuntu/check.sh
+!tests/ubuntu/Dockerfile

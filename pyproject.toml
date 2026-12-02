@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beamline-workbench"
+version = "0.600"
+description = "RML-based beamline, source radiation and heatload workbench"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "matplotlib", "psutil"]
+
+[project.optional-dependencies]
+cooling = ["scikit-fem"]
+
+[project.scripts]
+beamline-workbench = "beamline_workbench_v0600:main"
+
+[tool.setuptools]
+py-modules = ["beamline_workbench_v0600"]
+packages = ["beamline_core"]

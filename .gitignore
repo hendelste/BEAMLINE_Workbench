@@ -1,0 +1,22 @@
+# Local calculation results and caches
+/results/
+/beamline_results/
+
+# Machine-specific settings and virtual environments
+/files/test.json
+.venv/
+venv/
+.env
+.env.local
+
+# Python bytecode, test caches and packaging output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/build/
+/dist/
+*.egg-info/
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
