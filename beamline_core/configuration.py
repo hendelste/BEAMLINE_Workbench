@@ -2,6 +2,7 @@
 import math
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import numpy as np
 
@@ -15,6 +16,7 @@ ENERGY_MIN_EV=50.0
 ENERGY_MAX_EV=2000.0
 ENERGY_STEP_EV=10.0
 UNDULATOR_HARMONICS=(1,3,5,7)
+_MAX_SCAN_GRID_CELLS = 2_000_000
 
 PARAMETER_SCHEMA = []
 def _setting(key, label, group, kind, default, help_text, choices=None, modes=None):
@@ -44,7 +46,11 @@ _setting('energy_step_ev', 'Energy increment [eV]', 'Scan', 'float', 10.0,
 _setting('grating_line_density_l_mm', 'Grating line density [l/mm]', 'Scan', 'optional_float', None,
          'Read from the PGM grating lineDensity in the RML. Enter a positive groove density in lines per millimetre to override it for this scan. Leave blank to use the current RML value. The original RML remains unchanged; modified optics settings have a separate point cache.')
 _setting('c_values', 'c factors', 'Scan', 'float_list', list(CFF_VALUES),
-         'Enter c values greater than 1, separated by commas or spaces, for example 1.5, 2, 3. The grating factor is c = cos(beta) / cos(alpha), with both angles measured from the grating normal. Only the entered c rows are scanned. Reference/source anchors use the entered c nearest to the RML reference; no additional c row is inserted.')
+         'Use the range controls to fill this list or enter values greater than 1, separated by commas or spaces. For continuous ML-PGM map coverage, use a c step of 0.20 or less. Internal ML-PGM maps can add local Bragg flank points between the entered rows.')
+_setting('ml_bragg_wing_span_c', 'ML flank range ±Δc', 'Scan', 'float', 0.60,
+         'Target span of extra Internal ML-PGM traces on each side of the RCWA setting, within the entered c range. Sampling continues below half maximum to reveal secondary peaks. In SURVEY, Max traces limits the coverage.')
+_setting('ml_bragg_wing_step_c', 'ML flank spacing Δc', 'Scan', 'float', 0.05,
+         'Target spacing of extra Internal ML-PGM flank points. Set a smaller step to check narrow fringes. In SURVEY the programme first extends the sampled span, then fills gaps as the trace budget permits.')
 _setting('exit_slit_height_mm', 'Exit slit height [mm]', 'Scan', 'optional_float', None,
          'Optional vertical opening of a selected exit/energy slit, in millimetres. No exit slit is required for a scan, including DCM beamlines. Read from the RML; for example 0.05 mm is 50 micrometres. Leave blank to use the RML value. Zero closes an existing slit; it does not mean no slit. Other slits and apertures are not changed.')
 _setting('exit_slit_element', 'Exit slit element', 'Scan', 'str', '',
@@ -136,6 +142,28 @@ def _as_sequence(value, cast):
     if not answer: raise ValueError('List must contain at least one value.')
     return sorted(set(answer))
 
+
+def c_factors_from_range(start, stop, step, *, energy_points=1):
+    """Generate the ordinary c list, keeping the last full step within Stop."""
+    try:
+        start, stop, step = (Decimal(str(value).strip().replace(',','.'))
+                             for value in (start,stop,step))
+        finite = all(math.isfinite(float(value)) for value in (start,stop,step))
+    except (InvalidOperation, ValueError, OverflowError) as error:
+        raise ValueError('Enter numbers for c Start, Stop and Step.') from error
+    if not finite:
+        raise ValueError('c Start, Stop and Step must be finite.')
+    if start <= 1 or stop < start or step <= 0:
+        raise ValueError('Use c Start > 1, Stop ≥ Start and Step > 0.')
+    max_points = _MAX_SCAN_GRID_CELLS//energy_points
+    if stop-start >= max_points*step:
+        raise ValueError('Scan grid exceeds two million cells; increase the energy or c step.')
+    count = int((stop-start)//step)+1
+    values = [float(start+index*step) for index in range(count)]
+    if round(values[0],9)<=1 or any(round(a,9)>=round(b,9) for a,b in zip(values,values[1:])):
+        raise ValueError('Choose c values distinct at the scan precision of 1e-9.')
+    return values
+
 def resolve_rml_path(value):
     candidate = Path(str(value)).expanduser()
     if candidate.is_dir():
@@ -201,10 +229,12 @@ def validate_config(raw, require_files=False):
         except (TypeError,ValueError,OverflowError) as error:
             raise ValueError(f"{row['label']}: {error}") from error
         cfg[key]=value
-    positive=('energy_min_ev','energy_max_ev','energy_step_ev','rays_per_point','source_selection_max_queries','survey_max_ray_points','survey_batch_size','survey_convergence_patience','survey_target_log10_error','checkpoint_interval','startup_timeout_s','command_timeout_s','export_timeout_s','trace_timeout_s','quit_timeout_s','flux_map_decades_below_max','adaptive_target_error_pct','adaptive_min_rays','adaptive_max_rays','adaptive_max_passes','adaptive_metric_tolerance_pct','adaptive_max_point_time_s')
+    positive=('energy_min_ev','energy_max_ev','energy_step_ev','rays_per_point','source_selection_max_queries','survey_max_ray_points','survey_batch_size','survey_convergence_patience','survey_target_log10_error','checkpoint_interval','startup_timeout_s','command_timeout_s','export_timeout_s','trace_timeout_s','quit_timeout_s','flux_map_decades_below_max','adaptive_target_error_pct','adaptive_min_rays','adaptive_max_rays','adaptive_max_passes','adaptive_metric_tolerance_pct','adaptive_max_point_time_s','ml_bragg_wing_span_c','ml_bragg_wing_step_c')
     nonnegative=('undulator_flux_range_decades','harmonic_overlap_points_per_side','survey_initial_ray_points','survey_validation_points','survey_min_adaptive_rounds','survey_rbf_smoothing','max_ray_processes','ray_threads_per_worker','max_jobs_per_ray_process','max_retries_per_point','ray_start_stagger_s')
     for key in positive:
         if cfg[key]<=0: raise ValueError(f'{_CONFIG_LABELS[key]} must be positive.')
+    if cfg['ml_bragg_wing_step_c']<1.e-9:
+        raise ValueError('ML flank spacing Δc must be at least 1e-9 to distinguish the trace points.')
     if cfg['grating_line_density_l_mm'] is not None and cfg['grating_line_density_l_mm']<=0:
         raise ValueError('Grating line density must be positive or empty (RML value).')
     if cfg['exit_slit_height_mm'] is not None and cfg['exit_slit_height_mm']<0:
@@ -229,7 +259,7 @@ def validate_config(raw, require_files=False):
     if min(cfg['harmonics'])<1: raise ValueError('Harmonic indices must be positive.')
     if not cfg['output_dir']: raise ValueError('Choose a results directory.')
     intervals=(cfg['energy_max_ev']-cfg['energy_min_ev'])/cfg['energy_step_ev']+1e-12
-    if intervals>=2000000//len(cfg['c_values']):
+    if intervals>=_MAX_SCAN_GRID_CELLS//len(cfg['c_values']):
         raise ValueError('Scan grid exceeds two million cells; increase the energy step or reduce c values.')
     if require_files:
         cfg['rml_path'] = str(resolve_rml_path(cfg['rml_path']))

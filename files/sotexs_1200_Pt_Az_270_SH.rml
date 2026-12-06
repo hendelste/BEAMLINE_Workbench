@@ -254,7 +254,7 @@
    <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
    <param id="reflectivitySenkrecht" enabled="T">0.426876</param>
    <param id="reflectivityParallel" enabled="T">0.419736</param>
-   <param id="reflectivityPhase" enabled="T">179.131</param>
+   <param id="reflectivityPhase" enabled="T">-0.869091</param>
    <param id="materialSubstrate" enabled="T">Si</param>
    <param id="roughnessSubstrate" unit="nm" enabled="T">0.2</param>
    <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>

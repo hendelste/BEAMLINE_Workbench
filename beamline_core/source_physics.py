@@ -906,7 +906,7 @@ def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callb
     return output
 
 
-def source_physical_rows(document,result=None,current_mA=None):
+def source_physical_rows(document,result=None,current_mA=None,*,numeric=False):
     """A short, translated physical report; no exporter/internal XML fields."""
     rows=[]
     def ordered():
@@ -914,10 +914,11 @@ def source_physical_rows(document,result=None,current_mA=None):
             'Selected radiation':3,'Footprint / angular distribution':4,'Electron beam':5}
         return sorted(rows,key=lambda row:priorities.get(row['group'],10))
     def add(group,label,value,unit='',description=''):
-        if value is None or isinstance(value,(float,np.floating)) and not math.isfinite(value):text='—'
-        elif isinstance(value,(float,np.floating)):text=f'{value:.6g}'
-        else:text=str(value)
-        rows.append(dict(group=group,parameter=label,value=text,unit=unit,description=description))
+        if not numeric:
+            if value is None or isinstance(value,(float,np.floating)) and not math.isfinite(value):value='—'
+            elif isinstance(value,(float,np.floating)):value=f'{value:.6g}'
+            else:value=str(value)
+        rows.append(dict(group=group,parameter=label,value=value,unit=unit,description=description))
     if not document:return rows
     try:p=source_radiation_parameters(document,current_mA)
     except (ValueError,KeyError,TypeError) as error:
@@ -945,7 +946,11 @@ def source_physical_rows(document,result=None,current_mA=None):
         add(group,'K max (from RML E min)',p['kmax'],'','Inferred from the first-harmonic minimum energy and the ideal resonance. K here is sqrt(Kx²+Ky²).')
         if 'k' in p:
             add(group,'K = √(Kx²+Ky²)',p['k'])
-            add(group,'Kx / Ky',f'{p["kx"]:.5g} / {p["ky"]:.5g}')
+            if numeric:
+                add(group,'Kx',p['kx'])
+                add(group,'Ky',p['ky'])
+            else:
+                add(group,'Kx / Ky',f'{p["kx"]:.5g} / {p["ky"]:.5g}')
             add(group,'Effective peak B',p['field_effective_T'],'T','Square root of the sum of squared peak transverse magnetic field components.')
     else:
         add(group,'Bending radius',p['radius_m'],'m');add(group,'Magnetic field',p['field_T'],'T')

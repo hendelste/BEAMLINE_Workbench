@@ -18,6 +18,20 @@ RESULT_FIELDS=('source_flux','transmission_percent','beamline_flux','resolving_p
                'spot_ver_um','axuv_current_A','gaasp_current_A','auplate_current_A')
 DERIVED_MAP_FIELDS=('grating_efficiency_percent','premirror_reflectivity_percent')
 SAVED_FIELD_NAMES=(*RESULT_FIELDS,*DERIVED_MAP_FIELDS)
+_BRAGG_SETTING_FIELDS=('theta_deg','alpha_deg','beta_deg','half_power_overlap',
+                       'mirror_relative_response','grating_relative_response','throughput_unpolarized')
+_BRAGG_LOAD_FIELDS=('absorbed_W','footprint_x_mm','footprint_y_mm','footprint_width_mm',
+                    'footprint_length_mm','footprint_y_low_mm','footprint_y_high_mm',
+                    'incident_W','unresolved_W','rcwa_check_absolute')
+
+
+def _bragg_csv_header(optics):
+    return [*_BRAGG_SETTING_FIELDS,*(f"Bragg {optic['name']} {key}" for optic in optics for key in _BRAGG_LOAD_FIELDS)]
+
+
+def _bragg_csv_values(setting,loads):
+    return [*(setting.get(key) for key in _BRAGG_SETTING_FIELDS),
+            *(load.get(key) for load in loads for key in _BRAGG_LOAD_FIELDS)]
 
 def _json_native(value):
     if isinstance(value,dict): return {str(k):_json_native(v) for k,v in value.items()}
@@ -31,6 +45,8 @@ def save_result(bundle,directory):
     directory=Path(directory).expanduser().resolve(); directory.mkdir(parents=True,exist_ok=True)
     stem=_safe_stem(Path(bundle['metadata']['config']['rml_path']).stem)
     path=directory/f"beamline_{stem}_{bundle['metadata']['mode'].lower()}_{bundle['metadata']['optics_mode']}.npz"
+    if _on_bragg_result(bundle):
+        path=path.with_name(path.stem+'_on_bragg.npz')
     metadata={key:_json_native(bundle.get(key)) for key in ('metadata','validation','exact_values')}
     arrays={key:np.asarray(bundle[key]) for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
     field_names=[key for key in SAVED_FIELD_NAMES if key in bundle.get('fields',{})]
@@ -67,27 +83,65 @@ def load_result(path):
 def _export_scan_csv(bundle,path):
     import csv
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    sweep = bundle.get('metadata',{}).get('transient_scan')
+    if sweep is not None:
+        trajectory = ('time_s','leg','energy_eV','undulator_k','absorbed_W',
+                      'footprint_x_mm','footprint_y_mm','footprint_width_mm','footprint_length_mm',
+                      'steady_surface_c','transient_surface_c','hotspot_y_mm')
+        metrics = ('focus_hits','passband_hits','centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
+                   'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power',
+                   'transmission_percent')
+        extra_optics = [optic for optic in sweep.get('optics',()) if optic['name']!=sweep['mirror']]
+        bragg_settings={item['energy_eV']:item for item in sweep.get('bragg_settings',())}
+        bragg_optics=sweep.get('bragg_optics',())
+        thermal_keys=trajectory[4:]
+        with path.open('w',encoding='utf-8',newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow([*trajectory,'c','harmonic','trace',*metrics,
+                             *(f"{optic['name']} {key}" for optic in extra_optics for key in thermal_keys),
+                             *(_bragg_csv_header(bragg_optics) if bragg_settings else ())])
+            for index,row in enumerate(sweep['rows']):
+                harmonic=row.get('harmonic',sweep['settings'].get('harmonic'))
+                thermal_values=[optic['rows'][index][key] for optic in extra_optics for key in thermal_keys]
+                bragg_values=_bragg_csv_values(bragg_settings[row['energy_eV']],
+                    [optic['rows'][optic['series_indices'][index]] for optic in bragg_optics]) if bragg_settings else ()
+                for trace, values in row['metrics'].items():
+                    writer.writerow([*(row[key] for key in trajectory),row.get('cff',sweep['settings']['cff']),
+                                     harmonic,trace,*(values.get(key) for key in metrics),*thermal_values,*bragg_values])
+        return str(path.resolve())
     if bundle.get('metadata',{}).get('thermal_comparison'):
         point=bundle['metadata']['experiment_point']
+        bragg=point.get('bragg')
+        bragg_header=_bragg_csv_header(bragg['optics']) if bragg else ()
+        bragg_values=_bragg_csv_values(bragg['setting'],bragg['optics']) if bragg else ()
         fields=('centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
-                'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power')
+                'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power',
+                'transmission_percent')
         with path.open('w',encoding='utf-8',newline='') as handle:
             writer=csv.writer(handle)
-            writer.writerow(('trace','energy_eV','c','harmonic',*fields))
+            elements=point['thermal'].get('elements',())
+            annotated=any('extrapolated_intervals_c' in optic for optic in elements)
+            extension='; '.join(
+                f"{optic['name']} ({optic['material']}): "
+                + ', '.join(f'{low:.2f} to {high:.2f} °C' for low,high in optic['extrapolated_intervals_c'])
+                for optic in elements if optic.get('extrapolated_intervals_c'))
+            writer.writerow(('trace','energy_eV','c','harmonic',*fields,
+                             *(['extrapolated_optics'] if annotated else []),*bragg_header))
             for name,metrics in point['metrics'].items():
                 writer.writerow((name,point['energy'],point['cff'],point['harmonic'],
-                                 *[metrics.get(field) for field in fields]))
+                                 *[metrics.get(field) for field in fields],
+                                 *([extension if name=='With Heatload' else ''] if annotated else []),*bragg_values))
             delta=point['thermal']['delta']
             writer.writerow(('Change (with - without)',point['energy'],point['cff'],point['harmonic'],
-                             *[delta.get(field) for field in fields]))
+                             *[delta.get(field) for field in fields],*([extension] if annotated else []),
+                             *(['']*len(bragg_header))))
         return str(path.resolve())
     partial=bool(bundle.get('metadata',{}).get('partial') or bundle.get('metadata',{}).get('preview'))
     statistics=_statistics_cells(bundle)
-    energy_only=_energy_only_result(bundle)
     with path.open('w',encoding='utf-8',newline='') as handle:
         writer=csv.writer(handle)
         field_names=[name for name in SAVED_FIELD_NAMES if name in bundle.get('fields',{})]
-        writer.writerow(['energy_eV',*([] if energy_only else ['c']),'harmonic','origin',*field_names,'sampling_indicator',*STATISTICS_EXPORT_FIELDS])
+        writer.writerow(['energy_eV',*_scan_c_columns(bundle),'harmonic','origin',*field_names,'sampling_indicator',*STATISTICS_EXPORT_FIELDS])
         for row,c_value in enumerate(bundle['c_values']):
             for column,energy in enumerate(bundle['energies']):
                 origin=('unavailable' if not bundle['allowed_mask'][row,column] else
@@ -101,7 +155,7 @@ def _export_scan_csv(bundle,path):
                     value=recorded.get(name)
                     if isinstance(value,(dict,list)):value=json.dumps(value,sort_keys=True,allow_nan=True)
                     extra.append(value)
-                writer.writerow([float(energy),*([] if energy_only else [float(c_value)]),int(bundle['harmonic'][column]),origin,
+                writer.writerow([float(energy),*_scan_c_values(bundle, c_value, column),int(bundle['harmonic'][column]),origin,
                     *[float(bundle['fields'][field][row,column]) for field in field_names],
                     float(bundle['uncertainty'][row,column]),*extra])
     return str(path.resolve())
@@ -121,9 +175,26 @@ def _plot_grid(bundle):
         raise ValueError('Energy and c coordinates must be finite.')
     return energies, c_values
 
+def _on_bragg_result(bundle):
+    return (bundle.get('metadata') or {}).get('scan_axis') == 'bragg_energy'
+
+
 def _energy_only_result(bundle):
-    metadata=bundle.get('metadata') or {}
-    return metadata.get('scan_axis')=='energy' or metadata.get('monochromator_type')=='DCM'
+    metadata = bundle.get('metadata') or {}
+    return metadata.get('scan_axis') in ('energy','bragg_energy') or metadata.get('monochromator_type') == 'DCM'
+
+
+def _scan_c_columns(bundle):
+    if _on_bragg_result(bundle):
+        return ('c','bragg_half_power_overlap','bragg_unavailable_reason')
+    return () if _energy_only_result(bundle) else ('c',)
+
+
+def _scan_c_values(bundle, c_value, column):
+    if _on_bragg_result(bundle):
+        curve = bundle['metadata']['bragg_curve']
+        return curve['c'][column], curve['half_power_overlap'][column], curve['unavailable_reason'][column]
+    return () if _energy_only_result(bundle) else (float(c_value),)
 
 def _statistics_recorded(row):
     return any(row.get(key) is not None for key in
@@ -136,7 +207,7 @@ def statistics_rows(bundle):
     for value in bundle.get('exact_values') or []:
         if not isinstance(value,dict):continue
         row=_statistics_copy.deepcopy(value)
-        row['c_applicable']=not _energy_only_result(bundle)
+        row['c_applicable']=_on_bragg_result(bundle) or not _energy_only_result(bundle)
         available=_statistics_recorded(row)
         row['statistics_available']=available
         if not available:
@@ -155,9 +226,10 @@ def _statistics_cells(bundle):
     energies={round(float(v),9):i for i,v in enumerate(energy)}
     factors={round(float(v),9):i for i,v in enumerate(c_values)}
     cells={}
+    bragg = _on_bragg_result(bundle)
     for row in statistics_rows(bundle):
         try:
-            r=factors.get(round(float(row.get('cff',row.get('c'))),9))
+            r=0 if bragg else factors.get(round(float(row.get('cff',row.get('c'))),9))
             c=energies.get(round(float(row['energy_eV']),9))
             if r is None or c is None or not allowed[r,c] or not exact[r,c]:continue
             selected=int(harmonic[c]) if harmonic.shape==energy.shape else None

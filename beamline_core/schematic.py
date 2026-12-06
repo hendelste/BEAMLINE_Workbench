@@ -10,6 +10,7 @@ from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path as MarkerPath
 from matplotlib.textpath import TextPath
+from matplotlib.transforms import ScaledTranslation
 
 from .beam_guide import guide_profile
 
@@ -17,8 +18,11 @@ from .beam_guide import guide_profile
 _INK = '#142f43'
 _MUTED = '#506678'
 _RULE = '#b3c2ce'
+_SOURCE_AXIS = '#7b8d9b'
+_SOURCE_AXIS_STYLE = (0, (4, 3))
 _BEAM = '#e9a822'
 _ENVELOPE = '#f1bb3f'
+_TURN_TOLERANCE = 1.e-6  # radians, above RML direction rounding
 _OPTICS = {
     'source': ('Source', '#263e50'),
     'mirror': ('Mirror', '#b13a48'),
@@ -53,7 +57,7 @@ def _schematic_stations(layout, longitudinal_range):
                 distance = distance + drift if drift is not None and drift >= 0. else None
         point = component.get('hit_mm') or component.get('position_mm')
         if point is not None:
-            stations.append(dict(component=component, point=point, distance=distance))
+            stations.append(dict(component=component, point=point, distance=distance, drift=drift))
     if longitudinal_range is not None and stations:
         lo, hi = longitudinal_range
         indices = [i for i, station in enumerate(stations) if lo <= station['point'][2]/1000. <= hi]
@@ -76,11 +80,21 @@ def _schematic_spacing(stations):
     return np.r_[0., np.cumsum(.66/len(gaps)+.34*scale)]
 
 
-def _schematic_symbol(axis, kind, x, y, angle, scale):
+def _schematic_symbol(axis, kind, x, y, angle, scale, *, beam_in_front, turn):
     colour = _OPTICS[kind][1]
+    transform = axis.transData
     if kind in ('mirror', 'grating', 'crystal'):
-        marker = MarkerStyle([(-1.,-.26), (1.,-.26), (1.,.26), (-1.,.26), (-1.,-.26)]).rotated(deg=angle)
+        half_height = .26
+        marker = MarkerStyle([(-1.,-half_height), (1.,-half_height), (1.,half_height),
+                              (-1.,half_height), (-1.,-half_height)]).rotated(deg=angle)
         size = 23.
+        if turn is not None and abs(turn)>_TURN_TOLERANCE:
+            # Move only the graphic, by half the symbol thickness on the
+            # back side of the reflecting edge. Marker size is in points.
+            shift_in = -math.copysign(.5*size*scale*half_height/72., turn)
+            radians = math.radians(angle)
+            transform = transform + ScaledTranslation(-shift_in*math.sin(radians), shift_in*math.cos(radians),
+                                                       axis.figure.dpi_scale_trans)
     elif kind in ('slit', 'aperture'):
         half = .17 if kind=='slit' else .24
         top = [(-half,.22), (half,.22), (half,1.), (-half,1.), (-half,.22)]
@@ -90,7 +104,8 @@ def _schematic_symbol(axis, kind, x, y, angle, scale):
     else:
         marker, size = {'source':('s',15.),'foil':('d',10.),'detector':('o',11.)}.get(kind,('D',8.))
     icon, = axis.plot(x, y, marker=marker, markersize=size*scale, linestyle='none',
-                      markerfacecolor=colour, markeredgecolor='white', markeredgewidth=.55*scale, zorder=5)
+                      markerfacecolor=colour, markeredgecolor='white', markeredgewidth=.55*scale,
+                      zorder=1.9 if beam_in_front else 5, transform=transform)
     icon.set_gid(f'schematic-symbol-{kind}')
 
 
@@ -136,16 +151,107 @@ def _schematic_profiles(segments, transverse):
     return profiles
 
 
-def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=False):
+def _projected_turn(component, transverse):
+    before, after = component.get('incident_direction'), component.get('exit_direction')
+    if before is None or after is None:
+        return None
+    along, across = before[2], before[transverse]
+    next_along, next_across = after[2], after[transverse]
+    if min(math.hypot(along, across), math.hypot(next_along, next_across)) < _TURN_TOLERANCE:
+        return None
+    return math.atan2(along*next_across-across*next_along, along*next_along+across*next_across)
+
+
+def _label_turn(axis, component, x, y, turn, scale, *, above):
+    # The opening between the beam legs is supplementary to the change in
+    # propagation direction. Use the actual projection before diagram scaling.
+    deflection = math.degrees(abs(turn))
+    decimals = max(1, math.ceil(-math.log10(deflection)))
+    opening = f'{180.-deflection:.{decimals}f}'.rstrip('0').rstrip('.')
+    label = axis.annotate(f'{opening}°', (x,y), xytext=(0.,11.*scale if above else -11.*scale),
+                          textcoords='offset points', ha='center',
+                          va='bottom' if above else 'top', fontsize=7.1*scale, color=_MUTED, zorder=6)
+    label.set_gid(f"schematic-angle-{component['index']}")
+
+
+def _monochromator_indices(components):
+    indices = set()
+    for i, component in enumerate(components):
+        if component['kind'] == 'grating':
+            indices.add(component['index'])
+            if i and components[i-1]['type'].casefold() == 'plane mirror':
+                indices.add(components[i-1]['index'])
+    if not indices:
+        crystals = [c['index'] for c in components if c['kind'] == 'crystal']
+        if len(crystals) >= 2:
+            indices.update(crystals[:2])
+    return indices
+
+
+def _draw_end_offset(axis, x, beam_y, axis_y, offset_mm, transverse, scale):
+    box = axis.get_position()
+    width_pt = box.width*axis.figure.get_figwidth()*72.
+    height_pt = box.height*axis.figure.get_figheight()*72.
+    dimension_x = x+11.*scale*np.ptp(axis.get_xlim())/width_pt
+    if abs(beam_y-axis_y)*height_pt/np.ptp(axis.get_ylim()) >= 7.*scale:
+        axis.hlines([beam_y,axis_y],x,dimension_x,color=_SOURCE_AXIS,lw=.6,zorder=1.5,clip_on=False)
+        axis.annotate('',(dimension_x,beam_y), (dimension_x,axis_y),
+                      arrowprops=dict(arrowstyle='<->', color=_MUTED, lw=.7, mutation_scale=7.*scale,
+                                      shrinkA=0., shrinkB=0.), annotation_clip=False)
+    if offset_mm >= 1000.:
+        value, unit = f'{offset_mm/1000.:.3f}', 'm'
+    else:
+        value, unit = f'{offset_mm:.2f}', 'mm'
+    value = value.rstrip('0').rstrip('.')
+    coordinate = 'X' if transverse==0 else 'Y'
+    label = axis.annotate(f'Δ{coordinate} {value} {unit}',(dimension_x,(beam_y+axis_y)/2.),
+                          xytext=(3.*scale,0.),textcoords='offset points',ha='left',va='center',
+                          fontsize=7.1*scale,color=_MUTED,annotation_clip=False)
+    label.set_gid('schematic-end-offset')
+
+
+def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=False,
+                     source_axis=None, dimension_end=False, variable_angles=()):
     points = np.asarray([station['point'] for station in stations])
+    keys = [(a['component']['name'], b['component']['name']) for a,b in zip(stations,stations[1:])]
+    turns = [_projected_turn(station['component'], transverse) for station in stations]
+    # Keep one straight line between physical bends even where diagram stations
+    # are spaced apart for readability. Break the line at missing geometry.
+    anchors = [i for i,turn in enumerate(turns) if i in (0,len(stations)-1)
+               or turn is None or abs(turn)>_TURN_TOLERANCE
+               or keys[i-1] not in segments or keys[i] not in segments]
     coordinates = points[:, transverse]
-    span = float(np.ptp(coordinates))
-    y = (coordinates-(coordinates.max()+coordinates.min())/2.)*(.65/span) if span>1.e-6 else np.zeros(len(x))
+    reference = None
+    if source_axis is not None:
+        origin, direction = source_axis
+        axis_at_stations = origin[transverse]+(points[:,2]-origin[2])*direction[transverse]/direction[2]
+        # Preserve the transverse offsets at physical stations while drawing
+        # a straight source axis through the schematic longitudinal scale.
+        coordinates = coordinates-axis_at_stations
+        reference = axis_at_stations
+        if len(x)>1:
+            reference = np.interp(x, x[[0,-1]], axis_at_stations[[0,-1]])
+    coordinates = np.interp(x, x[anchors], coordinates[anchors])
+    if reference is not None:
+        coordinates += reference
+    extent = coordinates if reference is None else np.r_[coordinates,reference]
+    centre = (extent.max()+extent.min())/2.
+    span = float(np.ptp(extent))
+    magnification = .65/span if span>1.e-6 else 0.
+    y = (coordinates-centre)*magnification
     axis.set(xlim=(-.05,1.05), ylim=(-.67,1.34) if names else (-.60,.79))
     axis.set_axis_off()
     axis.text(0., .98, 'Top view  ·  Z / X' if transverse==0 else 'Side view  ·  Z / Y',
               transform=axis.transAxes, ha='left', va='top', color=_INK, fontsize=11*scale, weight='bold')
     axes_box=axis.get_position()
+    if reference is not None:
+        axis_y = (reference-centre)*magnification
+        line, = axis.plot(x[[0,-1]], axis_y[[0,-1]], color=_SOURCE_AXIS, lw=.7*scale,
+                          ls=_SOURCE_AXIS_STYLE, zorder=1.5)
+        line.set_gid('schematic-source-axis')
+        if dimension_end:
+            end_offset = abs(float(points[-1,transverse]-axis_at_stations[-1]))
+            _draw_end_offset(axis,x[-1],y[-1],axis_y[-1],end_offset,transverse,scale)
     slope_scale=(axes_box.height*axis.figure.get_figheight() /
                 (axes_box.width*axis.figure.get_figwidth()) * 1.1/np.ptp(axis.get_ylim()))
     profiles = _schematic_profiles(segments, transverse)
@@ -153,8 +259,7 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
     units_per_point = np.ptp(axis.get_ylim())/(axes_box.height*axis.figure.get_figheight()*72.)
     slopes = np.diff(y)/np.diff(x)
     angles = np.degrees(np.arctan(slopes*slope_scale))
-    for i, (start, end) in enumerate(zip(stations, stations[1:])):
-        key = (start['component']['name'], end['component']['name'])
+    for i, key in enumerate(keys):
         segment = segments.get(key)
         available = segment is not None and segment.get('transmitted', True)
         if key in profiles:
@@ -172,10 +277,24 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
                           solid_capstyle='round', zorder=2)
         line.set_gid('schematic-beam' if available else 'schematic-reference')
     for i, station in enumerate(stations):
-        kind = _schematic_kind(station['component'])
+        component = station['component']
+        kind = _schematic_kind(component)
         nearby = angles[max(0, i-1):i+1]
         angle = float(nearby.mean()) if len(nearby) else 0.
-        _schematic_symbol(axis, kind, x[i], y[i], angle, scale)
+        beam_in_front = False
+        if kind in ('mirror', 'grating', 'crystal'):
+            depth_turn = _projected_turn(component, 1-transverse)
+            if depth_turn is not None:
+                # Top view shows the beam through vertically steering optics.
+                # With +Z right and +Y up, the side view looks from −X.
+                if transverse==0:
+                    beam_in_front = (abs(depth_turn)>_TURN_TOLERANCE and turns[i] is not None
+                                     and abs(turns[i])<=_TURN_TOLERANCE)
+                else:
+                    beam_in_front = depth_turn < -_TURN_TOLERANCE
+            if component['index'] not in variable_angles and turns[i] is not None and abs(turns[i])>_TURN_TOLERANCE:
+                _label_turn(axis, component, x[i], y[i], turns[i], scale, above=not names and turns[i]>0.)
+        _schematic_symbol(axis, kind, x[i], y[i], angle, scale, beam_in_front=beam_in_front, turn=turns[i])
     if names:
         _label_stations(axis, stations, x, y, 9.0*scale)
 
@@ -183,19 +302,30 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
 def _draw_path_ruler(axis, stations, x, scale):
     axis.set(xlim=(-.05,1.05), ylim=(0.,1.))
     axis.set_axis_off()
-    axis.text(0., .96, 'Cumulative beam path [m]', transform=axis.transAxes, va='top',
-              color=_INK, fontsize=10*scale, weight='bold')
-    axis.hlines(.45, x[0], x[-1], colors=_RULE, linewidth=1.3)
-    axis.vlines(x, .38, .52, colors=_MUTED, linewidth=.9)
-    # Ticks identify every station. Label only the values that have room.
-    since = -math.inf
+    for y, title in ((.98,'Distance between elements [m]'),(.14,'Cumulative beam path [m]')):
+        axis.text(0., y, title, transform=axis.transAxes, va='top',
+                  color=_INK, fontsize=9.6*scale, weight='bold')
+    axis.hlines(.50, x[0], x[-1], colors=_RULE, linewidth=1.3)
+    axis.vlines(x, .43, .57, colors=_MUTED, linewidth=.9)
+    size = 8.5*scale
+    if len(x)>1:
+        width_pt = axis.get_position().width*axis.figure.get_figwidth()*72.
+        size = min(size, float(np.diff(x).min())*width_pt/np.ptp(axis.get_xlim())/3.6)
+    for i, (start,end) in enumerate(zip(stations,stations[1:])):
+        a,b = start['distance'],end['distance']
+        gap = b-a if a is not None and b is not None else None
+        if gap is None and end['component']['index']==start['component']['index']+1:
+            gap = end['drift']
+        if gap is not None and gap>=0.:
+            number = f'{gap/1000.:.3f}'.rstrip('0').rstrip('.')
+            label = axis.text((x[i]+x[i+1])/2.,.68,number,color=_MUTED,ha='center',va='center',fontsize=size)
+            label.set_gid('schematic-gap-distance')
     for station, position in zip(stations,x):
         distance = station['distance']
-        if distance is None or position-since<.066 or (0.<x[-1]-position<.066 and stations[-1]['distance'] is not None):
-            continue
-        number = f'{distance/1000.:.3f}'.rstrip('0').rstrip('.')
-        axis.text(position,.25,number,color=_MUTED,ha='center',va='center',fontsize=8.5*scale)
-        since = position
+        if distance is not None:
+            number = f'{distance/1000.:.3f}'.rstrip('0').rstrip('.')
+            label = axis.text(position,.30,number,color=_MUTED,ha='center',va='center',fontsize=size)
+            label.set_gid('schematic-path-distance')
 
 
 def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view_label=None):
@@ -222,8 +352,17 @@ def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view
         settings.append(view_label)
     figure.text(.06,.862,'  ·  '.join(settings),va='baseline',fontsize=10.6*scale,color=_MUTED)
     segments = {(s['from'],s['to']):s for s in layout['segments']}
+    components = layout['components']
+    source = components[0]
+    origin = source.get('hit_mm') or source.get('position_mm')
+    direction = source.get('exit_direction')
+    source_axis = None
+    if source['kind']=='source' and origin is not None and direction is not None and abs(direction[2])>1.e-9:
+        source_axis = (origin,direction)
     kinds = {_schematic_kind(station['component']) for station in stations}
     handles = [Line2D([], [], lw=3, color=_BEAM, label='Nominal beam')]
+    if source_axis is not None:
+        handles.append(Line2D([],[], lw=.85, ls=_SOURCE_AXIS_STYLE, color=_SOURCE_AXIS, label='Source axis'))
     handles.extend(Line2D([],[], marker='s', markersize=6.5, ls='none', color=colour, label=label)
                    for kind,(label,colour) in _OPTICS.items() if kind in kinds)
     has_continuation = any(not segments.get((a['component']['name'],b['component']['name']), {}).get('transmitted', False)
@@ -234,11 +373,15 @@ def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view
                   frameon=False, handlelength=1.4, handletextpad=.45, columnspacing=1.4, fontsize=8.6*scale)
     top = figure.add_axes((.06,.491,.88,.268))
     side = figure.add_axes((.06,.237,.88,.214))
-    _draw_projection(top,stations,x,segments,0,scale,names=True)
-    _draw_projection(side,stations,x,segments,1,scale)
+    projection_options = dict(source_axis=source_axis, dimension_end=stations[-1]['component'] is components[-1],
+                              variable_angles=_monochromator_indices(components))
+    _draw_projection(top,stations,x,segments,0,scale,names=True,**projection_options)
+    _draw_projection(side,stations,x,segments,1,scale,**projection_options)
     _draw_path_ruler(figure.add_axes((.06,.081,.88,.141)),stations,x,scale)
     has_envelope = any(item.get_gid()=='schematic-envelope' for axis in (top, side) for item in axis.collections)
     footer = ('Paraxial beam envelope and layout scaled for illustration. Ruler shows physical distances.'
               if has_envelope else 'Schematic layout. Beam envelope unavailable for this view. Ruler shows physical distances.')
+    if any((label.get_gid() or '').startswith('schematic-angle-') for axis in (top, side) for label in axis.texts):
+        footer += ' Angles are between the projected beam legs.'
     figure.text(.06,.040,'RML reference  ·  '+footer,fontsize=8.5*scale,color=_MUTED,va='baseline')
     return figure

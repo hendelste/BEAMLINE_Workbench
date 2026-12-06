@@ -42,10 +42,10 @@
    <param id="undulatorNumberOfPeriods" auto="F" enabled="T">73</param>
    <param id="undulatorEndCorrectionMagnet" comment="no" enabled="T">0</param>
    <param id="effectiveNumberOfPeriods">73</param>
-   <param id="undulatorMinimalEnergyAt1stHarmonic" unit="eV" auto="F" enabled="T">625</param>
+   <param id="undulatorMinimalEnergyAt1stHarmonic" unit="eV" auto="F" enabled="T">425</param>
    <param id="undulatorHarmonic" enabled="T">3</param>
    <param id="undulatorLength" unit="m">1.46</param>
-   <param id="undulatorMinimalEnergyAtnthHarmonic" unit="eV">1875</param>
+   <param id="undulatorMinimalEnergyAtnthHarmonic" unit="eV">1275</param>
    <param id="undulatorMaximalEnergyAtnthHarmonic" unit="eV">4206.75</param>
    <param id="undulatorMotionMode" comment="harmonic energy" enabled="T">0</param>
    <param id="photonEnergyAtNthHarmonic" unit="eV" enabled="T">3000</param>
@@ -254,7 +254,7 @@
    <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
    <param id="reflectivitySenkrecht" enabled="T">9.5563e-05</param>
    <param id="reflectivityParallel" enabled="T">9.40787e-05</param>
-   <param id="reflectivityPhase" enabled="T">179.997</param>
+   <param id="reflectivityPhase" enabled="T">-0.0032931</param>
    <param id="materialSubstrate" enabled="T">Si</param>
    <param id="roughnessSubstrate" unit="nm" enabled="T">0.2</param>
    <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
@@ -352,7 +352,7 @@
    <param id="azimuthalBeta" unit="°" auto="T" enabled="T">-85.47952132432007</param>
    <param id="designEnergyMounting" unit="eV" auto="T" enabled="T">3000</param>
    <param id="followingMode" comment="off" enabled="T">0</param>
-   <param id="sourcePhotonEnergy" unit="eV">8.27661e-313</param>
+   <param id="sourcePhotonEnergy" unit="eV">0</param>
    <param id="cFactor" enabled="F">1.660548779460991</param>
    <param id="orderDiffraction" enabled="T">2</param>
    <param id="calculatedPhotonEnergy" unit="eV">3000</param>
