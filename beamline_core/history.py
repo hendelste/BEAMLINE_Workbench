@@ -147,7 +147,7 @@ def _heatload_run_directories(root, keys, legacy_key):
 
 
 def _result_companions(path):
-    sidecars = (path.with_suffix('.csv'), path.with_suffix('.json'))
+    sidecars = (path.with_suffix('.txt'), path.with_suffix('.csv'), path.with_suffix('.json'))
     companions = tuple(item for item in sidecars if item != path and (item.exists() or item.is_symlink()))
     if any(not item.is_file() for item in companions):
         raise ValueError('An associated result file is no longer a regular file.')

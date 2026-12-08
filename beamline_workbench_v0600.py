@@ -34,18 +34,22 @@ import copy as _preview_copy
 import xml.etree.ElementTree as ET
 import numpy as np
 
-from beamline_core.cooling import _cooling_fem, _prepare_thermoelasticity, _validate_cooling_inputs, create_cooling_figure
+from beamline_core.cooling import (_cooling_fem, _prepare_thermoelasticity, _validate_cooling_inputs,
+                                  create_cooling_figure, export_rayui_surface)
 from beamline_core.csv_export import csv_table
 from beamline_core.csv_plot import export_plot_csv
 from beamline_core.thermal_materials import THERMAL_MATERIALS
 from beamline_core.thermal_conduction import _focused_nodes
-from beamline_core.thermal_scan import (BRAGG_LOAD_VIEW, POWER_FOOTPRINTS_VIEW, CuboidThermalHistory, SCAN_DEFAULTS,
+from beamline_core.thermal_profile import OpticProfile, mechanical_profile
+from beamline_core.thermal_readings import end_face_probe_axes, end_face_probe_positions, end_face_temperatures
+from beamline_core.thermal_scan import (BRAGG_LOAD_VIEW, POWER_FOOTPRINTS_VIEW, VariableHeatCapacityHistory, SCAN_DEFAULTS,
                                        TEMPERATURE_HOTSPOT_VIEW, TRANSIENT_PREVIEW_VIEWS,
                                        create_bragg_point_figure, create_transient_figure, footprint_summary, full_scan_points,
-                                       create_transient_preview_figure, full_scan_snapshots, scan_energies,
-                                       scan_grid, transient_preview_views, transient_stages, transient_views)
+                                       create_transient_preview_figure, full_scan_snapshots, prehold_duration, scan_energies,
+                                       scan_grid, TProfileThermalHistory, transient_preview_views, transient_stages,
+                                       transient_views)
 from beamline_core.beam_guide import guide_profile as _layout_guide_profile
-from beamline_core.file_dialogs import ask_open_file
+from beamline_core.file_dialogs import ask_directory, ask_open_file, ask_save_file
 from beamline_core.history import (HistorySize, delete_history_result, format_history_size, history_result_sizes,
                                    history_rml_document, index_history, measure_history_targets, plan_history_deletions)
 from beamline_core.rcwa import solve_modal_rcwa
@@ -105,6 +109,7 @@ from beamline_core.configuration import (
     load_config,
 )
 from beamline_core.rml import (
+    find_result_rml,
     inspect_pgm_controls,
     resolve_pgm_controls,
     inspect_rml,
@@ -8394,9 +8399,9 @@ FIELD_SPECS = {
     'grating_efficiency_percent': {'label': 'Selected-order grating efficiency (RCWA)', 'unit': '%', 'color': '#00a99f'},
     'premirror_reflectivity_percent': {'label': 'Premirror reflectivity (s/p mean)', 'unit': '%', 'color': '#4263eb'},
 }
-PLOT_ORDER = ('source_flux', 'transmission_percent', 'beamline_flux',
-              'resolving_power', 'spot_hor_um', 'spot_ver_um',
-              'axuv_current_A', 'gaasp_current_A', 'auplate_current_A',
+SCAN_OVERVIEW_FIELDS = ('source_flux', 'transmission_percent', 'beamline_flux',
+                        'resolving_power', 'spot_hor_um', 'spot_ver_um')
+PLOT_ORDER = (*SCAN_OVERVIEW_FIELDS, 'axuv_current_A', 'gaasp_current_A', 'auplate_current_A',
               'grating_efficiency_percent','premirror_reflectivity_percent')
 
 # Performance figures are conditional on photons arriving at the experiment.
@@ -8954,11 +8959,10 @@ def _segments_by_harmonic(energies, harmonic):
     if len(harmonic) != len(energies):
         yield np.arange(len(energies)), None
         return
-    for h in dict.fromkeys(int(x) for x in harmonic):
-        indices = np.flatnonzero(harmonic == h)
-        for segment in np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1):
-            if segment.size:
-                yield segment, h
+    bounds = np.flatnonzero(harmonic[1:] != harmonic[:-1]) + 1
+    for segment in np.split(np.arange(len(energies)), bounds):
+        if segment.size:
+            yield segment, int(harmonic[segment[0]])
 
 
 def _coordinate_scale_name(scale):
@@ -9094,23 +9098,27 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
         color = palette[(max(1, h or 1) // 2) % len(palette)]
         label = f'H{h:02d}' if h and h > 0 else 'Dipole / RML'
         isolated = np.count_nonzero(np.isfinite(y[segment])) == 1
-        ax.plot(energies[segment], y[segment], color=color, linewidth=1.8,
+        (line,) = ax.plot(energies[segment], y[segment], color=color, linewidth=1.8,
                 linestyle='--' if mode == 'SURVEY' and not source_only else '-', label=label,
                 marker='o' if isolated and show_trace_points else None, markersize=4.0,
                 markerfacecolor='white' if mode == 'SURVEY' else color)
+        line._workbench_csv_series = ''
+        line._workbench_csv_harmonic = h
         mask = section['exact_mask'][segment] & np.isfinite(y[segment])
         if show_trace_points and not source_only and np.any(mask):
-            ax.plot(energies[segment][mask], y[segment][mask], '.', color=color,
-                    markersize=4.0, label='_nolegend_')
+            (markers,) = ax.plot(energies[segment][mask], y[segment][mask], '.', color=color,
+                                 markersize=4.0, label='_nolegend_')
+            markers._workbench_csv_skip = True
         if (field == 'source_flux' and
                 bundle['metadata'].get('source_selection', '').startswith('Exact RAY source flux comparison')):
             # These are exact selected-harmonic source nodes. They do not
             # depend on whether an optical trace has reached this c row.
-            ax.plot(energies[segment], y[segment], linestyle='none', marker='o',
+            (markers,) = ax.plot(energies[segment], y[segment], linestyle='none', marker='o',
                     markersize=2.2 if compact else 3.0,
                     markerfacecolor='white' if mode == 'SURVEY' else color,
                     markeredgecolor=color, markeredgewidth=0.8,
                     label='_nolegend_', zorder=3)
+            markers._workbench_csv_skip = True
     if (field == 'source_flux' and show_trace_points and
             bundle['metadata'].get('source_selection', '').startswith('Exact RAY source flux comparison')):
         # These circles mark optical trace locations. The source-only harmonic
@@ -9148,12 +9156,17 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
             if not np.any(valid):
                 continue
             color = palette[(max(1, h) // 2) % len(palette)]
-            ax.plot(overlap_energy[valid], overlap_flux[valid], color=color,
+            (overlap,) = ax.plot(overlap_energy[valid], overlap_flux[valid], color=color,
                     linewidth=1.25 if compact else 1.55, linestyle='--',
                     marker='o', markersize=2.5 if compact else 3.2,
                     markerfacecolor='white', markeredgecolor=color,
                     markeredgewidth=0.8, alpha=0.9, label='_nolegend_', zorder=4)
+            overlap._workbench_csv_series = f'H{h:02d} overlap'
+            overlap._workbench_csv_harmonic = h
     ax.set(title=FIELD_SPECS[field]['label'], xlabel='Photon energy [eV]', ylabel='E/ΔE' if field == 'resolving_power' else FIELD_SPECS[field]['unit'])
+    quantity = 'Flux' if field == 'beamline_flux' else FIELD_SPECS[field]['label']
+    unit = FIELD_SPECS[field]['unit']
+    ax._workbench_csv_headers = ('Energy [eV]', f'{quantity} [{unit}]' if unit else quantity)
     _set_coordinate_scale(ax,energies,x_scale,'x')
     _style_axis(ax, field, compact=compact)
     if limits is None and live_scale_state is not None:
@@ -9561,6 +9574,11 @@ def _refine_map_pieces_with_exact_support(bundle, field, pieces, energies, c_val
             expected_c = float((track_c[k] + track_c[k + 1]) / 2.)
             if abs(float(midpoints[k]) - e_value) <= 1e-7 and abs(c_value - expected_c) <= 1e-4:
                 curve_rows.append(row)
+    if not curve_rows:
+        # Ordinary survey traces already contribute to the stored raster.
+        # Replacing parts of it with exact-only columns creates visible seams
+        # wherever the two reconstructions cover different c ranges.
+        return pieces
 
     log_values = str(scale).lower() == 'log'
     refined = []
@@ -9670,6 +9688,9 @@ def _map_display_note(scale, field=None):
 def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=None,
                     show_exact=True,show_trace_points=True,cax=None,live_scale_state=None,
                     x_scale='linear',y_scale='log',limits=None):
+    spec = FIELD_SPECS[field]
+    ax._workbench_csv_value_label = f"{spec['label']} [{spec['unit']}]"
+    ax._workbench_csv_headers = ('Energy [eV]', 'c')
     energies, c_values = _plot_grid(bundle)
     focus_metadata = bundle.get('metadata', {}).get('ml_survey_focus', {})
     measured_bragg_band = bool(focus_metadata.get('exact_band_width_points', 0))
@@ -9680,6 +9701,23 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
     if _use_log:
         values = np.where(values>0.,values,np.nan)
     ee, cc = np.meshgrid(energies, c_values)
+    selected = np.asarray(bundle.get('harmonic', ()),dtype=int)
+    if selected.shape!=energies.shape:
+        selected = np.zeros(energies.shape,dtype=int)
+    harmonic_grid = np.broadcast_to(selected,ee.shape)
+    midpoints = energies[:-1]/2 + energies[1:]/2
+
+    def piece_harmonic(fine_energy, sample_energy):
+        if field in DERIVED_MAP_FIELDS:
+            # RCWA optics are source independent. Record the source setting
+            # at each energy without splitting the continuous optics surface.
+            return selected[np.searchsorted(midpoints,sample_energy,side='right')]
+        first = np.searchsorted(energies,fine_energy[0])
+        last = np.searchsorted(energies,fine_energy[-1],side='right')
+        # A shared edge belongs to both meshes. Use a native sample inside
+        # this mesh so the two rows at the boundary keep their own branches.
+        return selected[first] if first<last else 0
+
     finite = np.isfinite(values)
     display_pieces=(_map_display_pieces(energies,c_values,values,
                     harmonic=None if field in DERIVED_MAP_FIELDS else bundle.get('harmonic'),
@@ -9850,7 +9888,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
         adjacent = ((np.diff(indices) == 1) if len(indices) > 1 else np.asarray([], dtype=bool))
         if len(indices) > 1:
             guide_harmonics = np.asarray(
-                [_harmonic_key(row.get('harmonic')) for row in guide_rows], dtype=object)
+                [_harmonic_key(row.get('harmonic')) for row in guide_rows], dtype=int)
             same_harmonic = np.asarray([
                 guide_harmonics[left] == guide_harmonics[right]
                 for left, right in zip(indices[:-1], indices[1:])], dtype=bool)
@@ -9881,10 +9919,11 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
                                              linewidths=curve_width,
                                              capstyle='round', zorder=10,
                                              label='Exact measured RCWA peak trace · harmonic branches' if field == 'transmission_percent' else '_nolegend_')
+                guide_curve._workbench_csv_label = 'RCWA peak trace'
+                guide_curve._workbench_csv_harmonic = guide_harmonics[indices[:-1]][adjacent]
                 guide_curve.set_array(guide_segment_values)
                 ax.add_collection(guide_curve)
-    if aligned_bragg_band and field in RESULT_FIELDS:
-        selected = np.asarray(bundle['harmonic'])
+    if field in RESULT_FIELDS and selected.shape == energies.shape:
         switches = np.flatnonzero((selected[:-1]>0)&(selected[1:]>0)&(selected[:-1]!=selected[1:]))
         for j in switches:
             boundary = energies[j]/2.+energies[j+1]/2.
@@ -9912,11 +9951,13 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             artist = ax.pcolormesh(fine_energy,fine_c,np.ma.masked_invalid(fine_values),
                                   shading='gouraud',cmap='turbo',norm=norm,
                                   antialiased=False,edgecolors='none',rasterized=True)
+            harmonic = piece_harmonic(fine_energy,fine_energy)
+            if field in DERIVED_MAP_FIELDS:
+                harmonic = np.broadcast_to(harmonic,fine_values.shape).ravel()
+            artist._workbench_csv_harmonic = harmonic
         complete_cells = (finite[:-1, :-1] & finite[1:, :-1] &
                           finite[:-1, 1:] & finite[1:, 1:])
-        harmonic = np.asarray(bundle.get('harmonic', []))
-        if harmonic.shape == energies.shape:
-            complete_cells &= (harmonic[:-1] == harmonic[1:])[None, :]
+        complete_cells &= (selected[:-1] == selected[1:])[None, :]
         covered = np.zeros_like(finite)
         for row_slice, column_slice in ((slice(None, -1), slice(None, -1)),
                                         (slice(1, None), slice(None, -1)),
@@ -9925,8 +9966,9 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             covered[row_slice, column_slice] |= complete_cells
         isolated = finite & ~covered
         if np.any(isolated):
-            ax.scatter(ee[isolated], cc[isolated], c=values[isolated], cmap='turbo', norm=norm,
-                       s=9 if compact else 18, marker='s', linewidths=0)
+            markers = ax.scatter(ee[isolated], cc[isolated], c=values[isolated], cmap='turbo', norm=norm,
+                                 s=9 if compact else 18, marker='s', linewidths=0)
+            markers._workbench_csv_harmonic = harmonic_grid[isolated]
     else:
         # A one-dimensional result has no measured map area. Show interpolated
         # colour along its actual line, retaining native nodes and branch gaps.
@@ -9947,27 +9989,32 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
                     line = LineCollection(segments,cmap='turbo',norm=norm,
                                           linewidths=4 if compact else 6,capstyle='butt')
                     line.set_array(colour_values)
+                    line._workbench_csv_harmonic = piece_harmonic(fine_energy,segments[:,:,0].mean(axis=1))
                     ax.add_collection(line)
         artist = ax.scatter(ee[finite], cc[finite], c=values[finite], cmap='turbo', norm=norm,
                             s=36 if compact else 56, marker='s')
+        artist._workbench_csv_harmonic = harmonic_grid[finite]
     point = bundle['metadata'].get('experiment_point')
     if point and point.get('overlay',True) and point['cff'] is not None:
         _mark_experiment_point(ax,point,field,compact=compact,on_map=True)
     shape = values.shape
     exact = np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool) & finite
     if narrow_bragg_band and show_exact and show_trace_points and np.any(exact):
-        ax.scatter(ee[exact],cc[exact],c=values[exact],cmap='turbo',norm=norm,
-                   s=5 if compact else 9,marker='s',linewidths=0.,zorder=4)
+        markers = ax.scatter(ee[exact],cc[exact],c=values[exact],cmap='turbo',norm=norm,
+                             s=5 if compact else 9,marker='s',linewidths=0.,zorder=4)
+        markers._workbench_csv_label = 'Exact traces'
+        markers._workbench_csv_harmonic = harmonic_grid[exact]
     point_label=(_map_point_label(bundle) if show_exact and show_trace_points and not measured_bragg_band else None)
     if point_label and np.any(exact):
-        ax.scatter(ee[exact], cc[exact], s=7 if compact else 12,
-                   facecolors='none', edgecolors='#10233f', linewidths=0.5,
-                   label=point_label,zorder=4,clip_on=False)
+        markers = ax.scatter(ee[exact], cc[exact], s=7 if compact else 12,
+                             facecolors='none', edgecolors='#10233f', linewidths=0.5,
+                             label=point_label,zorder=4,clip_on=False)
+        markers._workbench_csv_harmonic = harmonic_grid[exact]
     exact_positions = {
         (round(float(energies[j]), 8), round(float(c_values[i]), 8))
         for i, j in zip(*np.where(np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool)))
     }
-    offgrid_energy, offgrid_c = [], []
+    offgrid_energy, offgrid_c, offgrid_harmonic = [], [], []
     for row in (bundle.get('exact_values') or ()) if show_trace_points else ():
         try:
             energy_value, c_value_row = float(row['energy_eV']), float(row['cff'])
@@ -9982,12 +10029,14 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             continue
         offgrid_energy.append(energy_value)
         offgrid_c.append(c_value_row)
+        offgrid_harmonic.append(_harmonic_key(row.get('harmonic')))
     offgrid_count = len(offgrid_energy)
     if offgrid_count and not measured_bragg_band:
         import matplotlib.patheffects as _path_effects
         markers = ax.scatter(offgrid_energy, offgrid_c, s=13 if compact else 22,
                              facecolors='none', edgecolors='#10233f', linewidths=0.8,
                              label='Exact off-grid traces', zorder=6, clip_on=False)
+        markers._workbench_csv_harmonic = offgrid_harmonic
         markers.set_path_effects([_path_effects.Stroke(linewidth=1.8 if compact else 2.2,
                                                        foreground='white', alpha=0.95),
                                   _path_effects.Normal()])
@@ -10098,11 +10147,8 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
                 axes[row,column]=fig.add_subplot(slot[0,0])
                 if (row,column)!=(0,0):
                     color_axes[row,column]=fig.add_subplot(slot[0,1])
-    panels = (('source_flux', axes[0, 0]), ('transmission_percent', axes[0, 1]),
-              ('beamline_flux', axes[1, 0]), ('resolving_power', axes[1, 1]),
-              ('spot_hor_um', axes[2, 0]), ('spot_ver_um', axes[2, 1]))
     energy_only = _energy_only_result(bundle)
-    for index,(field, ax) in enumerate(panels):
+    for index,(field, ax) in enumerate(zip(SCAN_OVERVIEW_FIELDS, axes.ravel())):
         curve = field=='source_flux' or energy_only
         metric_scale = (y_scale if energy_only else 'linear') if curve else scale
         panel_scale,limits=_spot_display_range(bundle,field,metric_scale,shared_spots)
@@ -10214,6 +10260,7 @@ def _create_transmission_c_figure(bundle, section_key, samples, figure, scale, c
                 transform=ax.transAxes,ha='center',va='center',color=PLOT_THEME['muted'])
         return fig
     energy,harmonic = section_key
+    ax._workbench_csv_harmonic = harmonic
     c,transmission = samples
     profile = _bragg_trace_profiles(bundle,'transmission_percent').get(section_key)
     c_grid = np.asarray(bundle['c_values'],dtype=float)
@@ -10287,15 +10334,18 @@ def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points):
     c_values = np.asarray(curve['c'], dtype=float)
     fig = _prepare_performance_figure(figure, (11.7, 8.4), False)
     ax = fig.add_subplot(111)
-    ax.plot(energies, c_values, color='#16766e', linewidth=1.8,
-            marker='o' if show_trace_points or np.count_nonzero(np.isfinite(c_values)) == 1 else None,
-            markersize=3.0, label='Joint mirror and grating setting')
+    (line,) = ax.plot(energies, c_values, color='#16766e', linewidth=1.8,
+                      marker='o' if show_trace_points or np.count_nonzero(np.isfinite(c_values)) == 1 else None,
+                      markersize=3.0, label='Joint mirror and grating setting')
+    harmonics = np.asarray(bundle['harmonic'])
+    line._workbench_csv_harmonic = harmonics
     outside = np.asarray([value is False for value in curve['half_power_overlap']])
     count = int(outside.sum())
     if show_trace_points and count:
-        ax.plot(energies[outside], c_values[outside], linestyle='none', marker='D', markersize=4.5,
-                markerfacecolor='#f4bf57', markeredgecolor='#875410', markeredgewidth=.8,
-                zorder=5, label='Joint optimum outside the common half-power band')
+        (markers,) = ax.plot(energies[outside], c_values[outside], linestyle='none', marker='D', markersize=4.5,
+                             markerfacecolor='#f4bf57', markeredgecolor='#875410', markeredgewidth=.8,
+                             zorder=5, label='Joint optimum outside the common half-power band')
+        markers._workbench_csv_harmonic = harmonics[outside]
     _set_coordinate_scale(ax, energies, x_scale, 'x')
     _set_energy_limits(ax, energies, pad_fraction=.025)
     ax.set(xlabel='Photon energy [eV]',ylabel='c = cos β / cos α')
@@ -10364,9 +10414,11 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
     if kind == '2d':
         section = cross_section(bundle, c_values[0] if c_value is None else c_value)
         fig=_prepare_performance_figure(figure,(13.,9.),state is not None)
-        axes = fig.subplots(3, 3, squeeze=False)
+        live_overview = bool(_partial_plot_note(bundle))
+        axes = fig.subplots(3, 2 if live_overview else 3, squeeze=False)
+        fields = SCAN_OVERVIEW_FIELDS if live_overview else PLOT_ORDER
         if state is not None:fig.subplots_adjust(left=.08,right=.97,top=.80,bottom=.12,hspace=1.,wspace=.65)
-        for ax, field in zip(axes.ravel(), PLOT_ORDER):
+        for ax, field in zip(axes.ravel(), fields):
             panel_scale,limits=_spot_display_range(bundle,field,scale,shared_spots)
             _curve_panel(ax,bundle,section,field,panel_scale,live_scale_state=state,x_scale=x_scale,limits=limits,
                          show_trace_points=show_trace_points)
@@ -10584,13 +10636,15 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
     from matplotlib.colors import ListedColormap,BoundaryNorm
     if metric not in STATISTIC_SPECS:raise ValueError('Unknown ray statistic: '+str(metric))
     spec=STATISTIC_SPECS[metric];energy,c_values=_plot_grid(bundle)
+    harmonics=np.asarray(bundle.get('harmonic',np.zeros(energy.shape,dtype=int)))
     matrix=statistics_matrix(bundle,metric);cells=_statistics_cells(bundle)
     state=_live_plot_state(bundle,live_scale_state)
     if _energy_only_result(bundle):
         fig=_prepare_performance_figure(figure,(11.7,8.4),state is not None)
         axis=fig.add_subplot(111)
         displayed=matrix[0]
-        axis.plot(energy,displayed,marker='o',markersize=3,linewidth=1.)
+        (line,) = axis.plot(energy,displayed,marker='o',markersize=3,linewidth=1.)
+        line._workbench_csv_harmonic = harmonics
         scan_title = 'ML-PGM · On Bragg' if _on_bragg_result(bundle) else 'DCM energy scan'
         axis.set(xlabel='Photon energy [eV]',ylabel=spec['unit'],title=spec['label']+' · '+scan_title)
         _set_coordinate_scale(axis,energy,x_scale,'x')
@@ -10630,9 +10684,11 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
             artist=axis.pcolormesh(_statistics_edges(energy,.5,x_scale),_statistics_edges(c_values,.02,y_scale),
                 np.ma.masked_invalid(displayed),shading='flat',cmap=cmap,norm=norm,
                 antialiased=False,edgecolors='none',rasterized=True)
+            artist._workbench_csv_harmonic = np.broadcast_to(harmonics,displayed.shape).ravel()
             axis.scatter(ee[finite],cc[finite],s=9,facecolors='none',edgecolors='#10233f',linewidths=.5)
         else:
             artist=axis.scatter(ee[finite],cc[finite],c=displayed[finite],s=40,marker='s',cmap=cmap,norm=norm)
+            artist._workbench_csv_harmonic = np.broadcast_to(harmonics,displayed.shape)[finite]
         bar=fig.colorbar(artist,cax=cax)
         if spec.get('categorical'):
             bar.set_ticks(range(5));bar.set_ticklabels(_STATISTICS_STATUS_LABELS)
@@ -10659,7 +10715,7 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
 
 
 def export_result_csv(bundle, path, c_value=None):
-    """Export exact numeric rows plus provenance; NaN means unavailable."""
+    """Export exact numeric rows plus provenance. A .txt path is tab-separated ASCII."""
     if bundle.get('metadata',{}).get('thermal_comparison'):
         return _export_scan_csv(bundle,path)
     destination = Path(path)
@@ -10669,6 +10725,7 @@ def export_result_csv(bundle, path, c_value=None):
     energies = np.asarray(bundle['energies'], dtype=float)
     selected = [cross_section(bundle, c_value)['c_index']] if c_value is not None else range(len(c_values))
     harmonic = np.asarray(bundle.get('harmonic', np.zeros(len(energies))), dtype=int)
+    has_harmonics = bool(np.any(harmonic>0))
     exact = np.asarray(bundle.get('exact_mask', np.zeros((len(c_values), len(energies)))), dtype=bool)
     validation = np.asarray(bundle.get('validation_mask', np.zeros_like(exact)), dtype=bool)
     allowed = np.asarray(bundle.get('allowed_mask', np.ones_like(exact)), dtype=bool)
@@ -10677,9 +10734,10 @@ def export_result_csv(bundle, path, c_value=None):
     partial=bool(_partial_plot_note(bundle))
     provisional=_provisional_plot_model(bundle)
     statistics=_statistics_cells(bundle)
-    with destination.open('w', encoding='utf-8-sig', newline='') as handle:
-        writer = csv.writer(handle, delimiter=';')
-        writer.writerow(['energy_eV', *_scan_c_columns(bundle), 'harmonic', 'mode', 'optics_mode', 'origin', 'exact_ray', 'validation', 'sampling_indicator', *PLOT_ORDER,*STATISTICS_EXPORT_FIELDS])
+    header=(*(['harmonic'] if has_harmonics else []),'energy_eV',*_scan_c_columns(bundle),
+            'mode','optics_mode','origin','exact_ray','validation','sampling_indicator',*PLOT_ORDER,*STATISTICS_EXPORT_FIELDS)
+    profile=None if destination.suffix.lower()=='.txt' else 'legacy-scan'
+    with csv_table(destination,header,profile=profile) as write_row:
         for ci in selected:
             for ei, energy in enumerate(energies):
                 estimated=(provisional and any(np.isfinite(matrices[name][ci,ei])
@@ -10688,14 +10746,17 @@ def export_result_csv(bundle, path, c_value=None):
                           'validation-exact' if validation[ci,ei] else
                           'exact' if exact[ci,ei] else 'provisional-survey' if estimated else
                           'pending' if partial else 'surrogate')
-                row = [float(energy), *_scan_c_values(bundle, c_values[ci], ei), int(harmonic[ei]), mode, optics, origin, int(exact[ci, ei]), int(validation[ci, ei]), float(sampling[ci, ei])]
+                h = int(harmonic[ei])
+                source = [h if h>0 else None] if has_harmonics else []
+                row = [*source, float(energy), *_scan_c_values(bundle, c_values[ci], ei), mode, optics,
+                       origin, int(exact[ci, ei]), int(validation[ci, ei]), float(sampling[ci, ei])]
                 row.extend(float(matrices[name][ci, ei]) for name in PLOT_ORDER)
                 recorded=statistics.get((ci,ei),{})
                 for name in STATISTICS_EXPORT_FIELDS:
                     value=recorded.get(name)
                     if isinstance(value,(dict,list)):value=json.dumps(value,sort_keys=True,allow_nan=True)
                     row.append(value)
-                writer.writerow(row)
+                write_row(row)
     return str(destination.resolve())
 
 
@@ -15352,7 +15413,7 @@ class _WorkbenchAIMixin:
     def _export_ai_analysis(self):
         if not self._ai_answer:
             messagebox.showinfo('Export analysis','Ask a question first.',parent=self.root);return
-        path=filedialog.asksaveasfilename(parent=self.root,title='Export evidence-based analysis',
+        path=ask_save_file(parent=self.root,title='Export evidence-based analysis',
             defaultextension='.json',initialfile='beamline_ai_analysis.json',filetypes=[('JSON','*.json')])
         if path:_atomic_json(Path(path),_cli_json_safe(dict(schema=1,application=SCRIPT_VERSION,
             captured=self._ai_request_caption,evidence=self._ai_packet,answer=self._ai_answer)))
@@ -16036,6 +16097,18 @@ def _set_workbench_window_position(window, x, y):
             api.SetWindowPos(handle,None,x,y,0,0,0x0015)
         except (AttributeError,OSError,TypeError,ValueError,tk.TclError):
             pass
+
+
+def _show_workbench_anchored_dialog(popup, button):
+    popup.update_idletasks()
+    x,y = button.winfo_rootx(),button.winfo_rooty()
+    width,height = button.winfo_width(),button.winfo_height()
+    bounds = _workbench_tooltip_bounds(button,(x+width//2,y+height//2))
+    position = _workbench_dialog_position((x,y,x+width,y+height),
+        popup.winfo_reqwidth()+12,popup.winfo_reqheight()+40,bounds)
+    popup.deiconify()
+    _set_workbench_window_position(popup,*position)
+    popup.grab_set()
 
 
 def _parameter_help(editor, text, label=None):
@@ -17422,7 +17495,10 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
             curves=md.get('tuning_curves',[]);label='Central-cone flux vs resonant energy · gap tuning'
             for curve in curves:
                 en=np.asarray(curve['energy_ev']);flux=np.asarray(curve['flux']);mask=(en>0)&(flux>0)
-                ax.loglog(en[mask],flux[mask],linewidth=1.6,linestyle='--' if curve['harmonic']%2==0 else '-',label=f'Harmonic {curve["harmonic"]}')
+                (line,) = ax.loglog(en[mask],flux[mask],linewidth=1.6,
+                                    linestyle='--' if curve['harmonic']%2==0 else '-',label=f'Harmonic {curve["harmonic"]}')
+                line._workbench_csv_series = ''
+                line._workbench_csv_harmonic = curve['harmonic']
                 if curve['harmonic']==md['harmonic'] and mask.any():
                     value=float(np.interp(md['energy_ev'],en,flux))
                     if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color='#1c4969',zorder=5,label='Selected operating point')
@@ -17433,6 +17509,10 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         ax.grid(True,which='both',alpha=.25)
         if ax.lines:ax.legend(fontsize=9)
     else:raise ValueError('Unknown Source plot view: '+str(view))
+    if ((view in ('2D / 3D','Central cuts') and quantity!='Broadband power')
+            or (view in ('On-axis spectrum','Accepted spectrum') and spectrum_range=='Selected harmonic')):
+        for axis in axes:
+            axis._workbench_csv_harmonic = md.get('harmonic')
     h='' if md['harmonic'] is None else f' · harmonic {md["harmonic"]}'
     plane='angular distribution' if md['angular_view'] else f'{md["distance_m"]:g} m from centre'
     if view=='On-axis spectrum':plane='Far field · θ = 0'
@@ -25062,6 +25142,15 @@ def _thermal_grating_footprint(element, hits, spectrum, cfg, cache_directory, bu
                   rcwa=dict(diagnostics,orders=orders.tolist(),resampled_orders=[],expected_order_W=order_watts.tolist()))
 
 
+def _heat_meridional_sign(geometry, index, projection=None):
+    element = geometry[index]
+    if projection is None:
+        path = next((element['origin']-g['origin'] for g in reversed(geometry[:index])
+                     if np.linalg.norm(element['origin']-g['origin'])>1.e-8),geometry[0]['basis'][:,2])
+        projection = float((path/np.linalg.norm(path)) @ element['basis'][:,2])
+    return int(np.sign(projection)) if abs(projection)>1.e-8 else 0
+
+
 def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_directory, cancel, notify):
     """Transport source blocks and accumulate only the loads needed by the thermal solve."""
     optics = geometry[1:max(targets)+1]
@@ -25130,13 +25219,8 @@ def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_d
             cancel()
             element,item,budget = geometry[i],selected[i],budgets[i]
             incident_W = budget['incident_W']
-            if incident_W>0.:
-                meridian = projection[i]/incident_W
-            else:
-                path = next((element['origin']-g['origin'] for g in reversed(geometry[:i])
-                             if np.linalg.norm(element['origin']-g['origin'])>1.e-8),geometry[0]['basis'][:,2])
-                meridian = float((path/np.linalg.norm(path)) @ element['basis'][:,2])
-            element['meridional_sign'] = int(np.sign(meridian)) if abs(meridian)>1.e-8 else 0
+            meridian = projection[i]/incident_W if incident_W>0. else None
+            element['meridional_sign'] = _heat_meridional_sign(geometry,i,meridian)
             budget['clipped_W'] = max(0.,budget['available_W']-incident_W)
             file.seek(0)
             quantities = item['quantities']
@@ -25295,13 +25379,8 @@ def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache
             # Use the local meridian after operating-point retuning. A
             # reversed RML Z axis must still put the upstream end on the left.
             # The nominal incoming segment also exists when no rays survive.
-            if incident > 0.:
-                projection = float(incoming.watts @ (incoming.direction @ element['basis'][:,2]))/incident
-            else:
-                path = next((element['origin']-g['origin'] for g in reversed(geometry[:i])
-                             if np.linalg.norm(element['origin']-g['origin']) > 1.e-8), geometry[0]['basis'][:,2])
-                projection = float((path/np.linalg.norm(path)) @ element['basis'][:,2])
-            element['meridional_sign'] = int(np.sign(projection)) if abs(projection) > 1.e-8 else 0
+            projection = float(incoming.watts @ (incoming.direction @ element['basis'][:,2]))/incident if incident>0. else None
+            element['meridional_sign'] = _heat_meridional_sign(geometry,i,projection)
             stage['meridional_sign'] = element['meridional_sign']
         if 'Incident' not in stage['streams']:
             stage['streams']['Incident'] = _broadband_record(element, incoming, spectral_edges,
@@ -26233,24 +26312,15 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
     return figure
 
 
-def export_heatload_csv(result, item, quantity, resolution, path, *, profile='origin'):
+def export_heatload_csv(result, item, quantity, resolution, path, *, profile=None):
     grid = _heatmap_grid(item, quantity, resolution)
     x, y = grid.x_edges, grid.y_edges
-    label = item['element']['name']
     axis_labels, _ = _heat_axes(item)
-    method = 'smoothed footprint' if grid.sigma_mm is not None else 'raw cell averages'
-    sigma = grid.sigma_mm or ('', '')
-    header=('element','quantity','operating_energy_eV','c_factor','K','current_mA',
-            'grid','x_lo_mm','x_hi_mm','y_lo_mm','y_hi_mm','area_mm2','power_W','power_density_W_mm2',
-            'horizontal_axis','vertical_axis','grid_divisions','map_method','smoothing_sigma_x_mm',
-            'smoothing_sigma_y_mm','x_center_mm','y_center_mm')
+    header=(*axis_labels, f'{_HEAT_QUANTITIES[quantity]} [W/mm²]')
     with csv_table(path,header,profile=profile) as write_row:
-        for j in range(len(y)-1):
-            for i in range(len(x)-1):
-                write_row((label,quantity,result['energy_eV'],result['c_factor'],result['source']['k'],
-                           result['source']['current_mA'],resolution,x[i],x[i+1],y[j],y[j+1],grid.area[j,i],
-                           grid.watts[j,i],grid.density[j,i],*axis_labels,grid.divisions,method,*sigma,
-                           .5*(x[i]+x[i+1]),.5*(y[j]+y[j+1])))
+        for yy, density in zip(.5*(y[:-1]+y[1:]), grid.density):
+            for xx, value in zip(.5*(x[:-1]+x[1:]), density):
+                write_row((xx, yy, value))
 
 
 
@@ -26268,9 +26338,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     SIDEVIEW_SCOPES = {'Whole beamline':'full', 'PGM detail':'pgm', 'DCM detail':'dcm', 'Exit-slit detail':'exit'}
     SIDEVIEW_TRACERS = {'Internal':'internal', 'RayUI':'rayui'}
     SIDEVIEW_DISPLAYS = ('RML geometry','Traced rays','Schematic')
+    ENERGY_VIEWS = {'2d':'Energy curves','map':'Energy maps'}
     HEAT_VIEWS = {
         'heatload': ('Power maps', 'Set the operating point and click Calculate absorbed power. Then choose an element and the power quantity to display.'),
-        'cooling': ('Cooling & deformation', 'Choose an element and its FEM material. Select Material properties to see its curves. Calculate absorbed power before running the FEM.'),
+        'cooling': ('Cooling & deformation', 'Choose an element and its FEM material. Select Material properties to see its curves. Calculate absorbed power before running the FEM. Export surface saves the selected optic’s calculated surface profile for RayUI.'),
         'thermal_compare': ('Beam comparison', 'Compare at one energy or open a transient scan to set the energy range, '
                             'scan rate, holds and optics to deform.'),
     }
@@ -26291,7 +26362,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 'Use Preview workload to check the number of new traces and reusable points before running.'),
         'broadband': ('Calculate broadband, then choose an element, stream and diffraction order.',
                       'Spectrum zoom changes the displayed energy range. Footprint area and colour control the spatial view.'),
-        'setup': ('Use Files to select the input RML and results folder. Set the grid in Energy curves or Energy/c maps.',
+        'setup': ('Use Files to select the input RML and results folder. Set the grid in Energy Plots.',
                   'Advanced contains detailed scan options and parallel worker settings. Hover over a field for help.'),
         'statistics': ('Select a statistic for the map or open Points to inspect the individual traces.',
                        'Compare weighted effective sample counts and uncertainty when judging small changes.'),
@@ -26306,9 +26377,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     }
 
     def __init__(self, root, initial_config=None, result_path=None):
-        global tk, ttk, filedialog, messagebox
+        global tk, ttk, messagebox
         import tkinter as tk
-        from tkinter import ttk, filedialog, messagebox
+        from tkinter import ttk, messagebox
         self.root = root
         self.root.title('BEAMLINE Workbench '+APP_VERSION)
         width = max(900, min(1690, root.winfo_screenwidth() - 70))
@@ -26370,7 +26441,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.result_caption = tk.StringVar(value='No scan result loaded')
         self.input_caption = tk.StringVar(value='No beamline selected')
         self.mono_model_caption = tk.StringVar(value='Mono detected: —')
-        self.energy_map_title = tk.StringVar(value='Energy/c maps')
         self.rml_caption = tk.StringVar(value='No beamline loaded')
         self.dirty_caption = tk.StringVar(value='')
         self.mode_hint = tk.StringVar(value='')
@@ -26426,6 +26496,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.root.after_idle(lambda: self.open_result(result_path))
 
     def _style(self):
+        import tkinter.font as tkfont
+
         style = ttk.Style(self.root)
         style.theme_use('clam')
         self.font = 'Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans'
@@ -26469,7 +26541,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                         borderwidth=1,bordercolor='#e7b6c0',relief='flat')
         style.map('Stop.TButton', background=[('disabled','#faeef0'),('pressed','#edbec8'),('active','#f7d8df')],
                   foreground=[('disabled','#966d76')],bordercolor=[('focus','#a4485a'),('disabled','#efdae0')])
-        style.configure('Treeview', rowheight=25, fieldbackground='white', background='white', font=(self.font,9), borderwidth=0)
+        tree_font = (self.font,9)
+        line_height = tkfont.Font(root=self.root,font=tree_font).metrics('linespace')
+        row_height = max(25,line_height+round(self.root.winfo_fpixels('4p')))
+        style.configure('Treeview', rowheight=row_height, fieldbackground='white', background='white', font=tree_font, borderwidth=0)
         style.configure('Treeview.Heading', font=(self.font,9,'bold'), padding=7, background='#e8efff', foreground=self.BLUE)
         style.map('Treeview', background=[('selected','#dce8ff')], foreground=[('selected',self.NAVY)])
         style.configure('Thin.Horizontal.TProgressbar', background=self.TEAL, troughcolor='#dce7f4', borderwidth=0, thickness=8)
@@ -26500,7 +26575,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.right_tabs.pack(fill='both',expand=True)
         self.tabs={}
         for key,title in (('dashboard','Home'),('rml','Beamline'),('sideview','Side view'),
-                          ('source','Source'),('2d','Energy curves'),('map','Energy/c maps'),
+                          ('source','Source'),('energy','Energy Plots'),
                           ('heatload','Heatload'),('broadband','Broadband'),
                           ('setup','Settings'),('statistics','Statistics'),('history','History'),
                           ('cpu','Resources'),('log','Run log')):
@@ -26519,8 +26594,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         for text,action in [('Load settings...',self.load_settings),('Save settings...',self.save_settings),('Restore defaults',self.reset_settings)]:
             button=ttk.Button(buttons,text=text,command=action)
             button.pack(side='left',padx=3);self.config_buttons.append(button)
-        ttk.Button(buttons,text='Back to scan',command=lambda:self.right_tabs.select(
-            self.tabs[getattr(self,'_scan_return_tab','2d')])).pack(side='right',padx=3)
+        ttk.Button(buttons,text='Back to scan',command=self._select_energy_view).pack(side='right',padx=3)
         for variable in (self.work_hint,self.mode_hint,self.dirty_caption):
             context=ttk.Label(left,textvariable=variable,style='Muted.TLabel',padding=(14,2,14,3))
             context.pack(side='bottom',fill='x')
@@ -26575,44 +26649,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.plot_y_scale=tk.StringVar(value='log')
         self.c_index=tk.DoubleVar(value=0)
         self.c_label=tk.StringVar(value='c = —')
-        self.c_sliders=[]
         self.scan_view_choices={}
-        self.scan_c_groups=[]
         self._build_dashboard_tab()
         self._build_source_tab()
         self.scan_buttons = []
         self.scan_cache_buttons = []
         self.energy_grid_entries = []
-        for key in ('2d','map'):
-            self._build_scan_actions(self.tabs[key],key)
-        row=ttk.Frame(self.tabs['map'],style='Card.TFrame',padding=(12,9));row.pack(fill='x')
-        self._build_axis_scale_tools(row,lambda:self.export_figure('map'),spot_control=True)
-        self._build_scan_view_selector(row,'map')
-        self.map_section_row=ttk.Frame(self.tabs['map'],style='Card.TFrame',padding=(12,3,12,5))
-        energy_label=ttk.Label(self.map_section_row,text='Energy [eV]',style='Card.TLabel')
-        energy_label.pack(side='left',padx=(0,8))
-        self.map_section_choice=ttk.Combobox(self.map_section_row,state='readonly',
-                                            textvariable=self.map_section_energy,width=20)
-        self.map_section_choice.pack(side='left')
-        _parameter_help(self.map_section_choice,
-            'Select a photon energy with a stored c cross-section. The Y selector controls c and Z controls the transmission scale.',
-            energy_label)
-        self.map_section_choice.bind('<<ComboboxSelected>>',lambda _event:self._scan_view_changed('map'))
-        self.plot_panels['map']=_WorkbenchPlotPanel(self.tabs['map'])
-        self._build_c_controls(self.tabs['2d'],'2d')
-        self.section_caption=tk.StringVar(value='Choose a calculated c row. Moving the slider does not run new traces.')
-        section_box=ttk.Frame(self.tabs['2d'],style='Card.TFrame',padding=(13,0,13,7))
-        section_box.pack(fill='x')
-        section_label=tk.Label(section_box,textvariable=self.section_caption,wraplength=900,height=2,
-            background='white',foreground='#697b98',font=(self.font,9),anchor='w',justify='left',
-            borderwidth=0,highlightthickness=0)
-        section_label.pack(fill='x')
-        section_label.bind('<Configure>',lambda event:section_label.configure(wraplength=max(150,event.width)))
-        self.plot_panels['2d']=_WorkbenchPlotPanel(self.tabs['2d'])
-        self.scan_waiting=False
-        self.scan_wait_text=tk.StringVar()
-        self.scan_wait_labels={key:ttk.Label(self.tabs[key],anchor='center',justify='center',
-            style='Muted.TLabel',textvariable=self.scan_wait_text) for key in self.scan_views}
+        self._build_energy_plots_tab()
         self._build_statistics_tab()
         for key in ('2d','map','statistics'):
             self.plot_panels[key].frame.bind('<Configure>',
@@ -26772,7 +26815,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _sync_stage_visibility(self):
         if not hasattr(self,'stage_overview') or not hasattr(self,'progress'):
             return
-        on_scan = self.right_tabs.select() in (str(self.tabs['2d']),str(self.tabs['map']))
+        on_scan = self.right_tabs.select()==str(self.tabs['energy'])
         on_comparison = (self.right_tabs.select()==str(self.tabs['heatload'])
                          and self._heat_result_view.get()=='thermal_compare'
                          and self._thermal_result is not None)
@@ -26798,6 +26841,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _show_tab_help(self,_event=None):
         key=next((key for key,tab in self.tabs.items() if str(tab)==self.right_tabs.select()),'dashboard')
         title=self.right_tabs.tab(self.tabs[key],'text')
+        if key=='energy':
+            key=self._energy_result_view.get()
+            title=f'{title} · {self.ENERGY_VIEWS[key]}'
         _WorkbenchTooltip.dismiss_active()
         previous=getattr(self,'_tab_help_window',None)
         if previous is not None and previous.winfo_exists():
@@ -26847,13 +26893,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                            values=list(self.statistics_metric_labels.values()),width=25)
         choice.pack(side='left',fill='x',expand=True);choice.bind('<<ComboboxSelected>>',self._statistics_metric_changed)
         _parameter_help(choice,'Select the statistic shown for each directly calculated scan point.',caption)
-        ttk.Button(row,text='Export CSV…',style='Compact.TButton',
-                   command=lambda:self._export_current_plot_csv('statistics','beamline_statistics_plot.csv')).pack(side='right',padx=(6,0))
+        ttk.Button(row,text='Export ASCII…',style='Compact.TButton',
+                   command=lambda:self._export_current_plot_data('statistics','beamline_statistics_plot.txt')).pack(side='right',padx=(6,0))
         self.plot_panels['statistics']=_WorkbenchPlotPanel(self.statistics_map_tab)
         tools=ttk.Frame(self.statistics_points_tab,style='Card.TFrame',padding=(10,7));tools.pack(fill='x')
         ttk.Label(tools,text='Final complete pass at each exact point',style='Muted.TLabel').pack(side='left')
-        self._statistics_export_button=ttk.Button(tools,text='Export points CSV…',
-            command=self.export_statistics_csv,state='disabled')
+        self._statistics_export_button=ttk.Button(tools,text='Export points ASCII…',
+            command=self.export_statistics_data,state='disabled')
         self._statistics_export_button.pack(side='right')
         area=ttk.Frame(self.statistics_points_tab,style='Card.TFrame');area.pack(fill='both',expand=True)
         area.rowconfigure(0,weight=1);area.columnconfigure(0,weight=1)
@@ -26907,7 +26953,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if old:tree.delete(*old)
         self._statistics_table_dirty=False
 
-    def export_statistics_csv(self):
+    def export_statistics_data(self):
         if self.result is None:
             messagebox.showinfo('Export statistics','Run a scan or open a saved result first.',parent=self.root)
             return
@@ -26915,17 +26961,101 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if not rows:
             messagebox.showinfo('Export statistics','This result has no recorded exact-point statistics.',parent=self.root)
             return
-        path,profile=self._ask_csv_export('Export exact-point ray statistics','beamline_ray_statistics.csv')
+        path,profile=self._ask_ascii_export('Export exact-point ray statistics','beamline_ray_statistics.txt')
         if not path:return
         try:
             # Raw error fractions and explicit units survive numeric export.
             fields=list(dict.fromkeys(key for row in rows for key in row))
+            if 'harmonic' in fields:
+                fields.remove('harmonic')
+                if any((row.get('harmonic') or 0)>0 for row in rows):
+                    fields.insert(0,'harmonic')
+                    for row in rows:
+                        if (row.get('harmonic') or 0)<=0:
+                            row['harmonic']=None
             with csv_table(path,fields,profile=profile) as write_row:
                 for row in rows:
                     write_row(row.get(key) for key in fields)
-            self.status.set('Statistics CSV exported: '+Path(path).name)
+            self.status.set('Statistics exported: '+Path(path).name)
         except Exception as exc:
             messagebox.showerror('Export statistics',str(exc),parent=self.root)
+
+    def _build_energy_plots_tab(self):
+        tab = self.tabs['energy']
+        views = ttk.Frame(tab,style='Card.TFrame',padding=(10,6,10,3))
+        views.pack(fill='x')
+        self._energy_result_view = tk.StringVar(value='2d')
+        for column,(key,title) in enumerate(self.ENERGY_VIEWS.items()):
+            views.columnconfigure(column,weight=1,uniform='energy_views')
+            selector = ttk.Radiobutton(views,text=title,value=key,variable=self._energy_result_view,
+                style='HeatView.TRadiobutton',command=self._show_energy_view)
+            selector.grid(row=0,column=column,sticky='ew',padx=(0,6 if column==0 else 0))
+            _WorkbenchTooltip(selector,self.TAB_HELP[key][0])
+        self._build_scan_actions(tab)
+
+        row = ttk.Frame(tab,style='Card.TFrame',padding=(12,8))
+        row.pack(fill='x')
+        self._energy_metric_label = tk.StringVar(value='Y value')
+        self._energy_axis_editors = self._build_axis_scale_tools(
+            row,lambda:self.export_figure(self._energy_result_view.get()),
+            metric_label=self._energy_metric_label,spot_control=True)
+        slot = ttk.Frame(row,style='Card.TFrame')
+        slot.pack(side='left',fill='x',expand=True)
+        self._energy_view_controls = {key:ttk.Frame(slot,style='Card.TFrame') for key in self.ENERGY_VIEWS}
+        for key,controls in self._energy_view_controls.items():
+            self._build_scan_view_selector(controls,key)
+
+        self._energy_panels = {key:ttk.Frame(tab,style='Card.TFrame') for key in self.ENERGY_VIEWS}
+        curves = self._energy_panels['2d']
+        maps = self._energy_panels['map']
+        self._build_c_controls(curves)
+        self.section_caption=tk.StringVar(value='Choose a calculated c row. Moving the slider does not run new traces.')
+        section_label=ttk.Label(curves,textvariable=self.section_caption,style='Muted.TLabel',padding=(12,0,12,5))
+        section_label.pack(fill='x')
+        section_label.bind('<Configure>',lambda event:section_label.configure(wraplength=max(150,event.width-24)))
+        self.map_section_row=ttk.Frame(maps,style='Card.TFrame',padding=(12,3,12,5))
+        energy_label=ttk.Label(self.map_section_row,text='Energy [eV]',style='Card.TLabel')
+        energy_label.pack(side='left',padx=(0,8))
+        self.map_section_choice=ttk.Combobox(self.map_section_row,state='readonly',
+                                            textvariable=self.map_section_energy,width=20)
+        self.map_section_choice.pack(side='left')
+        _parameter_help(self.map_section_choice,
+            'Select a photon energy with a stored c cross-section. Y controls the c axis and Z controls the transmission scale.',
+            energy_label)
+        self.map_section_choice.bind('<<ComboboxSelected>>',lambda _event:self._scan_view_changed('map'))
+        self.scan_waiting=False
+        self.scan_wait_text=tk.StringVar()
+        self.scan_wait_labels={}
+        for key,panel in self._energy_panels.items():
+            self.plot_panels[key]=_WorkbenchPlotPanel(panel)
+            self.scan_wait_labels[key]=ttk.Label(panel,anchor='center',justify='center',
+                style='Muted.TLabel',textvariable=self.scan_wait_text)
+        self._show_energy_view()
+
+    def _select_energy_view(self,key=None):
+        if key is not None and key!=self._energy_result_view.get():
+            self._energy_result_view.set(key)
+            self._show_energy_view()
+        self.right_tabs.select(self.tabs['energy'])
+
+    def _show_energy_view(self):
+        key = self._energy_result_view.get()
+        for section in (self._energy_panels,self._energy_view_controls):
+            for other,widget in section.items():
+                if key!=other:
+                    widget.pack_forget()
+        self._energy_view_controls[key].pack(fill='x')
+        self._energy_panels[key].pack(fill='both',expand=True)
+        curves = key=='2d'
+        if curves:
+            self._curve_scan_actions.pack(side='left',padx=(0,5))
+        else:
+            self._curve_scan_actions.pack_forget()
+        self._energy_metric_label.set('Y value' if curves else 'Z')
+        self._energy_axis_editors['Y'].configure(state='disabled' if curves else 'readonly')
+        _WorkbenchTooltip.dismiss_active()
+        if self.right_tabs.select()==str(self.tabs['energy']):
+            self._render_current()
 
     def _build_scan_view_selector(self,row,key):
         view_label=ttk.Label(row,text='View',style='Card.TLabel')
@@ -26934,7 +27064,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                      if key!='2d' or field not in DERIVED_MAP_FIELDS]
         choice=ttk.Combobox(row,state='readonly',textvariable=self.scan_views[key],
                             values=(*view_fields,*([_FOOTPRINT_VIEW] if key=='2d' else [])),width=25)
-        choice.pack(side='left',fill='x',expand=key=='map',padx=(0,8))
+        choice.pack(side='left',fill='x',expand=True,padx=(0,8))
         self.scan_view_choices[key] = choice, tuple(choice['values'])
         help_text=('Switch between the live overview, an individual curve and the saved footprint.'
                    if key=='2d' else
@@ -26942,29 +27072,27 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         _parameter_help(choice,help_text,view_label)
         choice.bind('<<ComboboxSelected>>',lambda _event:self._scan_view_changed(key))
 
-    def _build_c_controls(self,parent,key):
-        row=ttk.Frame(parent,style='Card.TFrame',padding=(12,8));row.pack(fill='x')
-        self._build_axis_scale_tools(row,lambda:self.export_figure(key),curves=key=='2d',spot_control=True)
-        self._build_scan_view_selector(row,key)
-        ttk.Label(row,textvariable=self.c_label,style='Card.TLabel',width=9,anchor='center').pack(side='right',padx=4)
-        group=ttk.Frame(row,style='Card.TFrame')
-        group.pack(side='left',fill='x',expand=True)
-        self.scan_c_groups.append(group)
+    def _build_c_controls(self,parent):
+        row=ttk.Frame(parent,style='Card.TFrame',padding=(12,3,12,4));row.pack(fill='x')
+        group=self._displayed_c=ttk.Frame(row,style='Card.TFrame')
+        group.pack(side='left')
+        self._displayed_c_value=ttk.Label(row,textvariable=self.c_label,style='Card.TLabel',width=12)
+        self._displayed_c_value.pack(side='left',padx=4)
         display_label=ttk.Label(group,text='Displayed c',style='Section.TLabel')
         display_label.pack(side='left',padx=(0,3))
-        slider=ttk.Scale(group,from_=0,to=1,variable=self.c_index,command=self._slider_changed,state='disabled')
-        slider.pack(side='left',fill='x',expand=True)
+        slider=ttk.Scale(group,from_=0,to=1,variable=self.c_index,command=self._slider_changed,
+                         state='disabled',length=220)
+        slider.pack(side='left')
         slider.bind('<ButtonRelease-1>',lambda e:self.c_index.set(round(self.c_index.get())))
         _parameter_help(slider,'Select the stored c row to display. Moving this slider only changes the plot.',display_label)
-        self.c_sliders.append(slider)
-        if key=='2d':self.c_slider=slider
+        self.c_slider=slider
 
-    def _build_axis_scale_tools(self,parent,export_command,curves=False,spot_control=False):
+    def _build_axis_scale_tools(self,parent,export_command,metric_label=None,spot_control=False):
         """Reserve complete scale/export controls before flexible plot selectors."""
         ttk.Button(parent,text='Export figure…',command=export_command).pack(side='right')
         axes=ttk.Frame(parent,style='Card.TFrame')
         axes.pack(side='right',padx=(0,3))
-        editors=self._build_axis_scale_controls(axes,curves=curves)
+        editors=self._build_axis_scale_controls(axes,metric_label=metric_label)
         if spot_control:
             toggle=ttk.Checkbutton(axes,text='Trace points',variable=self.show_trace_points,
                                    command=self._plot_options_changed)
@@ -26976,17 +27104,19 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             _parameter_help(toggle,'Use the same range for both spot sizes, from zero to the largest horizontal or vertical width in this scan. Log switches to linear for spot sizes. Clear to scale each spot independently.')
         return editors
 
-    def _build_axis_scale_controls(self,parent,curves=False):
+    def _build_axis_scale_controls(self,parent,metric_label=None):
         """Each selector changes one physical coordinate, never the other axes."""
         options=[('X',self.plot_x_scale,'Photon energy axis.'),
                  ('Y',self.plot_y_scale,'c-factor axis in energy/c maps, or metric axis in an energy-only overview.'),
                  ('Z',self.plot_scale,'Map colour scale. Power (0.5) emphasizes smaller values using a square-root display. The source curve in an E/c overview stays linear.')]
-        if curves:
-            options=[options[0],('Y value',self.plot_scale,
-                'Vertical metric axis of energy curves; shared with the Z / colour scale of maps.')]
         editors={}
         for label,variable,help_text in options:
-            axis_label=ttk.Label(parent,text=label,style='Card.TLabel')
+            if label=='Z' and metric_label is not None:
+                axis_label=ttk.Label(parent,textvariable=metric_label,width=7,anchor='e',style='Card.TLabel')
+                help_text = 'Vertical value scale for curves and colour scale for maps. Power (0.5) uses a square-root display.'
+            else:
+                axis_label=ttk.Label(parent,text='Y (map)' if label=='Y' and metric_label is not None else label,
+                                    style='Card.TLabel')
             axis_label.pack(side='left',padx=(6,3))
             metric_axis=variable is self.plot_scale
             editor=ttk.Combobox(parent,state='readonly',textvariable=variable,
@@ -27100,8 +27230,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         display.pack(side='left',padx=8);display.bind('<<ComboboxSelected>>',lambda e:self._draw_source())
         ttk.Button(actions,text='Export figure…',command=lambda:self.export_figure('source'),
                    style='Compact.TButton').pack(side='right')
-        self._source_csv_export=ttk.Button(actions,text='Export CSV…',style='Compact.TButton',
-            command=lambda:self._export_current_plot_csv('source','source_plot.csv'))
+        self._source_csv_export=ttk.Button(actions,text='Export ASCII…',style='Compact.TButton',
+            command=lambda:self._export_current_plot_data('source','source_plot.txt'))
         self._source_csv_export.pack(side='right',padx=(0,5))
         self._source_table_export=ttk.Button(actions,text='Export parameters…',command=self._export_source_table,
                                              style='Compact.TButton',state='disabled')
@@ -27339,7 +27469,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _export_source_table(self):
         if not self._source_document:return
-        path,profile=self._ask_csv_export('Export physical source parameters','source_parameters.csv')
+        path,profile=self._ask_ascii_export('Export physical source parameters','source_parameters.txt')
         if not path:return
         try:
             current=float(self.source_current.get()) if self.source_current.get().strip() else None
@@ -27347,10 +27477,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if isinstance(result,dict) and result.get('model')=='compare':result=result.get('detailed')
             if isinstance(result,dict) and 'phase' in result:result=None
             rows=source_physical_rows(self._source_document,result,current,numeric=True)
-            header=('group','parameter','value','unit','description')
+            rows.sort(key=lambda row:row['parameter']!='Harmonic')
+            labels=[f"{row['parameter']} [{row['unit']}]" if row['unit'] else row['parameter']
+                    for row in rows]
+            repeated={label for label in labels if labels.count(label)>1}
+            header=[f"{row['group']} · {label}" if label in repeated else label
+                    for label,row in zip(labels,rows)]
             with csv_table(path,header,profile=profile) as write_row:
-                for row in rows:
-                    write_row(row[key] for key in header)
+                write_row(row['value'] for row in rows)
             self.status.set('Physical source parameters exported')
         except Exception as error:messagebox.showerror('Export source parameters',str(error),parent=self.root)
 
@@ -27748,7 +27882,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         figure = self.plot_panels['broadband'].figure
         if figure is None:
             return
-        path = filedialog.asksaveasfilename(parent=self.root, title='Export broadband figure',
+        path = ask_save_file(parent=self.root, title='Export broadband figure',
             defaultextension='.png', initialfile='broadband.png', filetypes=[('PNG','*.png'), ('PDF','*.pdf'), ('SVG','*.svg')])
         if path:
             try:
@@ -27870,7 +28004,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         display_actions = self._heat_power_actions = ttk.Frame(selectors,style='Card.TFrame')
         self._heat_figure_button=ttk.Button(display_actions,text='Export figure…',command=self._export_heatload_figure,style='Compact.TButton')
         self._heat_figure_button.pack(side='right')
-        self._heat_csv_button=ttk.Button(display_actions,text='Export CSV…',command=self._export_heatload_map,style='Compact.TButton')
+        self._heat_csv_button=ttk.Button(display_actions,text='Export ASCII…',command=self._export_heatload_map,style='Compact.TButton')
         self._heat_csv_button.pack(side='right',padx=(0,5))
         lock = ttk.Checkbutton(display_actions,text='Hold colour scale',variable=self._heat_lock_colour,command=self._draw_heatload)
         lock.pack(side='left',anchor='s')
@@ -28028,8 +28162,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._thermal_export_figure=ttk.Button(files,text='Export figure…',
             command=lambda:self.export_figure('thermal_compare'),style='Compact.TButton')
         self._thermal_export_figure.pack(side='right')
-        self._thermal_export_csv=ttk.Button(files,text='Export CSV…',
-            command=lambda:self.export_csv(thermal=True),style='Compact.TButton')
+        self._thermal_export_csv=ttk.Button(files,text='Export ASCII…',
+            command=lambda:self.export_data(thermal=True),style='Compact.TButton')
         self._thermal_export_csv.pack(side='right',padx=(0,5))
         panel=self.plot_panels['thermal_compare']=_WorkbenchPlotPanel(parent)
         panel.placeholder.configure(text='Select optics and compare the focus, spectrum and flux with and without deformation.')
@@ -28062,6 +28196,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         _parameter_help(self._cooling_material_editor,
             'Bulk substrate for the selected optic in Cooling and Beam comparison. Optical absorption uses the RML.',
             material_label)
+        self._cooling_profile_button=ttk.Button(controls,text='Optic geometry…',
+            command=self._configure_optic_profile,style='Compact.TButton')
+        self._cooling_profile_button.pack(side='left',padx=(0,10))
         ttk.Label(controls,text='Coolant [°C]',style='Card.TLabel').pack(side='left',padx=(0,5))
         self._cooling_temp_entry=ttk.Entry(controls,textvariable=self._cooling_values['temperature'],
             width=10,style='Compact.TEntry')
@@ -28077,6 +28214,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._cooling_run=ttk.Button(controls,text='Calculate FEM for all optics',
             command=self._start_cooling_calculation,style='Run.TButton')
         self._cooling_run.pack(side='left')
+        self._cooling_export_surface=ttk.Button(controls,text='Export surface…',
+            command=self._export_cooling_surface,style='Compact.TButton',state='disabled')
+        self._cooling_export_surface.pack(side='left',padx=(8,0))
+        _WorkbenchTooltip(self._cooling_export_surface,
+            'Save the selected optic’s FEM surface height as a RayUI ZX profile. '
+            'The uniform 150 × 150 grid uses millimetres for spacing and nanometres for height.')
         plot_controls=self._heat_cooling_plot_controls=ttk.Frame(self._heat_element_group,style='Card.TFrame')
         ttk.Label(plot_controls,text='Plot',style='Card.TLabel').pack(side='left',padx=(0,5))
         self._cooling_plot=ttk.Combobox(plot_controls,textvariable=self._cooling_values['plot'],
@@ -28084,6 +28227,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             values=('Overview','Temperature field','Thermoelastic displacement','Material properties'))
         self._cooling_plot.pack(side='left')
         self._cooling_plot.bind('<<ComboboxSelected>>',lambda event:self._draw_cooling())
+        self._cooling_export_csv=ttk.Button(plot_controls,text='Export ASCII…',style='Compact.TButton',
+            command=self._export_cooling_plot,state='disabled')
+        self._cooling_export_csv.pack(side='left',padx=(8,0))
         _parameter_help(self._cooling_temp_entry,
             'Set the temperature on both long side faces. FEM uses endpoint property values outside the material '
             'data range. See the Material properties plot for the extrapolated intervals.')
@@ -28105,6 +28251,180 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _cooling_optic_index(self):
         index=self._heat_elements.get(self._heat_values['element'].get(),{}).get('index')
         return index if index in self._cooling_optic_indices else None
+
+    def _optic_profile_store(self):
+        destination = self._settings_file.with_name('optic_profiles.json')
+        saved = json.loads(destination.read_text(encoding='utf-8')) if destination.is_file() else {}
+        if not isinstance(saved,dict) or not all(isinstance(profiles,dict) for profiles in saved.values()):
+            raise ValueError(f'Invalid optic geometry settings in {destination}.')
+        return destination,saved
+
+    @staticmethod
+    def _optic_profile_key(document, index):
+        component = document['components'][index]
+        optic = component['attributes'].get('uuid') or f"{index}:{component['type']}:{component['name']}"
+        return os.path.normcase(document['summary']['path']),optic
+
+    def _optic_profiles(self, document, indices):
+        _,saved = self._optic_profile_store()
+        profiles = {}
+        for index in indices:
+            path,optic = self._optic_profile_key(document,index)
+            settings = saved.get(path,{}).get(optic)
+            if settings is not None:
+                if settings['kind']=='tee':
+                    component = document['components'][index]
+                    _,bounds = self._optic_profile_aperture(component)
+                    try:
+                        mechanical_profile(settings,bounds)
+                    except ValueError as error:
+                        raise ValueError(f'{component["name"]}: {error} Review Optic geometry.') from error
+                profiles[str(index)] = settings
+        return profiles
+
+    @staticmethod
+    def _optic_profile_aperture(component):
+        parameters = _layout_parameters(component)
+        sizes = [_layout_scalar(parameters,name,length=True) for name in ('totalWidth','totalLength')]
+        bounds = [(-size/2.,size/2.) if size and size>0. else (math.nan,math.nan) for size in sizes]
+        return sizes,bounds
+
+    def _configure_optic_profile(self):
+        index,document = self._cooling_optic_index(),self._heat_document
+        if index is None or self.busy or self._cooling_running:
+            return
+        component = document['components'][index]
+        apertures,optical_bounds = self._optic_profile_aperture(component)
+        try:
+            destination,saved = self._optic_profile_store()
+            path,optic = self._optic_profile_key(document,index)
+            stored = saved.get(path,{}).get(optic)
+            automatic,_ = mechanical_profile(None,optical_bounds)
+            selected = dict(stored or asdict(automatic))
+        except (OSError,ValueError,TypeError) as error:
+            messagebox.showerror('Optic geometry',str(error),parent=self.root)
+            return
+
+        popup=tk.Toplevel(self.root)
+        popup.withdraw()
+        popup.title(f'Optic geometry · {component["name"]}')
+        popup.transient(self.root)
+        frame=ttk.Frame(popup,padding=14,style='Card.TFrame')
+        frame.pack(fill='both',expand=True)
+        ttk.Label(frame,text=f'{document["summary"]["filename"]} · Optical area {apertures[0]:g} × {apertures[1]:g} mm',
+                  style='Card.TLabel').grid(row=0,column=0,columnspan=3,sticky='w')
+        kind=tk.StringVar(popup,value={'cuboid':'Cuboid','tee':'T-profile'}[selected['kind']] if stored else 'RML default')
+        selector=ttk.Combobox(frame,textvariable=kind,state='readonly',values=('RML default','Cuboid','T-profile'))
+        selector.grid(row=1,column=0,columnspan=2,sticky='w',pady=(8,4))
+        sketch=tk.Canvas(frame,width=302,height=228,background='#f6f9fa',highlightthickness=0)
+        sketch.grid(row=2,column=2,rowspan=5,padx=(20,0),sticky='n')
+        dimensions={}
+        entries={}
+        for row,(key,label) in enumerate((
+                ('width_mm','B  Overall width [mm]'),('length_mm','L  Length [mm]'),('height_mm','H  Total height [mm]'),
+                ('web_width_mm','b  Active-face width [mm]'),('flange_thickness_mm','t  Flange thickness [mm]')),2):
+            fallback = automatic.width_mm if key=='web_width_mm' else .35*automatic.height_mm
+            variable=dimensions[key]=tk.StringVar(popup,value=f'{selected.get(key) or fallback:g}')
+            ttk.Label(frame,text=label,style='Card.TLabel').grid(row=row,column=0,sticky='w',pady=3)
+            entry=entries[key]=ttk.Entry(frame,textvariable=variable,width=11)
+            entry.grid(row=row,column=1,sticky='w',padx=(10,0))
+        geometry_note=tk.StringVar(popup)
+        ttk.Label(frame,textvariable=geometry_note,style='Muted.TLabel',wraplength=550).grid(
+            row=7,column=0,columnspan=3,sticky='w',pady=(8,4))
+        error_text=tk.StringVar(popup)
+        ttk.Label(frame,textvariable=error_text,style='Muted.TLabel',wraplength=550).grid(
+            row=8,column=0,columnspan=3,sticky='w')
+
+        def custom_profile():
+            shape = 'tee' if kind.get()=='T-profile' else 'cuboid'
+            keys = dimensions if shape=='tee' else ('width_mm','length_mm','height_mm')
+            values = {key:float(dimensions[key].get().replace(',','.')) for key in keys}
+            return OpticProfile(kind=shape,**values)
+
+        def draw(*_):
+            form = kind.get()
+            tee = form=='T-profile'
+            for key,entry in entries.items():
+                enabled = form!='RML default' and (tee or key not in ('web_width_mm','flange_thickness_mm'))
+                entry.configure(state='normal' if enabled else 'disabled')
+            geometry_note.set('Blue edges mark the cooled web faces. The lower flange wings are for clamping.' if tee else
+                              'Blue edges mark the two coolant-contact faces along length L.')
+            try:
+                profile = automatic if form=='RML default' else custom_profile()
+            except ValueError as error:
+                error_text.set(str(error))
+                return
+            try:
+                mechanical_profile(profile,optical_bounds)
+            except ValueError as error:
+                error_text.set(str(error))
+            else:
+                error_text.set('')
+            scale = min(158./profile.width_mm,104./profile.height_mm)
+            top = profile.height_mm/2.
+            def point(x,z):
+                return 146+scale*x,66+scale*(top-z)
+            sketch.delete('all')
+            outline = [coordinate for pair in profile.section_outline_mm() for coordinate in point(*pair)]
+            sketch.create_polygon(outline,fill='#dce7eb',outline='#405c70',width=2)
+            left,y_top = point(-profile.width_mm/2.,top)
+            right,y_bottom = point(profile.width_mm/2.,-top)
+            _,y_shoulder = point(0.,profile.shoulder_mm if tee else top)
+            half_face = profile.active_width_mm/2.
+            x_left,x_right = optical_bounds[0]
+            color = '#226f62' if -half_face<=x_left and x_right<=half_face else '#a35a19'
+            sketch.create_line(*point(max(-half_face,x_left),top),*point(min(half_face,x_right),top),fill=color,width=3)
+            for x in (-half_face,half_face):
+                sketch.create_line(*point(x,top),*point(x,profile.shoulder_mm if tee else -top),fill='#2183be',width=3)
+            def dimension(x0,y0,x1,y1,label,x,y):
+                sketch.create_line(x0,y0,x1,y1,arrow='both',fill='#405c70')
+                sketch.create_text(x,y,text=label,fill='#17364a')
+            sketch.create_line(62,20,78,20,fill=color,width=3)
+            sketch.create_text(85,20,text='Active area (RML)',anchor='w',fill='#17364a')
+            dimension(left-19,y_top,left-19,y_bottom,'H',left-33,(y_top+y_bottom)/2.)
+            if tee:
+                web_left,_ = point(-half_face,top)
+                web_right,_ = point(half_face,top)
+                dimension(web_left,51,web_right,51,'b',146,42)
+                dimension(right+19,y_shoulder,right+19,y_bottom,'t',right+32,(y_shoulder+y_bottom)/2.)
+            dimension(left,y_bottom+13,right,y_bottom+13,'B',146,y_bottom+25)
+            sketch.create_text(146,214,text='L along the beam',fill='#405c70')
+
+        def apply():
+            if self.busy or self._cooling_running:
+                return
+            try:
+                destination,saved = self._optic_profile_store()
+                recorded = saved.setdefault(path,{})
+                if kind.get()=='RML default':
+                    recorded.pop(optic,None)
+                else:
+                    profile,_ = mechanical_profile(custom_profile(),optical_bounds)
+                    recorded[optic] = asdict(profile)
+                _atomic_json(destination,saved)
+            except (OSError,ValueError,TypeError) as error:
+                error_text.set(str(error))
+                return
+            popup.destroy()
+            self._cooling_input_changed((index,))
+            self.status.set(f'FEM geometry saved for {component["name"]}.')
+
+        def update_form(*_):
+            default_width = f'{automatic.width_mm:g}'
+            if (kind.get()=='T-profile' and not stored
+                    and dimensions['width_mm'].get()==dimensions['web_width_mm'].get()==default_width):
+                dimensions['width_mm'].set(f'{1.5*automatic.width_mm:g}')
+            draw()
+
+        kind.trace_add('write',update_form)
+        for value in dimensions.values():
+            value.trace_add('write',draw)
+        draw()
+        ttk.Button(frame,text='Cancel',command=popup.destroy).grid(row=9,column=0,sticky='w',pady=(8,0))
+        ttk.Button(frame,text='Save geometry',style='Run.TButton',command=apply).grid(
+            row=9,column=2,sticky='e',pady=(8,0))
+        popup.bind('<Escape>',lambda _:popup.destroy())
+        _show_workbench_anchored_dialog(popup,self._cooling_profile_button)
 
     def _cooling_material_changed(self, _event):
         index=self._cooling_optic_index()
@@ -28171,10 +28491,11 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if stamp!=self._heat_result.get('cache_key'):
                 raise ValueError('Operating point or source inputs changed. Recalculate absorbed power before running the FEM.')
             materials=self._thermal_materials.get(self._heat_document['rml_sha256'],{})
+            profiles=self._optic_profiles(self._heat_document,self._cooling_items)
             cfg=self._raw_config()
-            jobs=[(index,materials.get(index,'Si'),{k:(v.copy() if isinstance(v,np.ndarray) else _preview_copy.deepcopy(v))
-                   for k,v in item.items()}) for index,item in self._cooling_items.items()]
-        except (ValueError,TypeError,KeyError) as error:
+            jobs=[(index,materials.get(index,'Si'),dict(_preview_copy.deepcopy(item),
+                   mechanical_profile=profiles.get(str(index)))) for index,item in self._cooling_items.items()]
+        except (OSError,ValueError,TypeError,KeyError) as error:
             self._cooling_status.set(str(error))
             return
         self._cooling_results.clear()
@@ -28238,7 +28559,44 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _draw_cooling(self):
         self.dirty['cooling']=True
+        self._sync_cooling_surface_export()
         self._render_current()
+
+    def _sync_cooling_surface_export(self):
+        index = self._cooling_optic_index()
+        available = not self._cooling_running and index in self._cooling_results
+        self._cooling_export_surface.configure(state='normal' if available else 'disabled')
+        properties = index is not None and self._cooling_values['plot'].get()=='Material properties'
+        self._cooling_export_csv.configure(state='normal' if available or properties else 'disabled')
+
+    def _export_cooling_plot(self):
+        result = self._cooling_results.get(self._cooling_optic_index())
+        name = result['element']['name'] if result else self._cooling_material.get()
+        view = self._cooling_values['plot'].get()
+        self._export_current_plot_data('cooling',f'{_safe_stem(name+"_"+view.lower())}.txt')
+
+    def _export_cooling_surface(self):
+        index = self._cooling_optic_index()
+        result = self._cooling_results.get(index)
+        if self._cooling_running or result is None:
+            return
+        element = result['element']
+        suffix = '.txt_rayansys_zx'
+        path = ask_save_file(parent=self.root,title='Export RayUI surface profile',
+            defaultextension=suffix,initialfile=_safe_stem(element['name']) + suffix,
+            filetypes=[('RayUI ZX surface profile','*'+suffix),('All files','*')])
+        if not path:
+            return
+        try:
+            nominal = ('plane',)
+            if element['kind']=='mirror':
+                component = self._heat_document['components'][index]
+                nominal = _heat_mirror_surface(dict(element,parameters=_layout_parameters(component)))
+            export_rayui_surface(path,*_thermal_face_height(result,nominal))
+        except (OSError,ValueError) as error:
+            messagebox.showerror('Export surface',str(error),parent=self.root)
+        else:
+            self.status.set('RayUI surface exported: '+Path(path).name)
 
     def _accept_thermal_result(self,bundle,path,preview_state=None):
         previous = (((self._thermal_result or {}).get('metadata') or {}).get('transient_preview')
@@ -28289,6 +28647,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         material=materials.get(index,'Si')
         self._cooling_material.set(material if index is not None else '')
         self._cooling_material_editor.configure(state='readonly' if index is not None
+            and not self.busy and not self._cooling_running else 'disabled')
+        self._cooling_profile_button.configure(state='normal' if index is not None
             and not self.busy and not self._cooling_running else 'disabled')
         if index is None:
             self._cooling_selection_hint.set('Choose a mirror, grating or crystal supported by the FEM.')
@@ -28497,8 +28857,11 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._bb_stop.configure(state='normal' if stopping else 'disabled')
         fem_running = self._cooling_running
         self._cooling_run.configure(state='normal' if enabled and self._cooling_items else 'disabled')
+        self._sync_cooling_surface_export()
         self._cooling_material_editor.configure(state='readonly' if enabled and self._cooling_optic_index() is not None
                                                 else 'disabled')
+        self._cooling_profile_button.configure(state='normal' if enabled and self._cooling_optic_index() is not None
+                                              else 'disabled')
         for editor in (self._cooling_temp_entry,self._cooling_k_entry):
             editor.configure(state='disabled' if fem_running else 'normal')
         self._heat_editors['element'].configure(state='readonly' if self._heat_elements else 'disabled')
@@ -28789,7 +29152,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         panel = self.plot_panels['heatload']
         if not self._displayed_heatload_map() or panel.figure is None:
             return
-        path = filedialog.asksaveasfilename(parent=self.root,title='Export Heatload figure',
+        path = ask_save_file(parent=self.root,title='Export Heatload figure',
             defaultextension='.png',initialfile='heatload.png',filetypes=[('PNG','*.png'),('PDF','*.pdf'),('SVG','*.svg')])
         if path:
             try:
@@ -28803,27 +29166,26 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if item is None or quantity not in item.get('watts',{}):
             return
         filename = re.sub(r'[^a-zA-Z0-9_-]+','_',item['element']['name'])
-        path,profile = self._ask_csv_export('Export Heatload map',f'heatload_{filename}_{quantity}.csv')
+        path,profile = self._ask_ascii_export('Export Heatload map',f'heatload_{filename}_{quantity}.txt')
         if path:
             try:
                 export_heatload_csv(self._heat_result,item,quantity,self._heat_values['resolution'].get(),path,
                                     profile=profile)
-                self.status.set('Heatload map CSV exported: '+Path(path).name)
+                self.status.set('Heatload map exported: '+Path(path).name)
             except (OSError,ValueError) as error:
                 messagebox.showerror('Export Heatload map',str(error),parent=self.root)
 
 
     def _open_setup(self,group='Files'):
-        self._scan_return_tab = 'map' if self.right_tabs.select()==str(self.tabs['map']) else '2d'
         self.right_tabs.select(self.tabs['setup'])
         self.setup_notebook.select(self.forms[group].frame)
 
     def _scan_shortcut(self,event=None):
-        if self.right_tabs.select() in (str(self.tabs['2d']),str(self.tabs['map'])) and not self.busy:
+        if self.right_tabs.select()==str(self.tabs['energy']) and not self.busy:
             self.start_calculation()
             return 'break'
 
-    def _build_scan_actions(self,parent,key):
+    def _build_scan_actions(self,parent):
         row=ttk.Frame(parent,style='Card.TFrame',padding=(12,5,12,4))
         row.pack(fill='x')
         inputs=ttk.Frame(parent,style='Card.TFrame')
@@ -28858,6 +29220,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                        "With Adaptive enabled, the limits expand if needed to include this starting count. "
                        "Set an exact count in Advanced → Scan and optics.")
         for title,variable,choices,width,hint in (
+            ('Scan tracer',self.scan_engine,(_SCAN_INTERNAL,_SCAN_RAY),19,_SCAN_ENGINE_HELP),
             ('Method',self.variables['mode'],specs['mode']['choices'],11,specs['mode']['help']),
             ('Optics',self.variables['optics_mode'],specs['optics_mode']['choices'],9,specs['optics_mode']['help']),
             ('Sampling',self.scan_sampling,tuple(_SCAN_SAMPLING_PRESETS),10,sampling_help),
@@ -28913,23 +29276,23 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         _WorkbenchTooltip(buttons[0],'Calculate the experiment footprint for the selected tracer and operating point. Blank E and c use RML reference values.')
         _WorkbenchTooltip(buttons[1],'Run both tracers at this point with the selected optics mode and equal fixed sample counts. Compare photon-weighted widths and absolute flux densities on common axes.')
         self.point_controls.append((ebox,cbox,buttons))
-        if key=='2d':
-            self.single_c_button=ttk.Button(row,text='Trace single c',style='Run.TButton',
-                command=lambda:self.start_calculation(single=True))
-            self.single_c_button.pack(side='left',padx=(0,4))
-            _WorkbenchTooltip(self.single_c_button,'Trace every source-available energy at one c. '
-                'Uses the configured energy range, optics and ray statistics.')
-            self.bragg_curve_button=ttk.Button(row,text='Trace On Bragg',style='Run.TButton',
-                command=lambda:self.start_calculation(on_bragg=True))
-            _WorkbenchTooltip(self.bragg_curve_button,
-                'Use the Internal tracer and find a joint RCWA Bragg setting at every reachable energy. '
-                'See Bragg setting c(E) for the mirror and grating half-power status.')
+        self._curve_scan_actions=ttk.Frame(row,style='Card.TFrame')
+        self.single_c_button=ttk.Button(self._curve_scan_actions,text='Trace single c',style='Run.TButton',
+            command=lambda:self.start_calculation(single=True))
+        self.single_c_button.pack(side='left',padx=(0,4))
+        _WorkbenchTooltip(self.single_c_button,'Trace every source-available energy at one c. '
+            'Uses the configured energy range, optics and ray statistics.')
+        self.bragg_curve_button=ttk.Button(self._curve_scan_actions,text='Trace On Bragg',style='Run.TButton',
+            command=lambda:self.start_calculation(on_bragg=True))
+        _WorkbenchTooltip(self.bragg_curve_button,
+            'Use the Internal tracer and find a joint RCWA Bragg setting at every reachable energy. '
+            'See Bragg setting c(E) for the mirror and grating half-power status.')
         run=ttk.Button(row,text='Run scan',style='Run.TButton',command=self.start_calculation)
         stop=ttk.Button(row,text='Stop scan',style='Stop.TButton',command=self.cancel_calculation,state='disabled')
         setup=ttk.Button(row,text='Advanced…',style='Compact.TButton',command=lambda:self._open_setup('Advanced'))
         plan=ttk.Button(row,text='Preview workload…',style='Compact.TButton',command=self._show_scan_plan)
         opened=ttk.Button(result_bar,text='Open scan result…',style='Compact.TButton',command=self.open_result)
-        export=ttk.Button(result_bar,text='Export CSV…',style='Compact.TButton',command=self.export_csv,state='disabled')
+        export=ttk.Button(result_bar,text='Export ASCII…',style='Compact.TButton',command=self.export_data,state='disabled')
         for button in (run,stop,plan,setup,opened,export):
             button.pack(side='left',padx=(0,5))
         tools=ttk.Menubutton(result_bar,text='More',style='Compact.TMenubutton',direction='below')
@@ -28950,6 +29313,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _dashboard_link(self,key):
         if key=='setup':
             self._open_setup('Advanced')
+        elif key in self.ENERGY_VIEWS:
+            self._select_energy_view(key)
         else:
             self.right_tabs.select(self.tabs[key])
 
@@ -29046,7 +29411,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         groups = (
             ('Beamline and scan',(
                 ('2d','Energy curves','Energy scans, experiment footprints and single-point tracer comparison.','mixed'),
-                ('map','Energy/c maps','View optical performance across energy and c.','mixed'),
+                ('map','Energy maps','View optical performance across energy and c.','mixed'),
                 ('source','Source','Photon density, harmonics and angular acceptance.','internal'),
                 ('sideview','Side view','RML geometry or a beam trace with RayUI.','mixed'),
                 ('rml','Beamline data','Optical elements and parameters stored in the RML.','tool'),
@@ -29080,8 +29445,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                                  bg='#f8fafb',fg=navy,activebackground=tint,activeforeground=accent,
                                  relief='flat',bd=0,padx=2,pady=1,highlightthickness=1,
                                  highlightbackground='#f8fafb',highlightcolor=accent,cursor='hand2',takefocus=True)
-                if key=='map':
-                    link.configure(textvariable=self.energy_map_title)
                 link.grid(row=0,column=1,sticky='w')
                 if badge:
                     tag = tk.Label(card,text=badge,bg=tint,fg=accent,padx=5,pady=2,font=(self.font,8,'bold'))
@@ -30035,7 +30398,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         current = self.variables[key].get().strip()
         initialdir = self._picker_directory(key)
         if key.endswith('_dir') or key.endswith('_directory'):
-            path = filedialog.askdirectory(parent=self.root,title='Select a folder',initialdir=current or initialdir)
+            path = ask_directory(parent=self.root,title='Select a folder',initialdir=current or initialdir)
         else:
             filters = ([('RAY Beamline','*.rml *.xml'),('All files','*')] if key=='rml_path' else
                 [('rayui-background','*.exe'),('All files','*')] if os.name=='nt' else
@@ -30074,7 +30437,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._set_config(load_config(path))
             self._sync_activity()
             self._load_rml(show_error=False)
-            self.dirty_caption.set('Settings loaded · start the scan in Energy curves or Energy/c maps.')
+            self.dirty_caption.set('Settings loaded · start the scan in Energy Plots.')
             self._persist_settings()
         except Exception as exc:
             messagebox.showerror('Scan settings', str(exc), parent=self.root)
@@ -30083,7 +30446,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         try:
             self._apply_pending_c_range()
             config = validate_config(self._raw_config(), require_files=False)
-            path = filedialog.asksaveasfilename(parent=self.root, title='Save scan settings',
+            path = ask_save_file(parent=self.root, title='Save scan settings',
                                                 defaultextension='.json', filetypes=[('JSON','*.json')])
             if path:
                 save_config(path, config)
@@ -30481,6 +30844,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _open_sideview_trace(self,path=None):
         if self.busy:return
+        if self._cooling_running:
+            self.status.set('Wait for the FEM calculation to finish before opening a trace.')
+            return
         if not path:
             path=ask_open_file(parent=self.root,title='Open a Side view trace',
                 filetypes=[('Traced beam','*.json'),('All files','*')])
@@ -30492,6 +30858,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         with Path(path).open(encoding='utf-8') as stream:data=json.load(stream)
         if not isinstance(data,dict) or not isinstance(data.get('layout'),dict):
             raise ValueError('The beam snapshot does not contain its matching geometry.')
+        rml_loaded = not loaded or self._restore_saved_result_rml(data,path)
         self._sideview_trace_data=data
         self._sideview_archive_path=path
         self._sideview_trace_finished=True
@@ -30501,7 +30868,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         tracer,unit=('Internal','ph/s') if data.get('engine')=='internal' else ('RayUI','S0')
         self.sideview_trace_status.set(f'{tracer} · '+('Intensity snapshot' if density_available else 'RMS-only snapshot')+
             (' · common '+unit+'/mm colour scale' if density_available else '')+' · '+str(data.get('optics_mode','fast')))
-        self.status.set('SideView ray snapshot opened' if loaded else 'SideView ray export completed')
+        status='SideView ray snapshot opened' if loaded else 'SideView ray export completed'
+        self.status.set(status if rml_loaded else status+' · matching RML unavailable')
         self.progress['value']=100
         self._event_log(('SideView ray snapshot opened: ' if loaded else 'SideView ray data saved: ')+str(path))
         self._sideview_changed()
@@ -30771,10 +31139,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _populate_rml(self):
         document=self._scan_rml_document()
-        if hasattr(self,'energy_map_title') and self.result is None:
-            dcm = bool(document and document.get('pgm_controls',{}).get('dcm_available'))
-            self.energy_map_title.set('Energy detail' if dcm else 'Energy/c maps')
-            self.right_tabs.tab(self.tabs['map'],text=self.energy_map_title.get())
         if hasattr(self,'mono_model_caption'):
             self.mono_model_caption.set(self._mono_model_label(document))
         self._refresh_dashboard_rml(document)
@@ -30963,6 +31327,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if not document or self.busy:
             return
         popup=tk.Toplevel(self.root)
+        popup.withdraw()
         popup.title('Heatload effects · optics and materials')
         popup.transient(self.root)
         panel=ttk.Frame(popup,padding=14,style='Card.TFrame')
@@ -31003,7 +31368,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         ttk.Button(buttons,text='Apply',style='Run.TButton',command=apply).pack(side='right')
         ttk.Button(buttons,text='Cancel',command=popup.destroy).pack(side='right',padx=5)
         popup.bind('<Escape>',lambda _:popup.destroy())
-        popup.grab_set()
+        _show_workbench_anchored_dialog(popup,self.thermal_elements_button)
 
     def _configure_thermal_sweep(self,mode):
         if self.busy or self._cooling_running:
@@ -31043,8 +31408,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         popup.transient(self.root)
         panel=ttk.Frame(popup,padding=14,style='Card.TFrame')
         panel.pack(fill='both',expand=True)
-        description=('Starts at equilibrium and scans up. At each change, it switches harmonic and holds at that energy.'
-                     if full else 'Starts at equilibrium, scans up, holds, scans back and holds again.')
+        description=('After the shutter-closed pre-hold, the scan runs up and holds at each harmonic change.'
+                     if full else 'After the shutter-closed pre-hold, the scan runs up, holds, runs back and holds again.')
         ttk.Label(panel,text=description,
                   style='Card.TLabel',wraplength=390).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,8))
         fields={}
@@ -31052,7 +31417,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 ('start_eV','Lower energy [eV]'),('stop_eV','Upper energy [eV]'),
                 ('harmonic','Allowed harmonics' if full else 'Undulator harmonic'),('cff','Fixed c'),
                 ('rate_eV_s','Scan rate [eV/s]'),('hold_s','Hold at each harmonic change [s]' if full else 'Hold at each end [s]'),
-                ('step_eV','Maximum energy step [eV]')),1):
+                ('step_eV','Maximum energy step [eV]'),('prehold_s','Shutter-closed pre-hold [s]')),1):
             if key=='cff' and pair:
                 ttk.Label(panel,text='PGM tuning',style='Card.TLabel').grid(row=row,column=0,sticky='w',pady=3)
                 ttk.Label(panel,text='Bragg auto',style='Card.TLabel').grid(row=row,column=1,sticky='w',padx=(12,0))
@@ -31060,11 +31425,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             default=defaults[key]
             var=fields[key]=tk.StringVar(popup,value=default if isinstance(default,str) else f'{default:g}')
             ttk.Label(panel,text=label,style='Card.TLabel').grid(row=row,column=0,sticky='w',pady=3)
-            ttk.Entry(panel,textvariable=var,width=16 if full and key=='harmonic' else 12).grid(
-                row=row,column=1,sticky='w',padx=(12,0))
-        ttk.Label(panel,text='Deform optics (Si)',style='Card.TLabel').grid(row=8,column=0,sticky='nw',pady=(5,0))
+            entry=ttk.Entry(panel,textvariable=var,width=16 if full and key=='harmonic' else 12)
+            entry.grid(row=row,column=1,sticky='w',padx=(12,0))
+            if key=='prehold_s':
+                _parameter_help(entry,'Positive values open the shutter at the end of the hold. '
+                                'Use 0 to start in thermal equilibrium at the first operating point.')
+        ttk.Label(panel,text='Deform optics (Si)',style='Card.TLabel').grid(row=9,column=0,sticky='nw',pady=(5,0))
         optic_panel=ttk.Frame(panel,style='Card.TFrame')
-        optic_panel.grid(row=8,column=1,sticky='w',padx=(12,0),pady=(5,0))
+        optic_panel.grid(row=9,column=1,sticky='w',padx=(12,0),pady=(5,0))
         default_optics=saved.get('elements')
         if default_optics is None:
             m2=next((item for item in optics if re.search(r'\bM2\b',item['name'],re.I)), optics[0])
@@ -31077,15 +31445,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             ttk.Checkbutton(optic_panel,text=label,variable=selected[index]).pack(anchor='w')
         ttk.Label(panel,text='Sampling controls both broadband heat maps and ray statistics. Optics controls '
                   'the optical weighting in the focus comparison. The load uses the RML response.',
-                  style='Muted.TLabel',wraplength=390).grid(row=9,column=0,columnspan=2,sticky='w',pady=8)
+                  style='Muted.TLabel',wraplength=390).grid(row=10,column=0,columnspan=2,sticky='w',pady=8)
         errors=tk.StringVar(popup)
         ttk.Label(panel,textvariable=errors,style='Muted.TLabel',wraplength=390).grid(
-            row=10,column=0,columnspan=2,sticky='w')
+            row=11,column=0,columnspan=2,sticky='w')
 
         def run():
             try:
                 raw={key:value.get().strip() for key,value in fields.items()}
                 settings={key:float(value.replace(',','.')) for key,value in raw.items() if key!='harmonic'}
+                prehold_duration(settings)
                 settings['bragg']=bool(pair)
                 if full:
                     settings['harmonics']=_full_scan_harmonics(re.split(r'[,;\s]+',raw['harmonic']))
@@ -31109,18 +31478,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.start_calculation(point_action='thermal_sweep',thermal_sweep=settings)
 
         ttk.Button(panel,text='Run full scan' if full else 'Run round trip',style='Run.TButton',command=run).grid(
-            row=11,column=1,sticky='e')
-        ttk.Button(panel,text='Cancel',command=popup.destroy).grid(row=11,column=0,sticky='w')
+            row=12,column=1,sticky='e')
+        ttk.Button(panel,text='Cancel',command=popup.destroy).grid(row=12,column=0,sticky='w')
         popup.bind('<Escape>',lambda _:popup.destroy())
-        popup.update_idletasks()
-        button=self._thermal_sweep_buttons[mode]
-        bx,by=button.winfo_rootx(),button.winfo_rooty()
-        bw,bh=button.winfo_width(),button.winfo_height()
-        bounds=_workbench_tooltip_bounds(button,(bx+bw//2,by+bh//2))
-        x,y=_workbench_dialog_position((bx,by,bx+bw,by+bh),popup.winfo_reqwidth()+12,popup.winfo_reqheight()+40,bounds)
-        popup.deiconify()
-        _set_workbench_window_position(popup,x,y)
-        popup.grab_set()
+        _show_workbench_anchored_dialog(popup,self._thermal_sweep_buttons[mode])
 
     def start_calculation(self,single=False,point_action=None,thermal_sweep=None,*,on_bragg=False):
         if self.busy:
@@ -31141,10 +31502,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 thermal_effects=dict(temperature=temperature,conductivity=conductivity,
                                      elements=sorted(self.thermal_selection),
                                      sampling=self._heat_values['sampling'].get())
+                thermal_effects['optic_profiles']=self._optic_profiles(self._scan_rml_document(),
+                                                                     self.thermal_selection)
             if thermal_sweep is not None:
                 temperature,conductivity=self._cooling_parameters()
                 thermal_sweep.update(temperature=temperature,conductivity=conductivity,
                                      sampling=self._heat_values['sampling'].get())
+                thermal_sweep['optic_profiles']=self._optic_profiles(self._scan_rml_document(),
+                                                                    thermal_sweep['elements'])
                 for key in ('current_mA','front_width_mm','front_height_mm'):
                     thermal_sweep[key]=self._heat_values[key].get().strip()
             native = engine != _SCAN_INTERNAL
@@ -31557,6 +31922,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                     else:
                         if getattr(self,'_show_point_on_finish',False):
                             self.scan_views['2d'].set(_FOOTPRINT_VIEW)
+                            if self.right_tabs.select()==str(self.tabs['energy']):
+                                self._select_energy_view('2d')
                         self._displayed_scan_path=self._worker_result_path
                         self._accept_result(bundle)
                         self.status.set('Scan completed')
@@ -31896,8 +32263,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             elif entry.destination == 'heatload':
                 self._load_history_heatload(entry)
             else:
-                if entry.destination in ('2d', 'map'):
-                    self.right_tabs.select(self.tabs[entry.destination])
+                if entry.destination in self.ENERGY_VIEWS:
+                    self._select_energy_view(entry.destination)
                 self.open_result(entry.path)
         except (OSError, ValueError, TypeError, KeyError) as error:
             messagebox.showerror('Open history result', str(error), parent=self.root)
@@ -31906,6 +32273,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         result = load_source_result(path)
         self._mark_source_archive(result, path)
         metadata = result['metadata']
+        rml_loaded = self._restore_saved_result_rml(metadata,path)
         model = ('Compare' if result.get('model') == 'compare' else
                  'RayUI Gaussian' if 'phase' in result else 'Detailed (LW)')
         if self._source_job:
@@ -31924,7 +32292,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._sync_source_spectrum_range()
             self._populate_source_table()
             self._draw_source()
-            self.source_status.set('Saved source result opened.')
+            self.source_status.set('Saved source result opened.' if rml_loaded else
+                                   'Saved source result opened · matching RML unavailable.')
             self._history_source_opened = self.right_tabs.select() != str(self.tabs['source'])
             self.right_tabs.select(self.tabs['source'])
         finally:
@@ -31932,20 +32301,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _load_history_heatload(self, entry):
         result = load_heatload_result(entry.path, self._heat_document)
-        if result['rml_sha256'] != (self._heat_document or {}).get('rml_sha256'):
-            candidates = ([Path(entry.rml_path)] if entry.rml_path else []) + [
-                Path(self.variables['rml_path'].get()).expanduser().parent / entry.beamline,
-                Path(self.variables['diode_dir'].get()).expanduser() / entry.beamline,
-                Path(__file__).resolve().parent / 'files' / entry.beamline]
-            matching = next((path for path in dict.fromkeys(candidates) if path.is_file() and
-                             hashlib.sha256(path.read_bytes()).hexdigest() == result['rml_sha256']), None)
-            if matching is None:
-                raise ValueError(f'The matching RML revision is required to open {entry.beamline} power maps.')
-            self.variables['rml_path'].set(str(matching))
-            if self._rml_job is not None:
-                self.root.after_cancel(self._rml_job)
-            self._load_rml()
-            self._refresh_heatload_document()
+        if not self._restore_saved_result_rml(dict(result,rml_path=entry.rml_path),entry.path):
+            raise ValueError(f'The matching RML revision is required to open {entry.beamline} power maps.')
         self._heat_result = result
         self._heat_result_path = str(entry.path)
         self._heat_caption.set(result['rml_name'] + '  ·  ' + _heat_caption(result))
@@ -32095,8 +32452,27 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.plot_panels[key].replace(figure)
         self._sync_activity()
 
+    def _restore_saved_result_rml(self, metadata, path):
+        variable = self.variables['rml_path']
+        current = variable.get().strip()
+        matching = find_result_rml(metadata,path,current,BASE_DIR/'files',
+                                   search_dirs=(self.variables['diode_dir'].get().strip(),))
+        if matching is None:
+            self._event_log(f'Matching RML unavailable for {Path(path).name}. Select it in Settings → Files.')
+            return False
+        if current != str(matching):
+            variable.set(str(matching))
+        if self._rml_job is not None:
+            self.root.after_cancel(self._rml_job)
+        self._load_rml()
+        document = self._scan_rml_document()
+        return bool(document and Path(document['summary']['path']) == matching)
+
     def open_result(self,path=None,*,thermal=False):
         if self.busy:
+            return
+        if self._cooling_running:
+            self.status.set('Wait for the FEM calculation to finish before opening saved data.')
             return
         if not path:
             recent = self._thermal_result_path if thermal else self._displayed_scan_path
@@ -32112,7 +32488,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             return
         try:
             opened=load_result(path)
-            if opened['metadata'].get('thermal_comparison'):
+            meta=opened['metadata']
+            comparison=meta.get('thermal_comparison')
+            if thermal and not comparison:
+                raise ValueError('Select a saved Heatload comparison or transient scan.')
+            rml_note='' if self._restore_saved_result_rml(meta,path) else ' · matching RML unavailable'
+            if comparison:
                 self._accept_thermal_result(opened,path)
                 self._overview_index=-1
                 sweep=opened['metadata'].get('transient_scan') or opened['metadata'].get('transient_preview')
@@ -32120,18 +32501,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self._set_stage_plan(False,transient_stages(bragg) if sweep else _thermal_comparison_stages(bragg))
                 if opened['metadata'].get('transient_preview'):
                     self._overview_stage(sweep['phase'])
-                    self.status.set('Transient scan checkpoint opened')
+                    self.status.set('Transient scan checkpoint opened'+rml_note)
                 else:
                     self._paint_stages('finished')
-                    self.status.set('Transient scan opened' if sweep else 'Heatload comparison opened')
+                    self.status.set(('Transient scan opened' if sweep else 'Heatload comparison opened')+rml_note)
                 return
-            if thermal:
-                raise ValueError('Select a saved Heatload comparison or transient scan.')
             self._reset_live_previews(terminal=True)
             self._reset_plot_views()
             self._displayed_scan_path=str(path)
             self._accept_result(opened)
-            meta=opened['metadata']
             record=meta.get('scan_stages') or {}
             steps=record.get('steps')
             skipped=record.get('skipped',())
@@ -32150,9 +32528,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self._paint_stages('finished')
             else:
                 self.stage_counter.set('Saved partial scan')
-            if self.right_tabs.select() not in (str(self.tabs['2d']),str(self.tabs['map'])):
-                self.right_tabs.select(self.tabs['2d'])
-            self.status.set('Saved scan result opened')
+            if self.right_tabs.select()!=str(self.tabs['energy']):
+                self._select_energy_view('map' if len(opened['c_values'])>1 and not _energy_only_result(opened) else '2d')
+            self.status.set('Saved scan result opened'+rml_note)
         except Exception as exc:
             messagebox.showerror('Open result',str(exc),parent=self.root)
 
@@ -32263,8 +32641,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         on_bragg = _on_bragg_result(bundle)
         energy_only = result_is_dcm or on_bragg
         self._update_map_section_choices(bundle if not energy_only and len(c_values)>1 else None)
-        self.energy_map_title.set('Energy detail' if energy_only else 'Energy/c maps')
-        self.right_tabs.tab(self.tabs['map'],text=self.energy_map_title.get())
         self.statistics_tabs.tab(self.statistics_map_tab,text='Energy curve' if energy_only else 'Map')
         for key,(choice,base_views) in self.scan_view_choices.items():
             views = base_views
@@ -32278,14 +32654,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if self.scan_views[key].get() not in views:
                 self.scan_views[key].set(self.overview_label)
         self._show_map_section_controls()
-        for group in self.scan_c_groups:
-            if on_bragg:
-                group.pack_forget()
-            elif not group.winfo_manager():
-                group.pack(side='left',fill='x',expand=True)
-        sliders=getattr(self,'c_sliders',None) or [self.c_slider]
-        for slider in sliders:
-            slider.configure(state='normal' if len(c_values)>1 and not energy_only else 'disabled',to=max(1,len(c_values)-1))
+        if on_bragg:
+            self._displayed_c.pack_forget()
+        elif not self._displayed_c.winfo_manager():
+            self._displayed_c.pack(side='left',before=self._displayed_c_value)
+        self.c_slider.configure(state='normal' if len(c_values)>1 and not energy_only else 'disabled',
+                                to=max(1,len(c_values)-1))
         reference = metadata.get('reference_c',metadata.get('reference_cff'))
         overlay=metadata.get('experiment_point') or {}
         if overlay.get('overlay') and overlay.get('cff') is not None:
@@ -32407,8 +32781,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._performance_panel_sizes=sizes
         sizes[key]=size
         self.dirty[key]=True
-        tab = self.tabs['heatload' if key=='thermal_compare' else key]
-        if self.right_tabs.select()!=str(tab):
+        if self._active_plot_view()!=key:
             return
         jobs=getattr(self,'_performance_resize_jobs',{})
         self._performance_resize_jobs=jobs
@@ -32419,8 +32792,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         getattr(self,'_performance_resize_jobs',{}).pop(key,None)
         if getattr(self,'closing',False) or getattr(self,'_closed',False):
             return
-        tab = self.tabs['heatload' if key=='thermal_compare' else key]
-        if self.right_tabs.select()==str(tab):
+        if self._active_plot_view()==key:
             self._render_current()
 
     def _cancel_performance_resizes(self):
@@ -32447,16 +32819,22 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.resource_pane.render()
         self._render_current()
 
+    def _active_plot_view(self):
+        selected = self.right_tabs.select()
+        key = next((key for key,tab in self.tabs.items() if str(tab)==selected),None)
+        if key=='energy':
+            return self._energy_result_view.get()
+        if key=='heatload' and hasattr(self,'_heat_result_view'):
+            return self._heat_result_view.get()
+        return key
+
     def _render_current(self):
         if not hasattr(self,'right_tabs'):
             return
-        selected = self.right_tabs.select()
-        key = next((key for key,tab in self.tabs.items() if str(tab)==selected),None)
+        key = self._active_plot_view()
         if key=='statistics' and hasattr(self,'statistics_tabs') and self.statistics_tabs.select()==str(self.statistics_points_tab):
             self._refresh_statistics_table()
             return
-        if key == 'heatload' and hasattr(self,'_heat_result_view'):
-            key = self._heat_result_view.get()
         if key not in self.plot_panels or not self.dirty.get(key):
             return
         if key=='sideview':
@@ -32558,54 +32936,57 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._append_log('Plot: '+str(exc))
             self.status.set('Could not display the plot · see Run log')
 
-    def _ask_csv_export(self,title,initialfile):
-        labels = {'Excel (decimal comma)':'excel', 'Origin / international (decimal point)':'origin'}
-        last = getattr(self,'_csv_export_label',next(iter(labels)))
+    def _ask_ascii_export(self,title,initialfile):
+        labels = {'ASCII, tab-separated (decimal comma)':'ascii-excel',
+                  'ASCII, tab-separated (decimal point)':'ascii-origin'}
+        last = getattr(self,'_ascii_export_label',next(iter(labels)))
         selected = tk.StringVar(master=self.root,value=last)
-        path = filedialog.asksaveasfilename(parent=self.root,title=title,initialfile=initialfile,
-            defaultextension='.csv',filetypes=[(label,'*.csv') for label in labels],typevariable=selected)
+        path = ask_save_file(parent=self.root,title=title,initialfile=Path(initialfile).with_suffix('.txt').name,
+            defaultextension='.txt',filetypes=[(label,'*.txt') for label in labels],typevariable=selected,
+            strict_filetypes=True)
+        if path and Path(path).suffix.lower()!='.txt':
+            messagebox.showerror('Export ASCII','Choose a file name ending in .txt.',parent=self.root)
+            return '',labels[last]
         label = selected.get()
         if path and label in labels:
-            self._csv_export_label=label
+            self._ascii_export_label=label
         return path,labels.get(label,labels[last])
 
-    def _export_current_plot_csv(self,key,initialfile,context=None):
+    def _export_current_plot_data(self,key,initialfile):
         self._render_current()
         figure = self.plot_panels[key].figure
         if figure is None or self.dirty.get(key):
-            messagebox.showinfo('Export CSV','Display a calculated plot first.',parent=self.root)
+            messagebox.showinfo('Export ASCII','Display a calculated plot first.',parent=self.root)
             return
-        path,profile = self._ask_csv_export('Export current plot',initialfile)
+        path,profile = self._ask_ascii_export('Export current plot',initialfile)
         if not path:
             return
         try:
-            export_plot_csv(figure,path,profile=profile,context=context)
-            self.status.set('CSV exported: '+Path(path).name)
+            export_plot_csv(figure,path,profile=profile)
+            self.status.set('ASCII exported: '+Path(path).name)
         except Exception as exc:
-            messagebox.showerror('Export CSV',str(exc),parent=self.root)
+            messagebox.showerror('Export ASCII',str(exc),parent=self.root)
 
-    def export_csv(self,*,thermal=False):
+    def export_data(self,*,thermal=False):
         result = self._thermal_result if thermal else self.result
         if result is None:
-            messagebox.showinfo('Export CSV','Run a scan or open a saved result first.',parent=self.root)
+            messagebox.showinfo('Export ASCII','Run a scan or open a saved result first.',parent=self.root)
             return
-        point = result['metadata'].get('experiment_point')
         if thermal:
             key = 'thermal_compare'
             view = self._thermal_view.get()
         else:
-            key = 'map' if self.right_tabs.select()==str(self.tabs['map']) else '2d'
+            key = self._energy_result_view.get()
             view = self.scan_views[key].get()
-        context = {}
+        filename = view.lower()
         if view==_TRANSMISSION_C_VIEW:
             section = self.map_section_keys.get(self.map_section_energy.get())
             if section:
-                context = dict(operating_energy_eV=section[0],harmonic=section[1])
-        elif point and (thermal or view==_FOOTPRINT_VIEW):
-            context = dict(operating_energy_eV=point['energy'],c=point['cff'],harmonic=point['harmonic'])
-        elif key=='2d' and not _energy_only_result(result):
-            context = dict(c=self._selected_c())
-        self._export_current_plot_csv(key,f'{_safe_stem(view.lower())}.csv',context)
+                energy, harmonic = section
+                filename += f'_{energy:g}eV'
+                if harmonic>0:
+                    filename += f'_H{harmonic}'
+        self._export_current_plot_data(key,f'{_safe_stem(filename)}.txt')
 
     def export_figure(self,key):
         if key=='thermal_compare' and self._thermal_result is None:
@@ -32623,7 +33004,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         filename=f'beamline_{key}.png'
         if schematic:
             filename=Path(schematic['layout']['summary']['filename']).stem+'_schematic.png'
-        path = filedialog.asksaveasfilename(parent=self.root,title='Export figure',
+        path = ask_save_file(parent=self.root,title='Export figure',
             defaultextension='.png',filetypes=[('PNG','*.png'),('PDF','*.pdf'),('SVG','*.svg')],
             initialfile=filename)
         if path:
@@ -33244,6 +33625,7 @@ def _mark_experiment_point(ax,point,field,*,compact,log=False,on_map=False):
             marker='o' if ray else '+',ms=10 if ray else 8,mew=1.6,mfc='none',
             color='#c05119' if ray else '#087c71',linestyle='none',zorder=12,
             label=f"{'RayUI' if ray else 'Internal'}  {value:.4g}" + (f" ({point['optics_mode']})" if point.get('optics_mode') and not compact else ''))
+        marker._workbench_csv_harmonic = point.get('harmonic')
         handles.append(marker)
     if handles:
         ax.legend(handles=handles,loc='best',fontsize=6 if compact else 8)
@@ -33335,6 +33717,8 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
         left=.065+.235*i
         axis=fig.add_axes((left,.41,.19,plot_top-.41))
         axis._workbench_csv_name=name
+        axis._workbench_csv_headers=('Local X [mm]','Local Y [mm]')
+        axis._workbench_csv_value_label=f'Photon flux density [ph/s/mm²] · {name}'
         fig.text(left+.095,trace_y,name,ha='center',va='top',fontsize=8 if compact else 9,
                  color=color,weight='bold')
         fig.text(left+.095,summary_y,_thermal_footprint_summary(point,name),
@@ -33351,7 +33735,8 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
         metrics=point['metrics'][name]
         center=[metrics[k]/1000. for k in ('centroid_x_um','centroid_y_um')]
         if all(map(math.isfinite,center)):
-            axis.plot(*center,marker='+',ms=9,mew=1.5,color='#da6337')
+            marker,=axis.plot(*center,marker='+',ms=9,mew=1.5,color='#da6337')
+            marker._workbench_csv_series=f'{name} spot center'
         axis.set_xlabel('Local X [mm]',fontsize=8)
         if i==0:
             axis.set_ylabel('Local Y [mm]',fontsize=8)
@@ -33451,7 +33836,10 @@ def _experiment_figure(bundle,figure=None,*,weighted=False):
     fig.clear()
     fig.set_layout_engine(None)
     if polished:
-        return _thermal_experiment_figure(fig,point,bundle['metadata']['optics_mode'],weighted=weighted)
+        _thermal_experiment_figure(fig,point,bundle['metadata']['optics_mode'],weighted=weighted)
+        for axis in fig.axes:
+            axis._workbench_csv_harmonic = point.get('harmonic')
+        return fig
     fig.set_facecolor('#f3f6fb')
     point = bundle['metadata'].get('experiment_point')
     if point is None:
@@ -33489,6 +33877,10 @@ def _experiment_figure(bundle,figure=None,*,weighted=False):
         axes_box = ((.08+.40*index,.30,.34,plot_top-.30) if thermal else
                     ((left+index*(side+.24))/width,bottom/height,side/width,side/height))
         ax=fig.add_axes(axes_box)
+        ax._workbench_csv_harmonic = point.get('harmonic')
+        ax._workbench_csv_headers=('Local X [mm]','Local Y [mm]')
+        if len(names)>1:
+            ax._workbench_csv_value_label=f'Photon flux density [ph/s/mm²] · {name}'
         axes.append(ax)
         ax.set_facecolor('#f0f4f7')
         values = np.array(maps['density'][name])
@@ -33496,7 +33888,8 @@ def _experiment_figure(bundle,figure=None,*,weighted=False):
                        aspect='equal',cmap='viridis',vmin=0,vmax=maximum or 1,interpolation='nearest')
         values = point['metrics'][name]
         if thermal and all(math.isfinite(values[k]) for k in ('centroid_x_um','centroid_y_um')):
-            ax.plot(values['centroid_x_um']/1000.,values['centroid_y_um']/1000.,'+',color='#fa6a31')
+            marker,=ax.plot(values['centroid_x_um']/1000.,values['centroid_y_um']/1000.,'+',color='#fa6a31')
+            marker._workbench_csv_series=f'{name} spot center'
         def widths(keys):
             return ' × '.join(f'{values[k]:.1f}' if math.isfinite(values.get(k,math.nan)) else '—' for k in keys)
         if thermal:
@@ -34348,13 +34741,24 @@ def _full_scan_energy_grid(settings,source):
     return np.unique(np.r_[energies,edges]),ranges
 
 
-def _thermal_surface(fem, nominal):
-    from scipy.interpolate import RectBivariateSpline
+def _thermal_face_height(fem, nominal):
+    """Return local X/Z coordinates and the sag correction of the optical face in mm."""
     x,z = (np.asarray(fem[f'grid_{axis}_mm']) for axis in ('x','y'))
+    top = np.asarray(fem['displacement_m'])[-1]
+    profile = fem.get('mechanical_profile')
+    if profile and profile['kind']=='tee':
+        face = OpticProfile(**profile).active_face_mask(x)
+        x,top = x[face],top[:,face,:]
     xx,zz = np.meshgrid(x,z,indexing='ij')
     _,sx,sz = _heat_sag(nominal,xx,zz)
-    ux,uz,un = np.asarray(fem['displacement_m'])[-1].transpose(2,1,0)*1000.
-    displacement = un-sx*ux-sz*uz
+    ux,uz,un = top.transpose(2,1,0)*1000.
+    return x,z,un-sx*ux-sz*uz
+
+
+def _thermal_surface(fem, nominal):
+    from scipy.interpolate import RectBivariateSpline
+
+    x,z,displacement = _thermal_face_height(fem,nominal)
     if not np.any(displacement):
         return nominal
     spline = RectBivariateSpline(x,z,displacement,s=0)
@@ -34456,6 +34860,8 @@ def _save_transient_heatload(path, maps):
     metadata = dict(key=path.stem,maps={})
     for index,item in maps.items():
         metadata['maps'][index] = {key:item[key] for key in ('optic_bounds_mm','budget')}
+        if 'meridional_sign' in item:
+            metadata['maps'][index]['meridional_sign'] = item['meridional_sign']
         arrays[f'{index}_x_edges'] = item['x_edges']
         arrays[f'{index}_y_edges'] = item['y_edges']
         arrays[f'{index}_absorbed'] = item['watts']['absorbed']
@@ -34624,20 +35030,24 @@ def _internal_pool_transient(job):
 
 
 def _transient_optic_history(model,maps,snapshots,coolant,props,*,cancel=_check_cancelled):
-    bounds = maps[0]['optic_bounds_mm']
-    meshes = (
-        _focused_nodes(bounds[0],model.footprint_bounds[0],15),
-        _focused_nodes(bounds[1],model.footprint_bounds[1],61),
-        model.z[-1]-(model.z[-1]-model.z[0])*np.linspace(1.,0.,13)**2,
-    )
+    x,z = model.profile.mesh_interfaces(
+        _focused_nodes(model.bounds[0],model.footprint_bounds[0],15),
+        model.z[-1]-(model.z[-1]-model.z[0])*np.linspace(1.,0.,13)**2)
+    meshes = (x,_focused_nodes(model.bounds[1],model.footprint_bounds[1],61),z)
     sample = model.sampler(meshes)
-    displace,_,_ = _prepare_thermoelasticity(*(nodes*1.e-3 for nodes in meshes),props,coolant)
-    steady_faces,steady_peaks = [],[]
+    direction = maps[0].get('meridional_sign')
+    probe_axes = end_face_probe_axes(model.x,model.y,model.z,direction)
+    probe_positions = end_face_probe_positions(probe_axes,direction)
+    sample_probes = model.sampler(probe_axes)
+    displace,_,_ = _prepare_thermoelasticity(*(nodes*1.e-3 for nodes in meshes),props,coolant,profile=model.profile)
+    face = model.profile.active_face_mask(x) if model.profile.is_tee else slice(None)
+    steady_faces,steady_readings = [],[]
     for i in range(len(maps)):
         cancel()
         steady = model.steady(i)
-        steady_faces.append(displace(sample(steady)+coolant)[-1:].copy())
-        steady_peaks.append(float(model.surface(steady).max())+coolant)
+        steady_faces.append(displace(sample(steady)+coolant)[-1:,:,face,:].copy())
+        steady_readings.append(dict(steady_surface_c=float(model.surface(steady).max())+coolant,
+            **end_face_temperatures(probe_positions,sample_probes(steady)+coolant,'steady_')))
     pm = np.diff(np.r_[model.y[0],.5*(model.y[:-1]+model.y[1:]),model.y[-1]])
     summaries = [footprint_summary(item) for item in maps]
     longitudinal_loads = np.asarray([load[1]/pm for load in model.loads])
@@ -34645,24 +35055,39 @@ def _transient_optic_history(model,maps,snapshots,coolant,props,*,cancel=_check_
     faces_by_index = [{} for _ in maps]
     state = model.steady(0)
     previous = snapshots[0]
+    if previous.leg=='Pre-hold':
+        state = np.zeros_like(state)
     for position,snapshot in enumerate(snapshots):
         cancel()
         j,time_s = snapshot.index,snapshot.time_s
-        state = model.advance(state,previous.index,j,time_s-previous.time_s)
+        if snapshot.leg=='Pre-hold':
+            rows.append(dict(steady_surface_c=coolant,transient_surface_c=coolant,
+                             absorbed_W=0.,hotspot_y_mm=math.nan,
+                             **end_face_temperatures(probe_positions,(coolant,coolant),'steady_'),
+                             **end_face_temperatures(probe_positions,(coolant,coolant),'transient_'),
+                             **{key:math.nan for key in summaries[0] if key!='absorbed_W'}))
+            thermal_profiles.append(np.full(len(model.y),coolant))
+            previous = snapshot
+            continue
+        state = model.advance(state,previous.index,j,time_s-previous.time_s,cancel=cancel)
         previous = snapshot
         surface = model.surface(state)+coolant
         peak = float(surface.max())
         thermal_profiles.append(surface.max(axis=1))
         place = np.unravel_index(surface.argmax(),surface.shape)
-        rows.append(dict(steady_surface_c=steady_peaks[j],transient_surface_c=peak,
+        rows.append(dict(steady_readings[j],transient_surface_c=peak,
+                         **end_face_temperatures(probe_positions,sample_probes(state)+coolant,'transient_'),
                          hotspot_y_mm=model.y[place[0]],**summaries[j]))
         if position and time_s not in faces_by_index[j]:
-            faces_by_index[j][time_s] = displace(sample(state)+coolant)[-1:].copy()
+            faces_by_index[j][time_s] = displace(sample(state)+coolant)[-1:,:,face,:].copy()
     peak = max(max(row['transient_surface_c'],row['steady_surface_c']) for row in rows)
-    history = dict(rows=rows,mesh_y_mm=model.y,power_line_W_mm=longitudinal_loads[[s.index for s in snapshots]],
+    timeline_loads = longitudinal_loads[[s.index for s in snapshots]]
+    timeline_loads[[s.leg=='Pre-hold' for s in snapshots]] = 0.
+    history = dict(rows=rows,mesh_y_mm=model.y,power_line_W_mm=timeline_loads,
                    surface_profile_c=np.asarray(thermal_profiles),characteristic_time_s=1./float(model.rates.min()),
+                   end_face_probes_mm=probe_positions,
                    extrapolated_intervals_c=props.extrapolated_intervals(coolant,peak))
-    return history,meshes[:2],steady_faces,faces_by_index
+    return history,(x[face],meshes[1]),steady_faces,faces_by_index
 
 
 def _evaluate_transient_fem(job,document,cfg,cancel):
@@ -34673,6 +35098,7 @@ def _evaluate_transient_fem(job,document,cfg,cancel):
 def _transient_scan(request, cfg, emit, preview=None):
     global _CANCEL_FILE, _EVENT_CALLBACK
     settings = dict(request['thermal_sweep'])
+    prehold_duration(settings)
     full=settings.get('mode')=='full'
     cfg = dict(cfg,**{key:settings[key] for key in ('current_mA','front_width_mm','front_height_mm')
                      if settings.get(key) not in (None,'')})
@@ -34813,13 +35239,28 @@ def _transient_scan(request, cfg, emit, preview=None):
         for index,data in item.items():
             maps[index][i]=dict(optic_bounds_mm=data['optic_bounds_mm'],x_edges=data['x_edges'],
                                 y_edges=data['y_edges'],watts={'absorbed':data['watts']['absorbed']},
-                                budget=data['budget'])
+                                budget=data['budget'],meridional_sign=data.get('meridional_sign'))
             if preview is not None:
                 load_summaries[index][i]=footprint_summary(data)
         publish('Heatload',done,len(energies))
 
     stage('Transient conduction','Prepare thermal meshes for the selected optics')
-    models={index:CuboidThermalHistory(maps[index],conductivity,2330.*754.) for index in sorted(targets)}
+    if any(maps[index][0]['meridional_sign'] is None for index in targets):
+        # Older cached loads have the same native coordinates but no direction.
+        options = _heat_configuration(document,_transient_heatload_options(cfg,heat_jobs[0]),scan_ml=not pair)
+        geometry,_ = _heat_geometry(document,options['controls'],energies[0],c_values[0],True,[],_check_cancelled,
+                                    scan_ml=not pair,ml_tuning=tunings[0])
+        for index in targets:
+            if maps[index][0]['meridional_sign'] is None:
+                maps[index][0]['meridional_sign'] = _heat_meridional_sign(geometry,index)
+    models={}
+    profile_settings=settings.get('optic_profiles',{})
+    for index in sorted(targets):
+        profile,_=mechanical_profile(profile_settings.get(str(index)),maps[index][0]['optic_bounds_mm'])
+        model_type = TProfileThermalHistory if profile.is_tee else VariableHeatCapacityHistory
+        grid = (37,193,19) if profile.is_tee else (65,193,23)
+        models[index] = model_type(maps[index],conductivity,2330.,props.specific_heat_reference,coolant,
+                                   profile=profile if str(index) in profile_settings else None,grid=grid)
     response_time=min(1./float(model.rates.min()) for model in models.values())
     if full:
         snapshots=full_scan_snapshots(energies,harmonics,settings,response_time_s=response_time)
@@ -34829,7 +35270,7 @@ def _transient_scan(request, cfg, emit, preview=None):
     thermal_jobs=[]
     for index,model in models.items():
         loads=[dict(optic_bounds_mm=item['optic_bounds_mm'],x_edges=item['x_edges'],y_edges=item['y_edges'],
-                    watts={'absorbed':item['watts']['absorbed']}) for item in maps[index]]
+                    watts={'absorbed':item['watts']['absorbed']},meridional_sign=item['meridional_sign']) for item in maps[index]]
         thermal_jobs.append((index,'Transient conduction',energies[0],None,model,loads,snapshots,coolant,'Si'))
     for completed,(job,data,active) in enumerate(_internal_batch_results(
             thermal_jobs,cfg,document,emit,_evaluate_transient_fem,_check_cancelled,
@@ -34837,13 +35278,14 @@ def _transient_scan(request, cfg, emit, preview=None):
         index=job[0]
         name=eligible[index]['name']
         history,meshes[index],steady_faces[index],transient_faces[index]=data
-        histories[index]=dict(history,name=name,index=index)
+        histories[index]=dict(history,name=name,index=index,mechanical_profile=asdict(models[index].profile))
         max_workers_used=max(max_workers_used,active)
         stage('Transient conduction',f'Thermal history · {completed}/{len(models)} · {name} · {active} worker(s)',
               100.*completed/len(models))
         if preview is not None:
             thermal_summaries[index]=dict(name=name,rows=history['rows'],
-                                          time_s=[snapshot.time_s for snapshot in snapshots])
+                                          time_s=[snapshot.time_s for snapshot in snapshots],
+                                          harmonics=[int(harmonics[snapshot.index]) for snapshot in snapshots])
         publish('Transient conduction',completed,len(models))
 
     snapshots_by_index,rows=[[] for _ in energies],[]
@@ -34852,7 +35294,10 @@ def _transient_scan(request, cfg, emit, preview=None):
         row=dict(time_s=snapshot.time_s,leg=snapshot.leg,energy_eV=energies[j],harmonic=harmonics[j],cff=c_values[j],
                  undulator_k=k_values[j],**histories[primary]['rows'][position])
         rows.append(row)
-        snapshots_by_index[j].append(row)
+        if snapshot.leg=='Pre-hold':
+            row['metrics'] = {name:{} for name in ('Without Heatload','Steady','Transient')}
+        else:
+            snapshots_by_index[j].append(row)
 
     fields = {key:np.full((1,len(energies)),np.nan) for key in RESULT_FIELDS}
     payloads = []
@@ -34879,6 +35324,9 @@ def _transient_scan(request, cfg, emit, preview=None):
     result = dict((key,value) for key,value in histories[primary].items() if key not in ('index','name','rows'))
     result.update(settings=settings,mirror=eligible[primary]['name'],target=target,rows=rows,
                   optics=[histories[i] for i in sorted(histories)],conductivity_W_mK=conductivity,max_workers_used=max_workers_used,
+                  specific_heat_model=props.specific_heat_reference.label,
+                  specific_heat_at_coolant_J_kg_K=models[primary].cp_at_coolant,
+                  young_modulus_model=props.young_modulus_reference.label,
                   extrapolated_intervals_c=[interval for optic in histories.values()
                                             for interval in optic['extrapolated_intervals_c']])
     if pair:
@@ -34956,7 +35404,8 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
                                                    lambda *_:None,0,broadband=settings['sampling'],ml_tuning=tuning)
     def solve_fem(index):
         _check_cancelled()
-        return _cooling_fem(powers[index],temperature,conductivity,material=materials[index],
+        profile = settings.get('optic_profiles',{}).get(str(index))
+        return _cooling_fem(dict(powers[index],mechanical_profile=profile),temperature,conductivity,material=materials[index],
                             notify=lambda *_:_check_cancelled())
 
     fem_jobs=sorted(targets)
@@ -34969,9 +35418,13 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
         thermal_elements.append(dict(index=index,name=optic['name'],kind=optic['kind'],
                                      material=fem['material'],material_label=fem['material_label'],
                                      conductivity_at_coolant_W_mK=fem['conductivity_W_mK'],
+                                     mechanical_profile=fem['mechanical_profile'],
+                                     young_modulus_model=fem['young_modulus_model'],
                                      material_data_range_c=fem['material_data_range_c'],
                                      extrapolated_intervals_c=fem['extrapolated_intervals_c'],
-                                     absorbed_W=fem['absorbed_W'],peak_temperature_c=fem['peak_temperature_c']))
+                                     absorbed_W=fem['absorbed_W'],peak_temperature_c=fem['peak_temperature_c'],
+                                     end_face_probes_mm=fem['end_face_probes_mm'],
+                                     **{key:fem[key] for key in fem['end_face_probes_mm']}))
     thermal_elements.sort(key=lambda optic:optic['index'])
     hits, metrics, passband = {}, {}, {}
     rcwa_tables={}

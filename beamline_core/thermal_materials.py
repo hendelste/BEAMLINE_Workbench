@@ -5,6 +5,16 @@ from typing import Callable
 import numpy as np
 
 
+SI_TRANSIENT_SPECIFIC_HEAT_J_KG_K = 754.
+
+
+@dataclass(frozen=True)
+class MaterialReference:
+    label: str
+    temperature_range_c: tuple[float, float]
+    evaluate: Callable
+
+
 @dataclass(frozen=True)
 class ThermalMaterial:
     label: str
@@ -15,6 +25,8 @@ class ThermalMaterial:
     poisson_ratio: float
     source_note: str
     constant_conductivity: bool = False
+    young_modulus_reference: MaterialReference | None = None
+    specific_heat_reference: MaterialReference | None = None
 
     def extrapolated_intervals(self, minimum_c, maximum_c):
         """Return the parts of a temperature interval beyond the tabulated range."""
@@ -34,6 +46,35 @@ def _interpolated(temperatures_k, values):
 
 def _kelvin_range(low, high):
     return round(low - 273.15, 2), round(high - 273.15, 2)
+
+
+def _reference_table(label, temperatures_k, values):
+    return MaterialReference(label, _kelvin_range(temperatures_k[0], temperatures_k[-1]),
+                             _interpolated(temperatures_k, values))
+
+
+def _log_heat_capacity(temperature_c, coefficients):
+    temperature_k = np.asarray(temperature_c) + 273.15
+    return 10.**np.polynomial.polynomial.polyval(np.log10(temperature_k), coefficients)
+
+
+def _silicon_young_100(temperature_c):
+    # Varshni stiffness fits and the cubic-crystal compliance along [100].
+    temperature_k = np.asarray(temperature_c) + 273.15
+    c11 = 167.5 - 5.33/np.expm1(407.0/temperature_k)
+    c12 = 65.0 - 2.31/np.expm1(334.8/temperature_k)
+    return (c11-c12)*(c11+2.*c12)/(c11+c12)
+
+
+def _al_young(temperature_c):
+    temperature_k = np.asarray(temperature_c) + 273.15
+    return np.polynomial.polynomial.polyval(
+        temperature_k, (77.71221, .01030646, -2.924100e-4, 8.993600e-7, -1.070900e-9))
+
+
+def _cu_young(temperature_c):
+    temperature_k = np.asarray(temperature_c) + 273.15
+    return 137. - 1.27e-4*temperature_k**2
 
 
 def _silicon_expansion_coefficient(temperature_c):
@@ -112,9 +153,10 @@ def _cu_conductivity(temperature_c):
 
 
 # TPRC Table I-10, https://ntrs.nasa.gov/citations/19660014513
+# The 125 K point is from Glassbrenner and Slack, Table I, doi:10.1103/PhysRev.134.A1058.
 _SI_K = _interpolated(
-    (70, 80, 90, 100, 150, 200, 250, 273, 300, 350, 400, 450, 500, 600),
-    (1720, 1370, 1120, 930, 440, 270, 193, 169, 148, 120, 101, 87, 76, 60))
+    (70, 80, 90, 100, 125, 150, 200, 250, 273, 300, 350, 400, 450, 500, 600),
+    (1720, 1370, 1120, 930, 600, 440, 270, 193, 169, 148, 120, 101, 87, 76, 60))
 
 # Typical ZERODUR curves digitized from SCHOTT catalog Fig. 2.1 and TIE-43 Fig. 1.
 # Normalize the graph of k(T) to the separately tabulated 1.46 W/(m K) at 20 °C.
@@ -127,22 +169,57 @@ _ZERODUR_K = _interpolated(
     np.array((.632, .745, .903, 1.052, 1.165, 1.262, 1.343, 1.413, 1.470, 1.513,
               1.547, 1.592, 1.619, 1.637, 1.656, 1.666, 1.675, 1.675)) * (1.46/1.547))
 
+# Desai, Thermodynamic Properties of Iron and Silicon, tables 4–5.
+# Convert J/(mol·K) to J/(kg·K) with the silicon molar mass.
+_SI_CP = _reference_table('Desai, Tables 4–5',
+    (70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 273.15, 290, 300, 350, 400, 450, 500, 550, 600),
+    np.array((4.251, 5.283, 6.293, 7.286, 9.721, 11.955, 13.921, 15.642, 17.037, 18.219,
+              19.133, 19.738, 20.066, 21.324, 22.258, 23.000, 23.588, 24.047, 24.420)) / .0280855)
+_SI_YOUNG = MaterialReference('Si [100], Varshni', _kelvin_range(78, 600), _silicon_young_100)
+
+# Approximate read-offs of the SCHOTT TIE-43 curves. Use the tabulated 20 °C
+# specific heat at room temperature.
+_ZERODUR_YOUNG = _reference_table('SCHOTT Fig. 3 (approx.)',
+    (153.15, 193.15, 233.15, 273.15, 293.15, 333.15), (88.2, 88.9, 89.55, 89.98, 90.14, 90.34))
+_ZERODUR_CP = _reference_table('SCHOTT Fig. 2 (approx.)',
+    (100, 200, 293.15, 500), (320., 650., 800., 1200.))
+_ULE_CP = _reference_table('Corning 7972 at 298.15 K', (298.15,), (767.,))
+_NEXCERA_CP = _reference_table('NEXCERA N113, room temperature', (298.15,), (750.,))
+
+# Published NIST ranges for each fit, independent of the expansion and k ranges.
+_AL_YOUNG = MaterialReference('NIST 6061-T6', _kelvin_range(2, 295), _al_young)
+_CU_YOUNG = MaterialReference('NIST Monograph 177', _kelvin_range(4, 300), _cu_young)
+_AL_CP = MaterialReference('NIST 6061-T6', _kelvin_range(4, 300),
+    lambda t: _log_heat_capacity(t, (46.6467, -314.292, 866.662, -1298.3, 1162.27,
+                                    -637.795, 210.351, -38.3094, 2.96344)))
+_CU_CP = MaterialReference('NIST OFHC Cu', _kelvin_range(4, 300),
+    lambda t: _log_heat_capacity(t, (-1.91844, -.15973, 8.61013, -18.996, 21.9661,
+                                    -12.7328, 3.54322, -.3797)))
+
+
 THERMAL_MATERIALS = {
     'Si': ThermalMaterial('Silicon (high purity)', _kelvin_range(70, 600),
-        _silicon_expansion_coefficient, _SI_K, 130., .28, 'α(T) from NIST and k(T) from TPRC Table I-10.'),
+        _silicon_expansion_coefficient, _SI_K, 130., .28,
+        'α(T) from NIST. k(T) from TPRC Table I-10 with the 125 K point from Glassbrenner and Slack.',
+        young_modulus_reference=_SI_YOUNG, specific_heat_reference=_SI_CP),
     'Zerodur': ThermalMaterial('ZERODUR (typical)', _kelvin_range(70, 500),
         _ZERODUR_ALPHA, _ZERODUR_K, 90.3, .24,
-        'Typical SCHOTT curves read from the catalog and TIE-43. k(20 °C) is anchored to the tabulated value.'),
+        'Typical SCHOTT curves read from the catalog and TIE-43. k(20 °C) is anchored to the tabulated value.',
+        young_modulus_reference=_ZERODUR_YOUNG, specific_heat_reference=_ZERODUR_CP),
     'ULE': ThermalMaterial('ULE (measured sample)', (10., 34.),
         _room_temperature_fit(28.97, 1.4171e-9, -10.37e-12), _constant_conductivity(1.31),
-        67.6, .17, 'Wagner et al., Tables 1–2. k is constant at the room-temperature value.', True),
+        67.6, .17, 'Wagner et al., Tables 1–2. k is constant at the room-temperature value.', True,
+        specific_heat_reference=_ULE_CP),
     'Cordierite': ThermalMaterial('Cordierite (NEXCERA sample)', (10., 34.),
         _room_temperature_fit(21.58, 8.811e-9, -9.97e-12), _constant_conductivity(4.2),
-        145., .31, 'Wagner et al., Tables 1–2. k is constant at the room-temperature value.', True),
+        145., .31, 'Wagner et al., Tables 1–2. k is constant at the room-temperature value.', True,
+        specific_heat_reference=_NEXCERA_CP),
     'Al': ThermalMaterial('Aluminium 6061-T6', _kelvin_range(4, 373.15),
         _al_expansion, _al_conductivity, 69., .33,
-        'NIST 6061-T6 fits. Above 300 K, α uses NASA data and k uses TPRC estimates.'),
+        'NIST 6061-T6 fits. Above 300 K, α uses NASA data and k uses TPRC estimates.',
+        young_modulus_reference=_AL_YOUNG, specific_heat_reference=_AL_CP),
     'Cu': ThermalMaterial('OFHC copper (RRR 50)', _kelvin_range(4, 400),
         _cu_expansion, _cu_conductivity, 117., .34,
-        'NIST OFHC Cu fits. Above 300 K, α uses NIST SRM 736 and k uses TPRC high-purity copper data.'),
+        'NIST OFHC Cu fits. Above 300 K, α uses NIST SRM 736 and k uses TPRC high-purity copper data.',
+        young_modulus_reference=_CU_YOUNG, specific_heat_reference=_CU_CP),
 }

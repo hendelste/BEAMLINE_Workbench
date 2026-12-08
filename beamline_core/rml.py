@@ -178,6 +178,47 @@ def inspect_rml(path):
     return document
 
 
+def find_result_rml(metadata, result_path, current_path, examples_dir, search_dirs=()):
+    """Resolve the input file recorded in a result, checking its saved hash."""
+    document = metadata.get('rml_document') or metadata.get('beamline') or {}
+    if not isinstance(document, dict):
+        document = {}
+    summary = document.get('summary') or {}
+    provenance = metadata.get('provenance') or {}
+    config = metadata.get('config') or {}
+    paths = (provenance.get('rml_path'), config.get('rml_path'), metadata.get('rml_path'),
+             summary.get('path'))
+    recorded = [Path(str(value).replace('\\', '/')).expanduser() for value in paths if value]
+    revision = (provenance.get('rml_sha256') or document.get('rml_sha256') or
+                metadata.get('rml_sha256') or (metadata.get('fingerprints') or {}).get('rml_sha256'))
+    suffixes = ('.rml', '.xml')
+    candidates = [path for path in recorded if path.suffix.lower() in suffixes]
+    named = [Path(str(value).replace('\\', '/')) for value in
+             (metadata.get('rml_name'), summary.get('filename')) if value]
+    filenames = tuple(dict.fromkeys(path.name for path in candidates+named
+                                    if path.suffix.lower() in suffixes))
+    names = {name.casefold() for name in filenames}
+    result_dir = Path(result_path).expanduser().parent
+    examples_dir = Path(examples_dir)
+    current = Path(current_path).expanduser() if current_path else None
+    folders = [result_dir, examples_dir, *(Path(folder).expanduser() for folder in search_dirs if folder)]
+    if current is not None:
+        folders.insert(1, current.parent if current.suffix.lower() in suffixes else current)
+    for folder in folders:
+        candidates.extend(folder / name for name in filenames)
+    if current is not None and (revision or current.name.casefold() in names):
+        candidates.append(current)
+    candidates.extend(path for path in examples_dir.rglob('*') if path.name.casefold() in names)
+    for candidate in dict.fromkeys(candidates):
+        try:
+            if (candidate.is_file() and candidate.suffix.lower() in suffixes and
+                    (not revision or hashlib.sha256(candidate.read_bytes()).hexdigest() == revision)):
+                return candidate.resolve()
+        except OSError:
+            continue
+    return None
+
+
 def _layout_parameters(component):
     return {p.get('id'): p for p in component.get('parameters', [])}
 

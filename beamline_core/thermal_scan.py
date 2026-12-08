@@ -5,6 +5,8 @@ import math
 import numpy as np
 
 from .thermal_conduction import _focused_nodes, _power_interval, _remap_power
+from .thermal_profile import mechanical_profile
+from .thermal_readings import ALL_END_FACE_READINGS
 
 
 TRANSIENT_STAGES = ('Source / scan grid', 'Heatload', 'Transient conduction',
@@ -40,7 +42,7 @@ TRANSIENT_PREVIEW_VIEWS = {
     'Paired internal traces':'Live · Beam comparison',
 }
 SCAN_DEFAULTS = dict(start_eV=425., stop_eV=1200., cff=2.25, harmonic=1,
-                     rate_eV_s=100., hold_s=2., step_eV=25.)
+                     rate_eV_s=100., hold_s=2., prehold_s=30., step_eV=25.)
 
 
 def transient_stages(bragg):
@@ -83,6 +85,23 @@ def _hold_offsets(hold, response_time_s):
     return sorted({window*f for f in (.125,.25,.5,1.)} | {hold})
 
 
+def prehold_duration(settings):
+    duration = float(settings.get('prehold_s',0.))
+    if not math.isfinite(duration) or duration < 0.:
+        raise ValueError('Enter a finite, nonnegative shutter-closed pre-hold.')
+    return duration
+
+
+def _with_prehold(snapshots, settings):
+    delay = prehold_duration(settings)
+    if delay == 0.:
+        return snapshots
+    delayed = [ScanSnapshot(s.time_s+delay,s.index,s.leg) for s in snapshots]
+    if not math.isfinite(delayed[-1].time_s):
+        raise ValueError('The scan duration including pre-hold must be finite.')
+    return [ScanSnapshot(0.,0,'Pre-hold'),ScanSnapshot(delay,0,'Pre-hold'),*delayed]
+
+
 def scan_grid(settings, *, response_time_s=None):
     energies = scan_energies(settings)
     harmonic = float(settings['harmonic'])
@@ -97,7 +116,7 @@ def scan_grid(settings, *, response_time_s=None):
     snapshots.extend(ScanSnapshot(duration+offset,last,'Upper hold') for offset in hold_offsets)
     snapshots.extend(ScanSnapshot(duration+hold+(duration-times[i]),i,'Reverse') for i in range(last,-1,-1))
     snapshots.extend(ScanSnapshot(2*duration+hold+offset,0,'Final hold') for offset in hold_offsets)
-    return energies, snapshots
+    return energies, _with_prehold(snapshots,settings)
 
 
 def full_scan_points(energies, harmonics, tuning_ranges):
@@ -134,7 +153,12 @@ def full_scan_snapshots(energies, harmonics, settings, *, response_time_s=None):
         if change:
             snapshots.extend(ScanSnapshot(time+offset,index,'Harmonic hold') for offset in offsets)
             elapsed_holds += hold
-    return snapshots
+    return _with_prehold(snapshots,settings)
+
+
+def _heat_node_mass(nodes):
+    h = np.diff(nodes)
+    return .5*(np.r_[0.,h]+np.r_[h,0.])
 
 
 def _heat_modes(nodes, cooled=False):
@@ -143,7 +167,7 @@ def _heat_modes(nodes, cooled=False):
 
     h = np.diff(nodes)
     diagonal = np.r_[0.,1./h]+np.r_[1./h,0.]
-    mass = .5*(np.r_[0.,h]+np.r_[h,0.])
+    mass = _heat_node_mass(nodes)
     start, stop = (1,-1) if cooled else (0,len(nodes))
     active_mass = mass[start:stop]
     off_diagonal = -1./(h[1:-1] if cooled else h)
@@ -161,11 +185,10 @@ def _mode_value_at(basis, nodes, locations):
 
 class CuboidThermalHistory:
     """Heat evolution with fixed-temperature long sides and a moving face load."""
-    def __init__(self, maps, conductivity, volumetric_heat_capacity, *, grid=(65,193,23)):
-        bounds = np.array(maps[0]['optic_bounds_mm'],dtype=float)
-        if bounds.shape!=(2,2) or not np.isfinite(bounds).all() or np.any(np.diff(bounds)<=0):
-            raise ValueError('The optic needs finite mechanical width and length in the RML.')
-        if any(not np.array_equal(item['optic_bounds_mm'],bounds) for item in maps):
+    def __init__(self, maps, conductivity, volumetric_heat_capacity, *, grid=(65,193,23), profile=None):
+        optical_bounds = maps[0]['optic_bounds_mm']
+        self.profile, self.bounds = mechanical_profile(profile,optical_bounds)
+        if any(not np.array_equal(item['optic_bounds_mm'],optical_bounds) for item in maps):
             raise ValueError('The optic dimensions changed during the scan.')
         x_intervals, y_intervals = [], []
         for item in maps:
@@ -174,30 +197,37 @@ class CuboidThermalHistory:
                 x_intervals.append(_power_interval(item['x_edges'],load.sum(axis=0)))
                 y_intervals.append(_power_interval(item['y_edges'],load.sum(axis=1)))
         self.footprint_bounds = [np.array([np.min(intervals),np.max(intervals)]) if intervals else dim
-                                 for intervals,dim in zip((x_intervals,y_intervals),bounds)]
-        width = bounds[0,1]-bounds[0,0]
+                                 for intervals,dim in zip((x_intervals,y_intervals),self.bounds)]
         self.x, self.y = [_focused_nodes(dim,interval,n) for dim,interval,n in
-                          zip(bounds,self.footprint_bounds,grid)]
-        self.z = width*(.5-np.linspace(1.,0.,grid[2])**2)
+                          zip(self.bounds,self.footprint_bounds,grid)]
+        self.z = self.profile.height_mm*(.5-np.linspace(1.,0.,grid[2])**2)
+        self.x, self.z = self.profile.mesh_interfaces(self.x,self.z)
+        self._build_modes(conductivity,volumetric_heat_capacity)
+        self.loads = [self._heat_load(item) for item in maps]
+
+    def _build_modes(self, conductivity, volumetric_heat_capacity):
         (kx,self.vx),(ky,self.vy),(kz,self.vz) = [_heat_modes(nodes*1.e-3,cooled=i==0)
                                                 for i,nodes in enumerate((self.x,self.y,self.z))]
         self.rates = conductivity/volumetric_heat_capacity*(kz[:,None,None]+ky[None,:,None]+kx[None,None,:])
         self.surface_gain = self.vz[-1,:,None,None]/(volumetric_heat_capacity*self.rates)
-        self.loads = [self._heat_load(item) for item in maps]
 
-    def _heat_load(self, item):
+    def _surface_weights(self, item, x_nodes=None):
         def bins(nodes):
             return np.r_[nodes[0],.5*(nodes[:-1]+nodes[1:]),nodes[-1]]
         weights = _remap_power(item['y_edges'],bins(self.y)) @ (
-            _remap_power(item['x_edges'],bins(self.x)) @ item['watts']['absorbed'].T).T
+            _remap_power(item['x_edges'],bins(self.x if x_nodes is None else x_nodes)) @ item['watts']['absorbed'].T).T
         if not math.isclose(weights.sum(),item['watts']['absorbed'].sum(),rel_tol=1.e-9,abs_tol=1.e-12):
             raise ValueError('The remapped footprint did not conserve absorbed watts.')
-        return (self.vy.T @ weights @ self.vx, weights.sum(axis=1))
+        return weights
+
+    def _heat_load(self, item):
+        weights = self._surface_weights(item)
+        return self.vy.T @ weights @ self.vx, weights.sum(axis=1)
 
     def steady(self, index):
         return self.surface_gain*self.loads[index][0]
 
-    def advance(self, state, first, last, dt):
+    def advance(self, state, first, last, dt, *, cancel=None):
         if dt == 0.:
             return state
         # Exact response of each heat mode to linearly interpolated flux.
@@ -218,6 +248,181 @@ class CuboidThermalHistory:
             layers = np.tensordot(vz,state,axes=1)
             return np.maximum(vy @ layers @ vx.T,0.)
         return sample
+
+
+class VariableHeatCapacityHistory(CuboidThermalHistory):
+    """Local enthalpy integration with the existing cuboid conduction operator."""
+
+    def __init__(self, maps, conductivity, density, heat_capacity, coolant_c, *,
+                 grid=(65,193,23), tolerance_c=.025, profile=None):
+        low_c, high_c = heat_capacity.temperature_range_c
+        self.temperature_grid = np.linspace(low_c,high_c,math.ceil((high_c-low_c)*10)+1)-coolant_c
+        cp = heat_capacity.evaluate(self.temperature_grid+coolant_c)
+        if not np.all(np.isfinite(cp) & (cp > 0.)):
+            raise ValueError('Specific heat must be finite and positive.')
+        self.cp_at_coolant = float(np.interp(0.,self.temperature_grid,cp))
+        self.capacity = cp/self.cp_at_coolant
+        steps = np.diff(self.temperature_grid)
+        energy = np.r_[0.,np.cumsum(.5*(self.capacity[1:]+self.capacity[:-1])*steps)]
+        self.enthalpy_grid = energy-self._interpolate_enthalpy(0.,energy)
+        self.tolerance_c = tolerance_c
+        super().__init__(maps,conductivity,density*self.cp_at_coolant,grid=grid,profile=profile)
+
+    def _build_modes(self, conductivity, volumetric_heat_capacity):
+        super()._build_modes(conductivity,volumetric_heat_capacity)
+        self._weighted_bases = tuple(_heat_node_mass(nodes*1.e-3)[:,None]*basis
+            for nodes,basis in zip((self.x,self.y,self.z),(self.vx,self.vy,self.vz)))
+        self._face_source = self.vz[-1,:,None,None]/volumetric_heat_capacity
+
+    def _source_modes(self, index):
+        return self._face_source*self.loads[index][0]
+
+    def _interpolate_enthalpy(self, rise, grid):
+        return (np.interp(rise,self.temperature_grid,grid)
+                + self.capacity[0]*np.minimum(rise-self.temperature_grid[0],0.)
+                + self.capacity[-1]*np.maximum(rise-self.temperature_grid[-1],0.))
+
+    def _enthalpy(self, rise):
+        return self._interpolate_enthalpy(rise,self.enthalpy_grid)
+
+    def _to_modes(self, values):
+        x,y,z = self._weighted_bases
+        return np.tensordot(z.T,y.T @ (values @ x),axes=1)
+
+    def _from_modes(self, modes):
+        return self.vy @ np.tensordot(self.vz,modes,axes=1) @ self.vx.T
+
+    def steady(self, index):
+        return np.maximum(self._from_modes(super().steady(index)),0.)
+
+    def surface(self, state):
+        return state[-1]
+
+    def sampler(self, coordinates):
+        from scipy.interpolate import RegularGridInterpolator
+
+        x,y,z = (np.clip(where,nodes[0],nodes[-1])
+                 for where,nodes in zip(coordinates,(self.x,self.y,self.z)))
+        positions = np.stack(np.meshgrid(z,y,x,indexing='ij'),axis=-1)
+
+        def sample(state):
+            return RegularGridInterpolator((self.z,self.y,self.x),state)(positions)
+        return sample
+
+    def _stage(self, rise, enthalpy_rhs, face_flux, duration, capacity):
+        # A constant-capacity implicit solve is diagonal in the existing heat
+        # modes. Iterate the local enthalpy correction in physical space.
+        rhs = self._to_modes(enthalpy_rhs)+duration*face_flux
+        inverse = 1./(capacity+duration*self.rates)
+        for _ in range(24):
+            correction = self._to_modes(capacity*rise-self._enthalpy(rise))
+            updated = self._from_modes((rhs+correction)*inverse)
+            if np.max(np.abs(updated-rise)) <= self.tolerance_c*.015:
+                return updated
+            rise = updated
+        return None
+
+    def advance(self, state, first, last, dt, *, cancel=None):
+        if dt == 0.:
+            return state
+        # Two-stage L-stable SDIRK in enthalpy. The embedded first-order
+        # estimate controls the step on the temperature scale.
+        gamma = 1.-1./math.sqrt(2.)
+        initial = self._source_modes(first)
+        change = self._source_modes(last)-initial
+        rate = float(self.rates.min())
+        remaining, step = dt, min(dt,1./rate)
+        while remaining > 0.:
+            if cancel is not None:
+                cancel()
+            step = min(remaining,step)
+            progress = 1.-remaining/dt
+            fraction = step/dt
+            enthalpy = self._enthalpy(state)
+            predicted_peak = np.max(state)
+            capacity = .5*(1.+np.interp(predicted_peak,self.temperature_grid,self.capacity))
+            first_stage = self._stage(state,enthalpy,initial+(progress+gamma*fraction)*change,
+                                      gamma*step,capacity)
+            updated = None
+            if first_stage is not None:
+                delta = (self._enthalpy(first_stage)-enthalpy)/gamma
+                updated = self._stage(first_stage,enthalpy+(1.-gamma)*delta,
+                                      initial+(progress+fraction)*change,gamma*step,capacity)
+            if updated is not None:
+                error = np.max(np.abs(self._enthalpy(updated)-enthalpy-delta))
+                error /= max(np.min(self.capacity),min(1.,capacity))
+                tolerance = self.tolerance_c*(1.+.08*max(predicted_peak,np.max(updated)))
+                if error <= tolerance:
+                    state = np.maximum(updated,0.)
+                    remaining -= step
+                    step *= min(4.,.9*math.sqrt(tolerance/max(error,1.e-30)))
+                    continue
+                step *= max(.1,.8*math.sqrt(tolerance/error))
+            else:
+                step *= .5
+            if step <= np.spacing(max(dt,1.)):
+                raise RuntimeError('Temperature-dependent heat capacity failed to converge.')
+        return state
+
+
+class TProfileThermalHistory(VariableHeatCapacityHistory):
+    """Tensor of a discretized T cross-section and the longitudinal heat modes."""
+
+    def _build_modes(self, conductivity, volumetric_heat_capacity):
+        from scipy.linalg import eigh
+
+        x,z = self.x*1.e-3,self.z*1.e-3
+        nx = len(x)
+        # Each active cell contributes its mass and two parallel conductances
+        # per axis. The other cells are outside the substrate.
+        inside = self.profile.contains_section(
+            500.*(x[1:]+x[:-1])[None,:],500.*(z[1:]+z[:-1])[:,None])
+        iz,ix = np.nonzero(inside)
+        a = iz*nx+ix
+        b,c,d = a+1,a+nx,a+nx+1
+        dx,dz = np.diff(x)[ix],np.diff(z)[iz]
+        n = len(z)*nx
+        mass = np.zeros(n)
+        stiffness = np.zeros((n,n))
+        for node in (a,b,c,d):
+            np.add.at(mass,node,.25*dx*dz)
+        for left,right,conductance in ((a,b,dz/(2.*dx)),(c,d,dz/(2.*dx)),
+                                        (a,c,dx/(2.*dz)),(b,d,dx/(2.*dz))):
+            np.add.at(stiffness,(left,left),conductance)
+            np.add.at(stiffness,(right,right),conductance)
+            np.add.at(stiffness,(left,right),-conductance)
+            np.add.at(stiffness,(right,left),-conductance)
+        # Only the exposed longitudinal web faces contact coolant.
+        web_edges = np.isclose(np.abs(self.x),self.profile.web_width_mm/2.,atol=1.e-8,rtol=0.)
+        cooled = web_edges[None,:] & (self.z[:,None]>=self.profile.shoulder_mm-1.e-8)
+        active = (mass>0.) & ~cooled.ravel()
+        inverse_mass = 1./np.sqrt(mass[active])
+        matrix = stiffness[np.ix_(active,active)]*inverse_mass[:,None]*inverse_mass
+        cross_rates,vectors = eigh(matrix)
+        self._cross = np.zeros((n,len(cross_rates)))
+        self._cross[active] = inverse_mass[:,None]*vectors
+        y_rates,self.vy = _heat_modes(self.y*1.e-3)
+        self._cross_weighted = self._cross*mass[:,None]
+        self._y_weighted = self.vy*_heat_node_mass(self.y*1.e-3)[:,None]
+        self._face_mask = self.profile.active_face_mask(self.x)
+        self._top_basis = self._cross[-nx:][self._face_mask]/volumetric_heat_capacity
+        self.rates = conductivity/volumetric_heat_capacity*(y_rates[:,None]+cross_rates)
+
+    def _heat_load(self, item):
+        weights = self._surface_weights(item,self.x[self._face_mask])
+        return self.vy.T @ weights @ self._top_basis, weights.sum(axis=1)
+
+    def _source_modes(self, index):
+        return self.loads[index][0]
+
+    def _to_modes(self, values):
+        return self._y_weighted.T @ (values.transpose(1,0,2).reshape(len(self.y),-1) @ self._cross_weighted)
+
+    def _from_modes(self, modes):
+        return ((self.vy @ modes) @ self._cross.T).reshape(len(self.y),len(self.z),len(self.x)).transpose(1,0,2)
+
+    def steady(self, index):
+        return np.maximum(self._from_modes(self._source_modes(index)/self.rates),0.)
 
 
 def footprint_summary(item):
@@ -280,7 +485,8 @@ def create_transient_preview_figure(frame, view, *, figure=None):
         for ax,key,scale,label in ((axes[0],'c_factor',1.,'Bragg setting c'),
                 (axes[2],'throughput_unpolarized',100.,'M2 × grating [%]')):
             values = scale*np.asarray([settings.get(e,{}).get(key,np.nan) for e in energies])
-            ax.plot(energies,values,'.-',ms=4,color=colors[0])
+            (line,) = ax.plot(energies,values,'.-',ms=4,color=colors[0])
+            line._workbench_csv_harmonic = harmonics
             if outside.any():
                 ax.scatter(energies[outside],values[outside],marker='D',s=13,color='#b56e2b',
                            label='Outside common half-power band',zorder=3)
@@ -290,11 +496,13 @@ def create_transient_preview_figure(frame, view, *, figure=None):
         k = np.asarray(frame['undulator_k'])
         for i,h in enumerate(dict.fromkeys(harmonics)):
             mask = harmonics==h
-            axes[1].plot(energies[mask],k[mask],'.-',ms=4,color=colors[i%len(colors)],label=f'H{h:g}')
+            (line,) = axes[1].plot(energies[mask],k[mask],'.-',ms=4,color=colors[i%len(colors)],label=f'H{h:g}')
+            line._workbench_csv_series = ''
+            line._workbench_csv_harmonic = h
         axes[1].set_ylabel('Undulator K')
         axes[1].legend(frameon=False,fontsize=7)
     elif view == TRANSIENT_PREVIEW_VIEWS['Heatload']:
-        axes = _power_footprints_panels(fig,energies,frame['loads'])
+        axes = _power_footprints_panels(fig,energies,frame['loads'],harmonics=harmonics)
     elif view == TRANSIENT_PREVIEW_VIEWS['Transient conduction']:
         axes = _temperature_hotspot_panels(fig,frame['temperatures'])
         xlabel = 'Time [s]'
@@ -316,7 +524,8 @@ def create_transient_preview_figure(frame, view, *, figure=None):
                 values = np.asarray([row.get('metrics',{}).get(trace,{}).get(key,np.nan) for row in rows],dtype=float)
                 if key=='energy_centroid_eV':
                     values = 1000.*(values-np.asarray([row['energy_eV'] for row in rows]))
-                ax.plot(time,values,ls=style,marker='.',ms=4,color=color,label=trace)
+                (line,) = ax.plot(time,values,ls=style,marker='.',ms=4,color=color,label=trace)
+                line._workbench_csv_harmonic = [row.get('harmonic') or 0 for row in rows]
         axes[0].legend(frameon=False,fontsize=7)
 
     _style_transient_panels(fig,axes,xlabel,extent)
@@ -338,7 +547,7 @@ def _style_transient_panels(fig,axes,xlabel,extent):
     fig.subplots_adjust(left=.085,right=.97,bottom=.12,top=.81,hspace=.38,wspace=.36)
 
 
-def _power_footprints_panels(fig,energies,optics,view=POWER_FOOTPRINTS_VIEW):
+def _power_footprints_panels(fig,energies,optics,view=POWER_FOOTPRINTS_VIEW,*,harmonics=None):
     if view==POWER_FOOTPRINTS_VIEW:
         axes = fig.subplots(2,2,sharex=True).ravel()
         plots = tuple(_POWER_FOOTPRINTS_PLOTS.values())
@@ -353,8 +562,9 @@ def _power_footprints_panels(fig,energies,optics,view=POWER_FOOTPRINTS_VIEW):
         color = colors[i%len(colors)]
         rows = [row or {} for row in optic['rows']]
         for ax,(key,_) in zip(axes,plots):
-            ax.plot(energies,[row.get(key,np.nan) for row in rows],'.-',ms=4,
-                    color=color,label=optic['name'])
+            (line,) = ax.plot(energies,[row.get(key,np.nan) for row in rows],'.-',ms=4,
+                              color=color,label=optic['name'])
+            line._workbench_csv_harmonic = harmonics
         if centroid is not None:
             low,high = (np.asarray([row.get(key,np.nan) for row in rows],dtype=float)
                         for key in ('footprint_y_low_mm','footprint_y_high_mm'))
@@ -378,11 +588,12 @@ def _create_saved_power_footprints(result,view,figure):
             loads[key] = dict(name=optic['name'],index=optic.get('index',math.inf),
                               rows=[optic['rows'][optic['series_indices'][i]] for i in ramp])
     scan = 'Full scan' if result['settings'].get('mode')=='full' else 'Hysteresis scan'
-    harmonics = dict.fromkeys(rows[i].get('harmonic',result['settings'].get('harmonic')) for i in ramp)
-    branches = ' / '.join(f'H{h:g}' for h in harmonics if h is not None)
+    harmonics = [rows[i].get('harmonic',result['settings'].get('harmonic')) or 0 for i in ramp]
+    branches = ' / '.join(f'H{h:g}' for h in dict.fromkeys(harmonics) if h>0)
     caption = ' · '.join(filter(None,(branches,f'{len(ramp)} operating points','Saved broadband heatload')))
     fig = _bragg_figure(figure,f'{view} · {scan}',caption)
-    axes = _power_footprints_panels(fig,energies,sorted(loads.values(),key=lambda optic:optic['index']),view)
+    axes = _power_footprints_panels(fig,energies,sorted(loads.values(),key=lambda optic:optic['index']),view,
+                                    harmonics=harmonics)
     _style_transient_panels(fig,axes,'Photon energy [eV]',(energies[0],energies[-1]))
     if view==POWER_FOOTPRINTS_VIEW or _POWER_FOOTPRINTS_PLOTS[view][0]=='footprint_y_mm':
         fig.text(.085,.04,'Shaded regions contain the central 90% of absorbed power along each optic.',
@@ -390,26 +601,51 @@ def _create_saved_power_footprints(result,view,figure):
     return fig
 
 
+def _temperature_curves(optics, states):
+    probes = [probe for probe in ALL_END_FACE_READINGS
+              if any('steady_'+probe[0] in row for optic in optics for row in optic['rows'])]
+    curves = []
+    for state,style in states:
+        curves.append((state.lower()+'_surface_c',f'{state} peak' if probes else state,style,None,None))
+        if probes:
+            curves.extend((state.lower()+'_'+key,f'{state} {name}',style,color,marker)
+                          for key,name,color,marker in probes)
+    return curves
+
+
+def _plot_thermal_series(ax,optics,curves):
+    colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
+    for i,optic in enumerate(optics):
+        name,rows = optic['name'],optic['rows']
+        for key,label,style,color,marker in curves:
+            if not any(key in row for row in rows):
+                continue
+            (line,) = ax.plot(optic['time_s'],[row.get(key,np.nan) for row in rows],
+                              color=color if color and len(optics)==1 else colors[i%len(colors)],
+                              ls=style,marker=marker,ms=3,markevery=max(1,len(rows)//12),
+                              label=f'{name} · {label}' if len(curves)>1 else name)
+            line._workbench_csv_harmonic = optic.get('harmonics')
+
+
 def _temperature_hotspot_panels(fig,optics,view=TEMPERATURE_HOTSPOT_VIEW):
-    steady = ('steady_surface_c','Steady','--')
-    transient = ('transient_surface_c','Transient','-')
-    hotspot = ('Hotspot along optic [mm]',(('hotspot_y_mm','Hotspot','-'),))
+    steady = ('Steady','--')
+    transient = ('Transient','-')
+    hotspot = ('Hotspot along optic [mm]',(('hotspot_y_mm','Hotspot','-',None,None),))
     if view==TEMPERATURE_HOTSPOT_VIEW:
         axes = fig.subplots(1,3,sharex=True).ravel()
-        panels = (('Steady peak [°C]',(steady,)),('Transient peak [°C]',(transient,)),hotspot)
+        steady_curves = _temperature_curves(optics,(steady,))
+        transient_curves = _temperature_curves(optics,(transient,))
+        panels = (('Steady temperature [°C]' if len(steady_curves)>1 else 'Steady peak [°C]',steady_curves),
+                  ('Transient temperature [°C]' if len(transient_curves)>1 else 'Transient peak [°C]',transient_curves),hotspot)
     else:
         axes = (fig.add_subplot(111),)
-        panels = (('Peak surface temperature [°C]',(steady,transient)),) if view==_TEMPERATURE_VIEW else (hotspot,)
-    colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
+        curves = _temperature_curves(optics,(steady,transient)) if view==_TEMPERATURE_VIEW else ()
+        panels = (('Temperature [°C]' if len(curves)>2 else 'Peak surface temperature [°C]',curves),) if curves else (hotspot,)
     for ax,(ylabel,curves) in zip(axes,panels):
         ax.set_ylabel(ylabel)
-        for i,optic in enumerate(optics):
-            name = optic['name']
-            for key,condition,style in curves:
-                ax.plot(optic['time_s'],[row.get(key,np.nan) for row in optic['rows']],
-                        color=colors[i%len(colors)],ls=style if len(curves)>1 else '-',
-                        label=f'{name} · {condition}' if len(curves)>1 else name)
-    axes[0].legend(frameon=False,fontsize=7,ncol=2 if view==_TEMPERATURE_VIEW else 1)
+        _plot_thermal_series(ax,optics,curves)
+        if len(curves)>1 or ax is axes[0]:
+            ax.legend(frameon=False,fontsize=7,ncol=2 if view==_TEMPERATURE_VIEW else 1)
     return axes
 
 
@@ -417,7 +653,8 @@ def _create_saved_temperature_hotspot(result,view,figure):
     rows = result['rows']
     time = [row['time_s'] for row in rows]
     histories = result.get('optics') or (dict(name=result['mirror'],rows=rows),)
-    optics = [dict(name=optic['name'],rows=optic['rows'],time_s=time) for optic in histories]
+    harmonics = [row.get('harmonic',result['settings'].get('harmonic')) or 0 for row in rows]
+    optics = [dict(name=optic['name'],rows=optic['rows'],time_s=time,harmonics=harmonics) for optic in histories]
     scan = 'Full scan' if result['settings'].get('mode')=='full' else 'Hysteresis scan'
     fig = _bragg_figure(figure,f'{view} · {scan}',f'{len(time)} time samples · Saved thermal history')
     axes = _temperature_hotspot_panels(fig,optics,view)
@@ -472,6 +709,7 @@ def create_bragg_point_figure(bragg, *, figure=None):
 def create_bragg_scan_figure(result, *, figure=None):
     rows=[(i,row) for i,row in enumerate(result['rows']) if row['leg'] in ('Forward','Harmonic change')]
     energies=np.array([row['energy_eV'] for _,row in rows])
+    selected=[row.get('harmonic') or 0 for _,row in rows]
     settings=result['bragg_settings']
     orders=settings[0]
     full=result['settings'].get('mode')=='full'
@@ -494,11 +732,13 @@ def create_bragg_scan_figure(result, *, figure=None):
     power_ax.set(title='Absorbed broadband power',ylabel='Power [W]')
     for ax,optic,color in zip(footprint_axes,result['bragg_optics'],('#087e92','#ad5e2a')):
         loads=[optic['rows'][optic['series_indices'][i]] for i,_ in rows]
-        power_ax.plot(energies,[load['absorbed_W'] for load in loads],'-o',ms=4,color=color,label=optic['name'])
+        (power,) = power_ax.plot(energies,[load['absorbed_W'] for load in loads],'-o',ms=4,color=color,label=optic['name'])
+        power._workbench_csv_harmonic = selected
         low=[load['footprint_y_low_mm'] for load in loads]
         high=[load['footprint_y_high_mm'] for load in loads]
         ax.fill_between(energies,low,high,color=color,alpha=.19,label='Central 90% of absorbed power')
-        ax.plot(energies,[load['footprint_y_mm'] for load in loads],'-o',ms=4,color=color,label='Power centroid')
+        (centroid,) = ax.plot(energies,[load['footprint_y_mm'] for load in loads],'-o',ms=4,color=color,label='Power centroid')
+        centroid._workbench_csv_harmonic = selected
         ax.set(title=optic['name']+' · footprint',ylabel='Local length [mm]',xlabel='Photon energy [eV]')
         ax.legend(loc='best',frameon=False,fontsize=7.5)
     power_ax.legend(frameon=False,fontsize=8)
@@ -527,6 +767,7 @@ def create_bragg_scan_figure(result, *, figure=None):
 def create_bragg_transmission_figure(result, *, figure=None):
     rows=[row for row in result['rows'] if row['leg'] in ('Forward','Harmonic change')]
     energies=np.array([row['energy_eV'] for row in rows])
+    harmonics=[row.get('harmonic') or 0 for row in rows]
     settings=result['bragg_settings']
     tuning_energy=np.array([point['energy_eV'] for point in settings])
     outside=np.array([not point.get('half_power_overlap',True) for point in settings])
@@ -549,7 +790,8 @@ def create_bragg_transmission_figure(result, *, figure=None):
                                   ('Transient','#057b7c','-')):
         for ax,metric in ((transmission_ax,'transmission_percent'),(flux_ax,'beamline_flux')):
             values=np.array([row['metrics'][trace].get(metric,np.nan) for row in rows])
-            ax.plot(energies,values,color=color,ls=linestyle,lw=1.4,label=trace)
+            (line,) = ax.plot(energies,values,color=color,ls=linestyle,lw=1.4,label=trace)
+            line._workbench_csv_harmonic = harmonics
             ax.scatter(energies[outside_rows],values[outside_rows],marker='D',s=15,color=color,zorder=3)
     transmission_ax.set(title='Traced transmission',ylabel='Photon transmission [%]',xlabel='Photon energy [eV]')
     flux_ax.set(title='Photon flux at sample',ylabel='Photon flux [ph/s]',xlabel='Photon energy [eV]')
@@ -593,6 +835,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
     title = f'{optic_name} · Scan history' if history else f'{view} · {selected_names}'
     fig.text(.07,.96,title,fontsize=15,weight='bold',color='#17364a',va='top')
     harmonic = [row['harmonic'] for row in rows] if full else [settings['harmonic']]*len(rows)
+    export_harmonic = np.asarray([h or 0 for h in harmonic],dtype=int)
     branches = ' / '.join(f'H{h:g}' for h in dict.fromkeys(harmonic))
     hold_label = 'per harmonic change' if full else 'at each end'
     c_label='Bragg auto c(E)' if settings.get('bragg') else f"c = {settings['cff']:g}"
@@ -602,7 +845,8 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
     time = np.array([row['time_s'] for row in rows])
     energy = np.array([row['energy_eV'] for row in rows])
     legs = np.array([row['leg'] for row in rows])
-    forward = np.ones(len(rows),dtype=bool) if full else legs=='Forward'
+    shutter_closed = legs=='Pre-hold'
+    forward = ~shutter_closed if full else legs=='Forward'
     reverse = legs=='Reverse'
     switches = np.flatnonzero(legs=='Harmonic change')
 
@@ -621,22 +865,26 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
         panels = fig.subplots(2,2)
         fig.subplots_adjust(left=.085,right=.91,bottom=.115,top=.845,hspace=.46,wspace=.32)
         drive, temperatures, load_map, temperature_map = panels.ravel()
-        drive.plot(time,energy,color='#215bc3',label='Monochromator energy')
+        (line,) = drive.plot(time,energy,color='#215bc3',label='Monochromator energy')
+        line._workbench_csv_harmonic = export_harmonic
         style(drive,'Time [s]','Energy [eV]')
         drive.set_xlim(time[0],time[-1])
         k_axis = drive.twinx()
-        k_axis.plot(time,[r['undulator_k'] for r in rows],color='#744a9d',ls='--')
+        (line,) = k_axis.plot(time,[r['undulator_k'] for r in rows],color='#744a9d',ls='--')
+        line._workbench_csv_harmonic = export_harmonic
+        k_axis._workbench_csv_headers = ('Time [s]', 'Undulator K')
         k_axis.set_ylabel('Undulator K',color='#744a9d',fontsize=8)
         k_axis.tick_params(labelsize=8,colors='#744a9d')
         thermal_rows=optic['rows']
-        temperatures.plot(time,[r['steady_surface_c'] for r in thermal_rows],color='#a75921',ls='--',label='Steady')
-        temperatures.plot(time,[r['transient_surface_c'] for r in thermal_rows],color='#057b7c',label='Transient')
-        style(temperatures,'Time [s]','Peak surface temperature [°C]')
+        series_optics = [dict(name=optic_name,rows=thermal_rows,time_s=time,harmonics=export_harmonic)]
+        temperature_curves = _temperature_curves(series_optics,(('Steady','--'),('Transient','-')))
+        _plot_thermal_series(temperatures,series_optics,temperature_curves)
+        style(temperatures,'Time [s]','Temperature [°C]')
         temperatures.set_xlim(time[0],time[-1])
-        temperatures.legend(frameon=False,fontsize=7)
+        temperatures.legend(frameon=False,fontsize=7,ncol=2)
         # Both samples at a harmonic switch share a time, so their cell boundary
         # falls at the switch instead of spreading the new load into the old ramp.
-        unique = np.ones(len(time),dtype=bool) if full else np.r_[True,np.diff(time)>0.]
+        unique = np.ones(len(time),dtype=bool) if full or shutter_closed.any() else np.r_[True,np.diff(time)>0.]
         def cell_edges(positions):
             positions=np.asarray(positions)
             return np.r_[positions[0],.5*(positions[:-1]+positions[1:]),positions[-1]]
@@ -650,6 +898,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
             style(axis,'Time [s]','Optic length coordinate [mm]')
             axis.grid(False)
             mesh = axis.pcolormesh(time_edges,optic_edges,data.T,shading='flat',cmap=cmap)
+            mesh._workbench_csv_harmonic = np.broadcast_to(export_harmonic[unique],data.T.shape).ravel()
             axis.set_xlim(time[0],time[-1])
             bar = fig.colorbar(mesh,ax=axis,pad=.02)
             bar.set_label(caption,fontsize=7)
@@ -658,6 +907,11 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
         temperature_map.plot(time,[r['hotspot_y_mm'] for r in thermal_rows],color='white',lw=1.,label='Hotspot')
         for axis in (load_map,temperature_map):
             axis.legend(framealpha=.85,fontsize=7)
+        if shutter_closed.any():
+            opening = time[np.flatnonzero(~shutter_closed)[0]]
+            for axis in panels.ravel():
+                axis.axvline(opening,color='#52768a',alpha=.6,lw=.8,ls=':')
+            temperatures.axvspan(0.,opening,color='#9eabb0',alpha=.22)
         for i in switches:
             for axis in panels.ravel():
                 axis.axvline(time[i],color='#52768a',alpha=.6,lw=.8,ls=':')
@@ -666,6 +920,8 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
                            xytext=(3,-3),textcoords='offset points',va='top',fontsize=8,color='#17364a')
         footer = ('Starts in thermal equilibrium. Shaded intervals mark holds on the new harmonic.' if full else
                   'Starts in thermal equilibrium at the lower energy. Holds follow the forward and reverse ramps.')
+        if shutter_closed.any():
+            footer = 'The shutter is closed during the initial hold. The scan starts at coolant temperature.'
     else:
         difference = view==TRANSIENT_VIEWS[2]
         single = tuple(metric for metric in TRANSIENT_METRICS if full and metric[1]==view)
@@ -686,12 +942,13 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
                        [name for name,_,_ in curves],loc='upper left',bbox_to_anchor=(.062,.888),
                        frameon=False,ncol=4,fontsize=8)
         for ax,(key,_,label) in zip(panels,single or TRANSIENT_METRICS):
+            probes = [probe for probe in ALL_END_FACE_READINGS if 'steady_'+probe[0] in rows[0]] if key=='temperature' and not difference else ()
             if key=='temperature':
-                label=f'{optic_name} peak [°C]'
+                label=f"{optic_name} {'temperature' if probes else 'peak'} [°C]"
             style(ax,'Energy [eV]',label)
             if difference:
                 values = np.asarray([row['transient_surface_c'] if key=='temperature'
-                                     else row['metrics']['Transient'][key] for row in rows],dtype=float)
+                                     else row['metrics']['Transient'].get(key,np.nan) for row in rows],dtype=float)
                 delta = values[reverse][::-1]-values[forward]
                 if key=='energy_centroid_eV':
                     delta *= 1000.
@@ -706,12 +963,21 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
                     values = [settings['temperature'] if mode==0 else
                               row['steady_surface_c' if mode==1 else 'transient_surface_c'] for row in rows]
                 else:
-                    values = [row['metrics'][metric][key] for row in rows]
+                    values = [row['metrics'][metric].get(key,np.nan) for row in rows]
                 values = np.asarray(values,dtype=float)
                 if key=='energy_centroid_eV':
                     values = 1000.*(values-energy)
                 marker = '.' if full else None
-                ax.plot(energy[group],values[group],color=color,ls=ls,lw=1.5,marker=marker,ms=2.5,label=name)
+                (line,) = ax.plot(energy[group],values[group],color=color,ls=ls,lw=1.5,marker=marker,ms=2.5,label=name)
+                line._workbench_csv_harmonic = export_harmonic[group]
+                if probes and mode>0:
+                    prefix = 'steady_' if mode==1 else 'transient_'
+                    for probe,probe_label,probe_color,probe_marker in probes:
+                        if prefix+probe in rows[0]:
+                            reading = np.asarray([row.get(prefix+probe,np.nan) for row in rows],dtype=float)
+                            (line,) = ax.plot(energy[group],reading[group],color=probe_color,ls=ls,marker=probe_marker,
+                                              ms=3,markevery=max(1,np.count_nonzero(group)//12),label=f'{name} · {probe_label}')
+                            line._workbench_csv_harmonic = export_harmonic[group]
                 if key=='beamline_flux' and mode==2 and outside.any():
                     marked=group & outside
                     ax.scatter(energy[marked],values[marked],marker='D',s=14,facecolor='#f4ae59',
@@ -722,6 +988,9 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
                     if key=='temperature' or single:
                         ax.annotate(f'H{harmonic[i]}',xy=(energy[i],1),xycoords=('data','axes fraction'),
                                     xytext=(3,1),textcoords='offset points',fontsize=7,color='#17364a')
+            if probes:
+                ax.legend(handles=[Line2D([],[],color=color,marker=marker,ls='None',label=name)
+                                   for _,name,color,marker in probes],fontsize=6.5,frameon=False)
         if full:
             footer = ('Same broadband start rays at each operating point. Energy metrics use ±2% around nominal energy. '
                       'See Scan history for the holds.')

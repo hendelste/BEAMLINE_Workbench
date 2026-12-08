@@ -1,5 +1,6 @@
 import contextlib
 import csv
+from dataclasses import replace
 import hashlib
 import importlib.util
 import json
@@ -14,16 +15,20 @@ from unittest.mock import patch
 import numpy as np
 
 import beamline_workbench_v0600 as workbench
-from beamline_core.cooling import _surface_triangles, _temperature_from_potential, create_cooling_figure
+from beamline_core.cooling import (_prepare_thermoelasticity, _surface_triangles, _temperature_from_potential,
+                                  create_cooling_figure)
 from beamline_core.csv_export import csv_table
 from beamline_core.csv_plot import export_plot_csv
 from beamline_core.rcwa_cache import RCWANodeCache
+from beamline_core.results import _export_scan_csv
 from beamline_core.thermal_conduction import _cuboid_heat_potential
-from beamline_core.thermal_materials import THERMAL_MATERIALS, ThermalMaterial
-from beamline_core.thermal_scan import (CuboidThermalHistory, POWER_FOOTPRINTS_VIEW, SCAN_DEFAULTS,
+from beamline_core.thermal_materials import MaterialReference, THERMAL_MATERIALS, ThermalMaterial
+from beamline_core.thermal_profile import mechanical_profile
+from beamline_core.thermal_scan import (CuboidThermalHistory, POWER_FOOTPRINTS_VIEW, SCAN_DEFAULTS, ScanSnapshot,
                                        TEMPERATURE_HOTSPOT_VIEW, TRANSIENT_METRICS,
                                        create_transient_figure, create_transient_preview_figure, full_scan_points,
-                                       full_scan_snapshots, scan_grid, transient_preview_views, transient_views)
+                                       full_scan_snapshots, scan_grid, transient_preview_views, transient_views,
+                                       TProfileThermalHistory, VariableHeatCapacityHistory)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +53,15 @@ class WorkbenchTests(unittest.TestCase):
                                         '0.0'.replace('.',decimal),'Gitter „PG“, 2. Ordnung'])
                 self.assertEqual(second,['','','','0',"'=text" if profile=='excel' else '=text'])
 
+    def test_tab_separated_profiles_write_ascii_units_and_numeric_values(self):
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'plot.txt'
+            for profile,number in (('ascii-excel','1,25'),('ascii-origin','1.25')):
+                with csv_table(path,('Temperature [°C]','Power [W/mm²]','Optic'),profile=profile) as write_row:
+                    write_row((1.25,np.nan,'Müller\tM2'))
+                self.assertEqual(path.read_bytes().decode('ascii').splitlines(),
+                                 ['Temperature [degC]\tPower [W/mm^2]\tOptic',f'{number}\t\tM\\xfcller\\tM2'])
+
     def test_current_plot_csv_includes_mesh_and_exact_markers_with_their_units(self):
         from matplotlib.figure import Figure
 
@@ -63,11 +77,92 @@ class WorkbenchTests(unittest.TestCase):
                 path=Path(export_plot_csv(figure,Path(output)/'export.csv',profile=profile))
                 with path.open(encoding='utf-8-sig',newline='') as handle:
                     rows=list(csv.DictReader(handle,delimiter=separator))
-                self.assertEqual([row['kind'] for row in rows],['cell','cell','point'])
-                self.assertEqual(rows[1]['x'],'4025.0'.replace('.',decimal))
-                self.assertEqual(rows[1]['value'],'0.0475'.replace('.',decimal))
-                self.assertEqual(rows[1]['value_axis'],'Transmission [%]')
-                self.assertEqual(rows[2]['series'],'Exact trace')
+                self.assertEqual(len(rows),2)
+                self.assertEqual(tuple(rows[0]),('Photon energy [eV]','c','Transmission [%]',
+                                                'Photon energy [eV] · Exact trace','c · Exact trace'))
+                self.assertEqual(rows[1]['Photon energy [eV]'],'4025.0'.replace('.',decimal))
+                self.assertEqual(rows[1]['Transmission [%]'],'0.0475'.replace('.',decimal))
+                self.assertEqual(rows[0]['c · Exact trace'],'4.32'.replace('.',decimal))
+                self.assertEqual(rows[1]['c · Exact trace'],'')
+
+    def test_flux_csv_starts_with_harmonic_for_undulators_and_energy_for_dipoles(self):
+        from matplotlib.figure import Figure
+
+        energies=np.array([600.,625.,650.,675.,700.])
+        flux=np.array([5.4157e12,5745195515903.747,np.nan,6.105e12,6.21e12])
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'flux.csv'
+            for harmonics in ([1,1,3,3,1],[5]*5,[-1]*5):
+                figure=Figure()
+                axis=figure.add_subplot()
+                section=dict(energies=energies,harmonic=np.asarray(harmonics),c_value=2.25,
+                             exact_mask=np.ones(energies.size,dtype=bool),fields={'beamline_flux':flux})
+                workbench._curve_panel(axis,{'metadata':{}},section,'beamline_flux','linear')
+                export_plot_csv(figure,path,profile='excel')
+                with path.open(encoding='utf-8-sig',newline='') as handle:
+                    reader=csv.DictReader(handle,delimiter=';')
+                    columns = ['Harmonic','Energy [eV]','Flux [ph/s]'] if harmonics[0]>0 else ['Energy [eV]','Flux [ph/s]']
+                    self.assertEqual(reader.fieldnames,columns)
+                    rows=list(reader)
+                if harmonics[0]>0:
+                    self.assertEqual([int(row['Harmonic']) for row in rows],harmonics)
+                self.assertEqual([float(row['Energy [eV]'].replace(',','.')) for row in rows],energies.tolist())
+                self.assertEqual(rows[2]['Flux [ph/s]'],'')
+                self.assertEqual(rows[1]['Flux [ph/s]'],'5745195515903,75')
+
+    def test_plot_csv_accepts_legacy_context_without_adding_columns(self):
+        from matplotlib.figure import Figure
+
+        figure=Figure()
+        axis=figure.add_subplot()
+        axis.set(xlabel='Energy [eV]',ylabel='Flux [ph/s]')
+        axis.plot([600.,625.],[5.e12,6.e12])
+        axis._workbench_csv_harmonic = 3
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'plot.csv'
+            export_plot_csv(figure,path,context={'c':2.25,'harmonic':7})
+            with path.open(encoding='utf-8-sig',newline='') as handle:
+                header,*rows=csv.reader(handle)
+        self.assertEqual(header,['Harmonic','Energy [eV]','Flux [ph/s]'])
+        self.assertEqual([row[0] for row in rows],['3','3'])
+
+    def test_legacy_harmonic_curves_export_as_one_ascii_table(self):
+        from matplotlib.figure import Figure
+
+        figure=Figure()
+        axis=figure.add_subplot()
+        axis.set(xlabel='Photon energy [eV]',ylabel='ph/s',title='Photon flux at sample')
+        axis.set_gid('energy_beamline_flux')
+        axis.plot([450.,475.],[4.e12,4.3e12],label='H01')
+        axis.plot([450.],[4.e12],'.',label='_nolegend_')
+        axis.plot([1275.,1300.],[6.2e12,6.e12],label='H03')
+        axis.plot([1275.,1300.],[6.2e12,6.e12],'.',label='_nolegend_')
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'flux.txt'
+            export_plot_csv(figure,path,profile='ascii-origin',context={'c':2.25})
+            with path.open(encoding='ascii',newline='') as handle:
+                header,*rows=csv.reader(handle,delimiter='\t')
+        self.assertEqual(header,['Harmonic','Energy [eV]','Flux [ph/s]'])
+        self.assertEqual([(int(h),float(e),float(f)) for h,e,f in rows],
+                         [(1,450.,4.e12),(1,475.,4.3e12),(3,1275.,6.2e12),(3,1300.,6.e12)])
+
+    def test_map_csv_keeps_both_values_at_a_shared_harmonic_boundary(self):
+        energies=np.array([600.,625.,650.,675.])
+        c_grid=np.array([1.5,2.0])
+        flux=np.tile([10.,10.,30.,30.],(2,1))
+        bundle=dict(energies=energies,c_values=c_grid,harmonic=np.array([1,1,3,3]),
+                    fields={'beamline_flux':flux},metadata={})
+        figure=workbench.create_plot_figure(bundle,kind='map',metric='beamline_flux',
+                                            show_trace_points=False,y_scale='linear')
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'map.csv'
+            export_plot_csv(figure,path)
+            with path.open(encoding='utf-8-sig',newline='') as handle:
+                reader=csv.DictReader(handle)
+                self.assertEqual(reader.fieldnames[:4],['Harmonic','Energy [eV]','c','Photon flux at sample [ph/s]'])
+                boundary={int(row['Harmonic']):float(row['Photon flux at sample [ph/s]'])
+                          for row in reader if float(row['Energy [eV]'])==637.5 and float(row['c'])==1.5}
+        self.assertEqual(boundary,{1:10.,3:30.})
 
     def test_full_scan_exposes_each_comparison_panel_as_an_individual_view(self):
         metrics={key:100. for key,_,_ in TRANSIENT_METRICS}
@@ -103,6 +198,10 @@ class WorkbenchTests(unittest.TestCase):
         np.testing.assert_array_equal(extra.get_ydata(),[1.,.2,2.,1.8])
         individual = ('Absorbed power','Footprint centroid','Footprint length','Footprint width')
         with tempfile.TemporaryDirectory() as output:
+            combined = Path(output)/'power_and_footprints.txt'
+            export_plot_csv(figure,combined)
+            with combined.open(encoding='ascii',newline='') as handle:
+                self.assertEqual(next(csv.reader(handle,delimiter='\t'))[:2],['Harmonic','Photon energy [eV]'])
             path = Path(output)/'plot.csv'
             for view,panel in zip(individual,figure.axes):
                 self.assertIn(view,transient_views(result))
@@ -111,9 +210,13 @@ class WorkbenchTests(unittest.TestCase):
                 export_plot_csv(single,path,profile='excel')
                 with path.open(encoding='utf-8-sig',newline='') as handle:
                     exported = list(csv.DictReader(handle,delimiter=';'))
-                self.assertEqual({row['y_axis'] for row in exported},{panel.get_ylabel()})
-                self.assertEqual(sum(row['kind']=='curve' for row in exported),8)
-                self.assertEqual(any(row['kind']=='boundary' for row in exported),view=='Footprint centroid')
+                columns = list(exported[0])
+                self.assertIn(f'{panel.get_ylabel()} · M2',columns)
+                self.assertIn(f'{panel.get_ylabel()} · PG',columns)
+                self.assertEqual(columns[0],'Harmonic')
+                self.assertEqual([row['Harmonic'] for row in exported[:4]],['1','1','3','3'])
+                self.assertEqual(sum(bool(row[f'{panel.get_ylabel()} · M2']) for row in exported),4)
+                self.assertEqual(any('central 90%' in column for column in columns),view=='Footprint centroid')
 
     def test_saved_temperature_and_hotspot_export_only_the_selected_series(self):
         rows = [dict(time_s=t,steady_surface_c=steady,transient_surface_c=transient,hotspot_y_mm=y)
@@ -134,27 +237,69 @@ class WorkbenchTests(unittest.TestCase):
                     export_plot_csv(figure,path,profile='excel')
                     with path.open(encoding='utf-8-sig',newline='') as handle:
                         exported = list(csv.DictReader(handle,delimiter=';'))
-                    self.assertEqual({row['y_axis'] for row in exported},{label})
-                    self.assertEqual({row['series'] for row in exported},set(series))
-                    for name,expected in series.items():
-                        points = [row for row in exported if row['series']==name]
-                        self.assertEqual([float(row['x'].replace(',','.')) for row in points],[0.,2.,6.])
-                        self.assertEqual([float(row['y'].replace(',','.')) for row in points],expected)
+                    x_label=figure.axes[0].get_xlabel()
+                    value_columns=[f'{label} · {name}' if len(series)>1 else label for name in series]
+                    self.assertEqual(list(exported[0]),[x_label,*value_columns])
+                    self.assertEqual([float(row[x_label].replace(',','.')) for row in exported],[0.,2.,6.])
+                    for column,expected in zip(value_columns,series.values()):
+                        self.assertEqual([float(row[column].replace(',','.')) for row in exported],expected)
+
+    def test_comparison_spectra_share_the_energy_bin_centers_in_ascii_export(self):
+        from matplotlib.figure import Figure
+
+        figure=Figure()
+        axis=figure.add_subplot()
+        axis.set(xlabel='Photon energy [eV]',ylabel='Photon flux [ph/s/eV]')
+        axis._workbench_csv_harmonic = 3
+        axis.stairs([18.,21.],[400.,404.,410.],label='Without Heatload')
+        axis.stairs([15.,17.],[400.,404.,410.],label='With Heatload')
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'spectrum.txt'
+            export_plot_csv(figure,path)
+            with path.open(encoding='ascii',newline='') as handle:
+                header,*rows=csv.reader(handle,delimiter='\t')
+        self.assertEqual(header[:2],['Harmonic','Photon energy [eV]'])
+        self.assertTrue(header[2].endswith('Without Heatload'))
+        self.assertTrue(header[3].endswith('With Heatload'))
+        self.assertEqual([[float(value) for value in row] for row in rows],
+                         [[3.,402.,18.,15.],[3.,407.,21.,17.]])
 
     def test_export_button_uses_the_selected_c_cross_section(self):
         gui = object.__new__(workbench.BeamlineWorkbench)
         gui.result = {'metadata':{}}
-        gui.tabs = {'map':'energy-map'}
-        gui.right_tabs = SimpleNamespace(select=lambda:'energy-map')
+        gui._energy_result_view = SimpleNamespace(get=lambda:'map')
         gui.scan_views = {'map':SimpleNamespace(get=lambda:workbench._TRANSMISSION_C_VIEW)}
         gui.map_section_energy = SimpleNamespace(get=lambda:'4000 eV')
         gui.map_section_keys = {'4000 eV':(4000.,7)}
         calls = []
-        gui._export_current_plot_csv = lambda *args: calls.append(args)
-        gui.export_csv()
+        gui._export_current_plot_data = lambda *args: calls.append(args)
+        gui.export_data()
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][0],'map')
-        self.assertEqual(calls[0][2],{'operating_energy_eV':4000.,'harmonic':7})
+        self.assertEqual(calls[0][1],'transmission_vs_c_4000eV_H7.txt')
+
+    def test_ascii_export_dialog_uses_txt_and_returns_the_selected_decimal_format(self):
+        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui.root = None
+
+        def string_var(*, master, value):
+            variable = SimpleNamespace(value=value)
+            variable.get = lambda:variable.value
+            variable.set = lambda label:setattr(variable,'value',label)
+            return variable
+
+        def choose_file(**options):
+            self.assertEqual(options['initialfile'],'photon_flux_at_sample.txt')
+            self.assertEqual(options['defaultextension'],'.txt')
+            self.assertEqual([pattern for _,pattern in options['filetypes']],['*.txt','*.txt'])
+            self.assertTrue(options['strict_filetypes'])
+            options['typevariable'].set(options['filetypes'][1][0])
+            return 'photon_flux_at_sample.txt'
+
+        with (patch.object(workbench,'tk',SimpleNamespace(StringVar=string_var),create=True),
+              patch.object(workbench,'ask_save_file',side_effect=choose_file)):
+            path,profile = gui._ask_ascii_export('Export current plot','photon_flux_at_sample.csv')
+        self.assertEqual((path,profile),('photon_flux_at_sample.txt','ascii-origin'))
 
     def test_stage_remaining_uses_cumulative_progress_through_a_worker_burst(self):
         gui = object.__new__(workbench.BeamlineWorkbench)
@@ -295,6 +440,44 @@ class WorkbenchTests(unittest.TestCase):
         power=plot.axes[0].lines[0].get_ydata()
         np.testing.assert_array_equal(power,[2.,np.nan,2.])
 
+    def test_end_face_readings_survive_transient_plots_and_csv(self):
+        load=dict(optic_bounds_mm=((-10.,10.),(-20.,20.)),x_edges=np.array([-2.,2.]),
+                  y_edges=np.array([9.,15.]),watts={'absorbed':np.array([[12.]])},meridional_sign=-1)
+        properties=THERMAL_MATERIALS['Si']
+        model=VariableHeatCapacityHistory([load],153.,2330.,properties.specific_heat_reference,20.,grid=(9,13,7))
+        snapshots=[ScanSnapshot(time,0,leg) for time,leg in ((0.,'Pre-hold'),(30.,'Pre-hold'),
+                                                           (30.,'Forward'),(33.,'Upper hold'))]
+        with patch.object(workbench,'_prepare_thermoelasticity',return_value=(
+                lambda field:np.zeros((*field.shape,3)),None,None)):
+            history,*_=workbench._transient_optic_history(model,[load],snapshots,20.,properties,cancel=lambda:None)
+        rows=[dict(row,time_s=snapshot.time_s,leg=snapshot.leg,energy_eV=425.,undulator_k=1.,metrics={'Steady':{}})
+              for row,snapshot in zip(history['rows'],snapshots)]
+        self.assertEqual(history['end_face_probes_mm'],{'pt100_us_c':(0.,20.,0.),'pt100_ds_c':(0.,-20.,0.)})
+        self.assertEqual(rows[1]['steady_pt100_us_c'],20.)
+        self.assertEqual(rows[2]['transient_pt100_us_c'],20.)
+        self.assertLess(rows[-1]['steady_pt100_ds_c'],rows[-1]['steady_pt100_us_c'])
+        self.assertLess(20.,rows[-1]['transient_pt100_us_c'])
+        self.assertLess(rows[-1]['transient_pt100_us_c'],rows[-1]['steady_pt100_us_c'])
+        result=dict(rows=rows,mirror='M2',settings=dict(mode='full',cff=2.25))
+        saved=create_transient_figure(result,TEMPERATURE_HOTSPOT_VIEW)
+        frame=dict(phase='Transient conduction',completed=1,total=1,settings=result['settings'],
+                   energies=[425.],harmonics=[1],bragg_settings=[],loads=[],traces=[],
+                   temperatures=[dict(name='M2',rows=rows,time_s=[snapshot.time_s for snapshot in snapshots])])
+        live=create_transient_preview_figure(frame,transient_preview_views(frame)[0])
+        for figure in (saved,live):
+            upstream=next(line for line in figure.axes[1].lines if 'PT100 US' in line.get_label())
+            np.testing.assert_array_equal(upstream.get_ydata(),[row['transient_pt100_us_c'] for row in rows])
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'temperatures.csv'
+            _export_scan_csv({'metadata':{'transient_scan':result}},path)
+            with path.open(newline='') as handle:
+                exported=list(csv.DictReader(handle))
+            self.assertEqual(float(exported[-1]['steady_pt100_us_c']),rows[-1]['steady_pt100_us_c'])
+            self.assertEqual(float(exported[-1]['transient_pt100_ds_c']),rows[-1]['transient_pt100_ds_c'])
+            heatload_path=Path(output)/'load.npz'
+            workbench._save_transient_heatload(heatload_path,{2:dict(load,budget={'absorbed_W':12.})})
+            self.assertEqual(workbench._load_transient_heatload(heatload_path,{2})[2]['meridional_sign'],-1)
+
     def test_bragg_thermal_paths_reuse_the_same_pgm_geometry(self):
         document=workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
         pair=workbench._heat_ml_pair(document)
@@ -364,9 +547,11 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(any(line.get_marker()=='D' for line in performance.axes[0].lines))
             self.assertEqual(performance._supxlabel.get_text(), 'Unavailable energies left blank · 1')
             exported = Path(workbench.export_result_csv(reopened,Path(output)/'export.csv'))
-            for file,delimiter in ((path.with_suffix('.csv'),','),(exported,';')):
+            for file,delimiter in ((path.with_suffix('.txt'),'\t'),(exported,';')):
                 with file.open(encoding='utf-8-sig',newline='') as handle:
-                    rows = list(csv.DictReader(handle, delimiter=delimiter))
+                    reader = csv.DictReader(handle, delimiter=delimiter)
+                    self.assertEqual(reader.fieldnames[:3],['harmonic','energy_eV','c'])
+                    rows = list(reader)
                 self.assertEqual([row['c'] for row in rows], ['4.44','','4.65'])
                 self.assertEqual([row['bragg_half_power_overlap'] for row in rows], ['True','','False'])
                 self.assertEqual(rows[1]['bragg_unavailable_reason'], 'No common physical setting.')
@@ -490,6 +675,36 @@ class WorkbenchTests(unittest.TestCase):
         solve.assert_called_once_with([3925.])
         self.assertAlmostEqual(midpoints[0].cff,4.15)
 
+    def test_pgm_survey_map_uses_stored_raster_and_marks_harmonic_boundary(self):
+        energies = np.array([100., 125., 150., 175., 200., 225.])
+        cs = np.array([1.5, 2.25, 4., 7.])
+        harmonic = np.array([3, 3, 3, 3, 5, 5])
+        field = 'transmission_percent'
+        matrix = np.array([[.08, .08, .08, .08, .04, .04],
+                           [.05, .05, .05, .05, .02, .02],
+                           [.025, .025, .025, .025, .01, .01],
+                           [.015, .015, .015, .015, .008, .008]])
+        exact = np.zeros_like(matrix, dtype=bool)
+        exact[[0, 3], 1:3] = True
+        bundle = dict(energies=energies, c_values=cs, harmonic=harmonic, fields={field: matrix},
+                      exact_mask=exact, exact_values=[
+                          dict(energy_eV=energies[j], cff=cs[i], harmonic=harmonic[j],
+                               transmission_percent=matrix[i,j], role='adaptive-1')
+                          for i,j in zip(*np.where(exact))
+                      ], metadata=dict(engine=workbench._SCAN_INTERNAL, mode='SURVEY'))
+
+        figure = workbench.create_plot_figure(bundle, kind='map', metric=field, y_scale='linear')
+        axis = figure.axes[0]
+        self.assertIn('H3 → H5', [label.get_text() for label in axis.texts])
+        self.assertEqual(len(axis.lines), 1)
+        np.testing.assert_array_equal(axis.lines[0].get_xdata(), [187.5, 187.5])
+        # Hover through the same formatter used by the GUI. A modeled native
+        # value and its adjacent displayed values should agree inside H3.
+        for energy in (124., 125., 126., 151.):
+            self.assertIn('z=0.05 % [H3', axis.format_coord(energy, 2.25))
+        self.assertIn('z=0.05 % [H3', axis.format_coord(187.49, 2.25))
+        self.assertIn('z=0.02 % [H5', axis.format_coord(187.51, 2.25))
+
     def test_ml_map_display_follows_the_bragg_band_with_separate_harmonics(self):
         energies=np.array([3900.,4000.,4100.,4200.])
         cs=np.array([3.,4.,5.,6.])
@@ -550,6 +765,26 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(log_axes['dashboard_source_flux'].get_ylim(),source.get_ylim())
         self.assertEqual(log_axes['dashboard_source_flux'].get_yscale(),'linear')
         self.assertEqual(log_axes['dashboard_transmission_percent'].get_yscale(),transmission.get_yscale())
+
+    def test_live_scan_overviews_show_only_the_six_performance_panels(self):
+        energies = np.array([400.,425.,450.])
+        cs = np.array([1.5,2.25])
+        shape = (len(cs),len(energies))
+        bundle = dict(energies=energies,c_values=cs,harmonic=np.ones(len(energies),dtype=int),
+                      fields={field:np.ones(shape) for field in workbench.RESULT_FIELDS},
+                      allowed_mask=np.ones(shape,dtype=bool),exact_mask=np.ones(shape,dtype=bool),
+                      metadata=dict(engine=workbench._SCAN_INTERNAL,mode='PRECISION',partial=True))
+        for kind,prefix in (('2d','energy_'),('dashboard','dashboard_')):
+            with self.subTest(kind=kind):
+                fig = workbench.create_plot_figure(bundle,kind=kind,live_scale_state={})
+                actual = [ax.get_gid()[len(prefix):] for ax in fig.axes
+                          if (ax.get_gid() or '').startswith(prefix)]
+                self.assertEqual(tuple(actual), workbench.SCAN_OVERVIEW_FIELDS)
+
+        bundle['metadata']['partial'] = False
+        fig = workbench.create_plot_figure(bundle,kind='2d')
+        self.assertEqual(len(fig.axes),9)
+        self.assertIn('energy_axuv_current_A',[ax.get_gid() for ax in fig.axes])
 
     def test_ml_map_keeps_sparse_c_gaps_blank_even_with_a_bright_raster_row(self):
         energies = np.array([2500.,2550.,2600.])
@@ -767,16 +1002,25 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(outside[-1].get('shared_table_reused',False))
             self.assertTrue(outside[4].all())
 
-    def test_transient_dialog_stays_on_the_buttons_monitor(self):
+    def test_heatload_dialog_stays_on_the_buttons_monitor(self):
         bounds=(-1600,-180,0,720)
         anchor=(-460,660,-340,695)
         x,y=workbench._workbench_dialog_position(anchor,350,260,bounds)
         self.assertEqual((x,y),(-460,392))
         self.assertEqual(workbench._workbench_dialog_position((-200,40,-80,70),350,260,bounds),
                          (-358,78))
+        button=SimpleNamespace(winfo_rootx=lambda:-460,winfo_rooty=lambda:660,
+                               winfo_width=lambda:120,winfo_height=lambda:35)
+        popup=SimpleNamespace(update_idletasks=lambda:None,winfo_reqwidth=lambda:338,winfo_reqheight=lambda:220,
+                              deiconify=lambda:None,grab_set=lambda:None)
+        with patch.object(workbench,'_workbench_tooltip_bounds',return_value=bounds) as monitor, \
+                patch.object(workbench,'_set_workbench_window_position') as place:
+            workbench._show_workbench_anchored_dialog(popup,button)
+        monitor.assert_called_once_with(button,(-400,677))
+        place.assert_called_once_with(popup,-460,392)
 
     def test_transient_energy_grid_pairs_the_ramps_and_holds(self):
-        energies,snapshots=scan_grid(dict(SCAN_DEFAULTS,rate_eV_s=100.,hold_s=2.,step_eV=26.))
+        energies,snapshots=scan_grid(dict(SCAN_DEFAULTS,rate_eV_s=100.,hold_s=2.,step_eV=26.,prehold_s=0.))
         self.assertEqual((energies[0],energies[-1]),(425.,1200.))
         self.assertLessEqual(np.diff(energies).max(),26.)
         forward=[s for s in snapshots if s.leg=='Forward']
@@ -786,7 +1030,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(reverse[0].time_s,9.75)
         self.assertEqual(snapshots[-1].time_s,19.5)
         self.assertTrue(all(b.time_s>=a.time_s for a,b in zip(snapshots,snapshots[1:])))
-        _, long_hold = scan_grid(dict(SCAN_DEFAULTS,hold_s=30.),response_time_s=.5)
+        _, long_hold = scan_grid(dict(SCAN_DEFAULTS,hold_s=30.,prehold_s=0.),response_time_s=.5)
         upper_hold=[s.time_s for s in long_hold if s.leg=='Upper hold']
         self.assertEqual((upper_hold[0],upper_hold[-1]),(8.,37.75))
 
@@ -805,12 +1049,150 @@ class WorkbenchTests(unittest.TestCase):
         np.testing.assert_allclose(model.advance(end,2,2,60.),model.steady(2),rtol=1.e-10,atol=1.e-15)
         np.testing.assert_array_equal(model.surface(end)[:,[0,-1]],0.)
 
+    def test_local_heat_capacity_reproduces_constant_modes_and_changes_transient_rates(self):
+        patch = dict(optic_bounds_mm=((-10.,10.),(-30.,30.)),
+                     x_edges=np.array([-1.,1.]),y_edges=np.array([-2.,2.]))
+        maps = [dict(patch,watts={'absorbed':np.array([[power]])}) for power in (0.,100.)]
+        grid = (9,13,7)
+        fixed = CuboidThermalHistory(maps,1434.75,2330.*754.,grid=grid)
+        reference = MaterialReference('Constant heat capacity',(-200.,100.),
+                                      lambda t: np.full_like(t,754.))
+        constant = VariableHeatCapacityHistory(maps,1434.75,2330.,reference,-195.,
+                                               grid=grid,tolerance_c=.00015)
+        silicon = VariableHeatCapacityHistory(maps,1434.75,2330.,
+            THERMAL_MATERIALS['Si'].specific_heat_reference,-195.,grid=grid,tolerance_c=.00015)
+        for start,end in ((0,1),(1,0)):
+            old = fixed.surface(fixed.advance(fixed.steady(start),end,end,.018))
+            new = constant.surface(constant.advance(constant.steady(start),end,end,.018))
+            np.testing.assert_allclose(new,old,atol=.0015,rtol=0.)
+            cold_cp = silicon.surface(silicon.advance(silicon.steady(start),end,end,.018))
+            self.assertGreater((cold_cp.max()-new.max())*(1 if end else -1),.01)
+        np.testing.assert_allclose(silicon.surface(silicon.steady(1)),fixed.surface(fixed.steady(1)))
+
+    def test_both_transient_grids_include_a_shutter_closed_prehold(self):
+        settings=dict(SCAN_DEFAULTS,start_eV=425.,stop_eV=475.)
+        energies,round_trip=scan_grid(settings)
+        full=full_scan_snapshots(energies,np.ones(len(energies),dtype=int),settings)
+        for snapshots in (round_trip,full):
+            self.assertEqual([(point.time_s,point.leg) for point in snapshots[:3]],
+                             [(0.,'Pre-hold'),(30.,'Pre-hold'),(30.,'Forward')])
+        with self.assertRaisesRegex(ValueError,'pre-hold'):
+            scan_grid(dict(settings,prehold_s=-1.))
+
+    def test_optic_geometry_settings_follow_the_rml_path_and_optic_uuid(self):
+        wb = workbench.BeamlineWorkbench
+        document = dict(summary={'path':str(RML)},rml_sha256='revision-one',
+                        components=[dict(type='Plane Mirror',name='M2',attributes={'uuid':'m2'})])
+        profile = dict(kind='cuboid',width_mm=40.,length_mm=100.,height_mm=25.)
+        path,optic = wb._optic_profile_key(document,0)
+        with tempfile.TemporaryDirectory() as directory:
+            owner = SimpleNamespace(_settings_file=Path(directory)/'settings.json',
+                                    _optic_profile_key=wb._optic_profile_key)
+            owner._optic_profile_store = lambda: wb._optic_profile_store(owner)
+            store,_ = owner._optic_profile_store()
+            workbench._atomic_json(store,{path:{optic:profile}})
+            updated = dict(document,rml_sha256='revision-two')
+            self.assertEqual(wb._optic_profiles(owner,updated,[0]),{'0':profile})
+            copied = dict(document,summary={'path':str(RML.with_name('another.rml'))})
+            self.assertEqual(wb._optic_profiles(owner,copied,[0]),{})
+
+    @unittest.skipUnless(importlib.util.find_spec('skfem'), 'Cooling requires scikit-fem')
+    def test_t_profile_controls_thermal_and_elastic_domains(self):
+        optical = ((-10.,10.),(-20.,20.))
+        settings = dict(kind='tee',width_mm=32.,length_mm=46.,height_mm=15.,
+                        web_width_mm=20.,flange_thickness_mm=4.)
+        with self.assertRaisesRegex(ValueError,'cover the optical'):
+            mechanical_profile(dict(settings,web_width_mm=19.),optical)
+        profile,_ = mechanical_profile(settings,optical)
+        outline = np.asarray(profile.section_outline_mm())
+        np.testing.assert_array_equal(outline[outline[:,1]==7.5],[[-10.,7.5],[10.,7.5]])
+        np.testing.assert_array_equal(outline[outline[:,1]==-7.5],[[16.,-7.5],[-16.,-7.5]])
+        self.assertFalse(profile.contains_section(12.,7.4))
+        self.assertTrue(profile.contains_section(12.,-7.4))
+        item = dict(element={'kind':'mirror','name':'T mirror'},optic_bounds_mm=optical,
+                    x_edges=np.array([-10.,10.]),y_edges=np.array([-5.,5.]),
+                    watts={'absorbed':np.array([[12.]])},mechanical_profile=settings,meridional_sign=1)
+        properties = THERMAL_MATERIALS['Si']
+        model = TProfileThermalHistory([item],1434.75,2330.,properties.specific_heat_reference,
+                                       -195.,profile=profile,grid=(13,19,11))
+        steady = model.steady(0)
+        self.assertAlmostEqual(model.loads[0][1].sum(),12.)
+        self.assertGreater(model.surface(steady).max(),0.)
+        web_edges = np.abs(model.x)==10.
+        cooled_levels = model.z>=profile.shoulder_mm
+        np.testing.assert_array_equal(steady[cooled_levels][:,:,web_edges],0.)
+        np.testing.assert_array_equal(steady[-1,:,[0,-1]],0.)
+        self.assertGreater(steady[0,:,[0,-1]].max(),0.)
+        self.assertGreater(steady[0,:,web_edges].max(),0.)
+        heated = model.advance(np.zeros_like(steady),0,0,.01)
+        self.assertLess(model.surface(heated).max(),model.surface(steady).max())
+        self.assertGreater(model.surface(heated).max(),0.)
+        result = workbench._cooling_fem(item,-195.)
+        self.assertEqual(result['absorbed_W'],12.)
+        self.assertEqual(result['profile_kind'],'tee')
+        self.assertAlmostEqual(np.ptp(result['grid_z_mm']),15.)
+        self.assertGreater(len(result['boundary_faces']),0)
+        self.assertGreater(result['peak_temperature_c'],-195.)
+        self.assertGreater(result['temperature_c'][0,:,[0,-1]].max(),-195.)
+        self.assertGreater(result['max_displacement_um'],0.)
+        x,y,height = workbench._thermal_face_height(result,('plane',))
+        np.testing.assert_allclose(x[[0,-1]],[-10.,10.])
+        self.assertEqual(height.shape,(len(x),len(y)))
+        with patch.object(workbench,'_prepare_thermoelasticity',return_value=(
+                lambda field:np.zeros((*field.shape,3)),None,None)):
+            _,meshes,steady_faces,transient_faces=workbench._transient_optic_history(
+                model,[item],[ScanSnapshot(0.,0,'Forward'),ScanSnapshot(.01,0,'Upper hold')],-195.,properties)
+        np.testing.assert_allclose(meshes[0][[0,-1]],[-10.,10.])
+        shape = (1,len(meshes[1]),len(meshes[0]),3)
+        self.assertEqual(steady_faces[0].shape,shape)
+        self.assertEqual(transient_faces[0][.01].shape,shape)
+        self.assertEqual(result['end_face_probes_mm'],{'pt100_us_c':(0.,-23.,0.),'pt100_ds_c':(0.,23.,0.)})
+        self.assertAlmostEqual(result['pt100_us_c'],result['pt100_ds_c'])
+        self.assertGreater(result['pt100_us_c'],-195.)
+        plotted=create_cooling_figure(dict(result,pt100_ds_c=result['pt100_us_c']),'Temperature field')
+        scale=plotted.axes[1]
+        marks=[line for line in scale.lines if line.get_marker() in ('o','s','^')]
+        self.assertEqual(len(marks),3)
+        self.assertEqual(marks[0].get_ydata()[0],marks[1].get_ydata()[0])
+        self.assertNotEqual(marks[0].get_xdata()[0],marks[1].get_xdata()[0])
+        self.assertNotEqual(scale.texts[0].xy[1],scale.texts[1].xy[1])
+        self.assertEqual(marks[-1].get_ydata()[0],1.)
+        with tempfile.TemporaryDirectory() as output:
+            path=Path(output)/'temperature_field.csv'
+            export_plot_csv(plotted,path)
+            with path.open(encoding='utf-8-sig',newline='') as handle:
+                exported=list(csv.DictReader(handle))
+        units='Temperature [°C]'
+        self.assertGreater(len(exported),1)
+        self.assertEqual(list(exported[0])[:4],['Width [mm]','Length [mm]','Height [mm]',units])
+        self.assertEqual([float(exported[0][f'{key} · {units}']) for key in ('PT100 US','PT100 DS','Surface peak')],
+                         [result['pt100_us_c'],result['pt100_us_c'],result['peak_temperature_c']])
+        self.assertEqual(exported[1][f'PT100 US · {units}'],'')
+
+    @unittest.skipUnless(importlib.util.find_spec('skfem'), 'Cooling requires scikit-fem')
+    def test_thermoelasticity_applies_the_local_young_modulus(self):
+        nodes = np.linspace(0.,.04,5)
+        z,y,x = np.meshgrid(nodes,nodes,nodes,indexing='ij')
+        temperature = 40.*(x/.04)**2*(y/.04)*(1.+z/.04)
+        material = ThermalMaterial('Test substrate',(0.,100.),lambda t: np.full_like(t,2.e-6),
+                                   lambda t: np.full_like(t,100.),130.,.28,'')
+        constant = MaterialReference('Uniform stiffness',(0.,100.),lambda t:np.full_like(t,200.))
+        graded = MaterialReference('Stiffness gradient',(0.,100.),lambda t:100.+2.*t)
+        def solve(properties):
+            solver,*_ = _prepare_thermoelasticity(nodes,nodes,nodes,properties,0.)
+            return solver(temperature)
+        baseline = solve(material)
+        np.testing.assert_allclose(solve(replace(material,young_modulus_reference=constant)),
+                                   baseline,atol=1.e-12)
+        self.assertGreater(np.max(np.abs(solve(replace(material,young_modulus_reference=graded))-baseline)),
+                           1.e-8)
+
     def test_full_scan_carries_both_harmonics_at_one_energy_and_holds_on_the_new_one(self):
         ranges={1:(425.,1300.),3:(1275.,3900.)}
         energies,harmonics=full_scan_points([1200.,1400.],[1,3],ranges)
         np.testing.assert_array_equal(energies,[1200.,1300.,1300.,1400.])
         np.testing.assert_array_equal(harmonics,[1,1,3,3])
-        snapshots=full_scan_snapshots(energies,harmonics,dict(SCAN_DEFAULTS,hold_s=2.))
+        snapshots=full_scan_snapshots(energies,harmonics,dict(SCAN_DEFAULTS,hold_s=2.,prehold_s=0.))
         self.assertEqual([(s.index,s.leg,s.time_s) for s in snapshots[:3]],
                          [(0,'Forward',0.),(1,'Forward',1.),(2,'Harmonic change',1.)])
         self.assertTrue(all(s.index==2 and s.leg=='Harmonic hold' for s in snapshots[3:-1]))
@@ -1030,6 +1412,29 @@ class WorkbenchTests(unittest.TestCase):
         np.testing.assert_allclose(normal,workbench._heat_rows_unit(
             np.column_stack((-dx,np.ones(2),-dz))))
 
+    def test_rayui_surface_export_resamples_the_optical_face_in_zx_order(self):
+        x = np.array([-12.5,-4.,0.,3.,12.5])
+        z = np.array([-325.,-90.,10.,60.,325.])
+        displacement = np.zeros((2,len(z),len(x),3))
+        displacement[0,:,:,2] = .01
+        displacement[-1,:,:,0] = .0002
+        displacement[-1,:,:,2] = (120. + 80.*x[None,:] + 30.*z[:,None])*1.e-9
+        fem = dict(grid_x_mm=x,grid_y_mm=z,displacement_m=displacement)
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)/'mirror.txt_rayansys_zx'
+            workbench.export_rayui_surface(path,*workbench._thermal_face_height(fem,('plane',)))
+            data = path.read_bytes()
+            self.assertEqual(data.count(b'\r\n'),1+150*150)
+            self.assertEqual(len(data.splitlines()[0]),48)
+            self.assertTrue(all(len(line)==16 for line in data.splitlines()[1:]))
+            nx,nz,dx,dz = map(float,data.splitlines()[0].split())
+            self.assertEqual((nx,nz),(150,150))
+            np.testing.assert_allclose([dx,dz],[25./149,650./149],rtol=1.e-7)
+            heights = np.loadtxt(path,skiprows=1).reshape(150,150)
+            expected = (120. + 80.*np.linspace(x[-1],x[0],150)[:,None]
+                        + 30.*np.linspace(z[0],z[-1],150))
+            np.testing.assert_allclose(heights,expected,rtol=1.e-7,atol=1.e-5)
+
     @unittest.skipUnless(importlib.util.find_spec('skfem'), 'Cooling requires scikit-fem')
     def test_cooling_geometry_and_equal_axis_scales(self):
         x = np.linspace(20.,50.,5)
@@ -1071,6 +1476,34 @@ class WorkbenchTests(unittest.TestCase):
         np.testing.assert_allclose(outside, [100. + 1400./110., -10.])
         self.assertAlmostEqual(_temperature_from_potential(np.array([110.]), 150., linear, None)[0], 151.)
 
+    def test_silicon_conductivity_and_kelvin_material_plot(self):
+        properties = THERMAL_MATERIALS['Si']
+        temperatures_k = np.array([78.15, 100., 112.5, 125., 137.5, 150., 300.])
+        np.testing.assert_allclose(properties.conductivity(temperatures_k-273.15),
+                                   [1434.75, 930., 765., 600., 520., 440., 148.])
+
+        result = dict(material='Si', cte_range_c=(-205., -140.),
+                      extrapolated_intervals_c=[(-205., -203.15)])
+        figure = create_cooling_figure(result, 'Material properties')
+        for axis in figure.axes:
+            self.assertEqual(axis.get_xlabel(), 'Temperature [K]')
+            np.testing.assert_allclose(axis.get_xlim(), [68.15, 600.])
+        for axis in figure.axes[:2]:
+            self.assertIn('FEM range 68.15 to 133.15 K', axis.get_legend_handles_labels()[1])
+        conductivity, extension = figure.axes[1].lines
+        np.testing.assert_allclose(conductivity.get_ydata(),
+                                   properties.conductivity(conductivity.get_xdata()-273.15))
+        np.testing.assert_allclose(extension.get_xdata(), [68.15, 70.])
+        np.testing.assert_allclose(extension.get_ydata(), [1720., 1720.])
+        young_reference, = figure.axes[2].lines
+        cp_reference, cp_model = figure.axes[3].lines
+        self.assertAlmostEqual(young_reference.get_xdata()[0], 78.)
+        self.assertGreater(young_reference.get_ydata()[0], young_reference.get_ydata()[-1])
+        self.assertAlmostEqual(properties.specific_heat_reference.evaluate(125.-273.15), 9.721/.0280855)
+        self.assertLess(cp_reference.get_ydata()[0], cp_reference.get_ydata()[-1])
+        np.testing.assert_allclose(cp_model.get_ydata(), [754., 754.])
+        self.assertIn('Previous',cp_model.get_label())
+
     def test_cuboid_conduction_matches_separable_heat_flux(self):
         width, length, height = .025, .65, .025
         x_edges = np.linspace(0.,width,513)
@@ -1099,12 +1532,15 @@ class WorkbenchTests(unittest.TestCase):
                 result = results[material] = workbench._cooling_fem(item, 20., material=material)
                 self.assertEqual(result['absorbed_W'], .04)
                 self.assertEqual(result['material'], material)
-                self.assertEqual(result['young_modulus_GPa'], properties.young_modulus_GPa)
+                reference = properties.young_modulus_reference
+                expected_young = (reference.evaluate(np.clip(20.,*reference.temperature_range_c))
+                                  if reference is not None else properties.young_modulus_GPa)
+                self.assertAlmostEqual(result['young_modulus_GPa'], expected_young)
                 self.assertGreater(result['peak_temperature_c'], 20.)
                 self.assertGreater(result['max_displacement_um'], 0.)
                 self.assertAlmostEqual(result['conductivity_W_mK'], float(properties.conductivity(20.)))
                 plot = create_cooling_figure(result, 'Material properties')
-                self.assertEqual(len(plot.axes), 2)
+                self.assertEqual(len(plot.axes), 4)
                 self.assertEqual(plot._suptitle.get_text(), properties.label)
                 self.assertEqual(plot.axes[1].lines[0].get_linestyle(),
                                  '--' if properties.constant_conductivity else '-')
@@ -1114,7 +1550,8 @@ class WorkbenchTests(unittest.TestCase):
         self.assertGreater(extrapolated['peak_temperature_c'],40.)
         self.assertEqual(extrapolated['extrapolated_intervals_c'],[(40.,extrapolated['peak_temperature_c'])])
         plot = create_cooling_figure(extrapolated,'Material properties')
-        self.assertTrue(all('Extrapolated' in axis.get_legend_handles_labels()[1] for axis in plot.axes))
+        self.assertTrue(all('Extrapolated' in axis.get_legend_handles_labels()[1] for axis in plot.axes[:2]))
+        self.assertTrue(all('Extrapolated' not in axis.get_legend_handles_labels()[1] for axis in plot.axes[2:]))
 
     def test_rml_document_hash(self):
         samples = sorted((ROOT / 'files').rglob('*.rml'))
@@ -1124,6 +1561,46 @@ class WorkbenchTests(unittest.TestCase):
                 document = workbench.inspect_rml(path)
                 self.assertEqual(document['rml_sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
                 self.assertTrue(document['components'])
+
+    def test_saved_result_rml_prefers_original_revision_over_edited_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root/'beamline.rml'
+            original.write_bytes(b'current revision')
+            archived = root/'run'/'beamline.rml'
+            archived.parent.mkdir()
+            archived.write_bytes(b'saved revision')
+            result_path = archived.with_suffix('.npz')
+            metadata = dict(
+                config={'rml_path':str(original)},
+                beamline={'summary':{'filename':original.name},
+                          'rml_sha256':hashlib.sha256(archived.read_bytes()).hexdigest()},
+            )
+            workbench_app = object.__new__(workbench.BeamlineWorkbench)
+            workbench_app.variables = {
+                'rml_path':unittest.mock.Mock(),
+                'diode_dir':unittest.mock.Mock(),
+            }
+            variable = workbench_app.variables['rml_path']
+            variable.get.return_value = str(original)
+            workbench_app.variables['diode_dir'].get.return_value = ''
+            workbench_app.root = unittest.mock.Mock()
+            workbench_app._event_log = unittest.mock.Mock()
+            workbench_app._rml_job = 'pending'
+            workbench_app._load_rml = unittest.mock.Mock()
+            workbench_app._input_rml_document = {'summary':{'path':str(archived.resolve())}}
+
+            self.assertTrue(workbench_app._restore_saved_result_rml(metadata,result_path))
+            variable.set.assert_called_once_with(str(archived.resolve()))
+            workbench_app.root.after_cancel.assert_called_once_with('pending')
+            workbench_app._load_rml.assert_called_once_with()
+
+            archived.unlink()
+            variable.set.reset_mock()
+            workbench_app._load_rml.reset_mock()
+            self.assertFalse(workbench_app._restore_saved_result_rml(metadata,result_path))
+            variable.set.assert_not_called()
+            workbench_app._load_rml.assert_not_called()
 
     def test_configuration_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1160,7 +1637,7 @@ class WorkbenchTests(unittest.TestCase):
                 exact_values=[], validation=None)
             path = workbench.save_result(bundle, tmp)
             result = workbench.load_result(path)
-            self.assertTrue(Path(path).with_suffix('.csv').is_file())
+            self.assertTrue(Path(path).with_suffix('.txt').is_file())
             np.testing.assert_array_equal(result['harmonic'], [3, 5])
             figure = workbench.create_plot_figure(result, kind='map', metric='beamline_flux')
             coordinate = figure.axes[0].format_coord

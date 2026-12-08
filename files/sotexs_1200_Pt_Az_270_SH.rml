@@ -145,7 +145,7 @@
   </object>
   <object name="M1" type="Toroid" uuid="4cf555ea-4d90-41d4-b199-c50bc217bd71">
    <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
-   <param id="totalWidth" unit="mm" enabled="T">30</param>
+   <param id="totalWidth" unit="mm" enabled="T">50</param>
    <param id="totalLength" unit="mm" enabled="T">500</param>
    <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
    <param id="entranceArmLengthSag" unit="mm" enabled="T">12000</param>
@@ -237,7 +237,7 @@
   </object>
   <object name="Premirror M2" type="Plane Mirror" uuid="5f8a7475-4129-4727-957b-484b92916e26">
    <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
-   <param id="totalWidth" unit="mm" enabled="T">25</param>
+   <param id="totalWidth" unit="mm" enabled="T">50</param>
    <param id="totalLength" unit="mm" enabled="T">650</param>
    <param id="grazingIncAngle" unit="°" enabled="F">3.864398779729186</param>
    <param id="distancePreceding" unit="mm" enabled="F">6152.634520608342</param>
@@ -352,7 +352,7 @@
    <param id="azimuthalBeta" unit="°" auto="T" enabled="T">-84.64737091898711</param>
    <param id="designEnergyMounting" unit="eV" auto="T" enabled="T">425</param>
    <param id="followingMode" comment="off" enabled="T">0</param>
-   <param id="sourcePhotonEnergy" unit="eV">0</param>
+   <param id="sourcePhotonEnergy" unit="eV">nan</param>
    <param id="cFactor" enabled="T">2.25</param>
    <param id="orderDiffraction" enabled="T">1</param>
    <param id="calculatedPhotonEnergy" unit="eV">425</param>

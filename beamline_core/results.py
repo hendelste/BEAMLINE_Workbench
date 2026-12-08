@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from .json_io import _atomic_json
+from .csv_export import csv_table
+from .thermal_readings import ALL_END_FACE_READINGS, PEAK_READING
 
 
 def _safe_stem(text: str) -> str:
@@ -56,7 +58,7 @@ def save_result(bundle,directory):
     with temporary.open('wb') as handle: np.savez_compressed(handle,**arrays)
     os.replace(temporary,path)
     _atomic_json(path.with_suffix('.json'),metadata)
-    _export_scan_csv(bundle,path.with_suffix('.csv'))
+    _export_scan_csv(bundle,path.with_suffix('.txt'))
     return str(path)
 
 def load_result(path):
@@ -81,67 +83,81 @@ def load_result(path):
     return result
 
 def _export_scan_csv(bundle,path):
-    import csv
-    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    """Write the full run table. New .txt companions use tab-delimited ASCII."""
+    path=Path(path)
     sweep = bundle.get('metadata',{}).get('transient_scan')
     if sweep is not None:
         trajectory = ('time_s','leg','energy_eV','undulator_k','absorbed_W',
                       'footprint_x_mm','footprint_y_mm','footprint_width_mm','footprint_length_mm',
                       'steady_surface_c','transient_surface_c','hotspot_y_mm')
+        probe_keys = tuple(phase+key for phase in ('steady_','transient_') for key,*_ in ALL_END_FACE_READINGS)
         metrics = ('focus_hits','passband_hits','centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
                    'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power',
                    'transmission_percent')
         extra_optics = [optic for optic in sweep.get('optics',()) if optic['name']!=sweep['mirror']]
         bragg_settings={item['energy_eV']:item for item in sweep.get('bragg_settings',())}
         bragg_optics=sweep.get('bragg_optics',())
-        thermal_keys=trajectory[4:]
-        with path.open('w',encoding='utf-8',newline='') as handle:
-            writer = csv.writer(handle)
-            writer.writerow([*trajectory,'c','harmonic','trace',*metrics,
-                             *(f"{optic['name']} {key}" for optic in extra_optics for key in thermal_keys),
-                             *(_bragg_csv_header(bragg_optics) if bragg_settings else ())])
-            for index,row in enumerate(sweep['rows']):
-                harmonic=row.get('harmonic',sweep['settings'].get('harmonic'))
-                thermal_values=[optic['rows'][index][key] for optic in extra_optics for key in thermal_keys]
+        extra_columns = [(optic,key) for optic in extra_optics
+                         for key in (*trajectory[4:],*(probe for probe in probe_keys if probe in optic['rows'][0]))]
+        trajectory += tuple(key for key in probe_keys if key in sweep['rows'][0]) if sweep['rows'] else ()
+        harmonics = [row.get('harmonic',sweep['settings'].get('harmonic')) for row in sweep['rows']]
+        has_harmonics = any(h is not None and h>0 for h in harmonics)
+        header=(*(['harmonic'] if has_harmonics else []),*trajectory,'c','trace',*metrics,
+                *(f"{optic['name']} {key}" for optic,key in extra_columns),
+                *(_bragg_csv_header(bragg_optics) if bragg_settings else ()))
+        with csv_table(path,header) as write_row:
+            for index,(row,harmonic) in enumerate(zip(sweep['rows'],harmonics)):
+                source = [harmonic if harmonic and harmonic>0 else None] if has_harmonics else []
+                thermal_values=[optic['rows'][index].get(key) for optic,key in extra_columns]
                 bragg_values=_bragg_csv_values(bragg_settings[row['energy_eV']],
                     [optic['rows'][optic['series_indices'][index]] for optic in bragg_optics]) if bragg_settings else ()
                 for trace, values in row['metrics'].items():
-                    writer.writerow([*(row[key] for key in trajectory),row.get('cff',sweep['settings']['cff']),
-                                     harmonic,trace,*(values.get(key) for key in metrics),*thermal_values,*bragg_values])
+                    write_row([*source,*(row.get(key) for key in trajectory),row.get('cff',sweep['settings']['cff']),
+                               trace,*(values.get(key) for key in metrics),*thermal_values,*bragg_values])
         return str(path.resolve())
     if bundle.get('metadata',{}).get('thermal_comparison'):
         point=bundle['metadata']['experiment_point']
+        thermal=point['thermal']
         bragg=point.get('bragg')
         bragg_header=_bragg_csv_header(bragg['optics']) if bragg else ()
         bragg_values=_bragg_csv_values(bragg['setting'],bragg['optics']) if bragg else ()
+        harmonic=point.get('harmonic')
+        source=(harmonic,) if harmonic and harmonic>0 else ()
         fields=('centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
                 'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power',
                 'transmission_percent')
-        with path.open('w',encoding='utf-8',newline='') as handle:
-            writer=csv.writer(handle)
-            elements=point['thermal'].get('elements',())
-            annotated=any('extrapolated_intervals_c' in optic for optic in elements)
-            extension='; '.join(
-                f"{optic['name']} ({optic['material']}): "
-                + ', '.join(f'{low:.2f} to {high:.2f} °C' for low,high in optic['extrapolated_intervals_c'])
-                for optic in elements if optic.get('extrapolated_intervals_c'))
-            writer.writerow(('trace','energy_eV','c','harmonic',*fields,
-                             *(['extrapolated_optics'] if annotated else []),*bragg_header))
+        elements=thermal.get('elements',())
+        thermal_columns=[(optic,key) for optic in elements if any(key in optic for key,*_ in ALL_END_FACE_READINGS)
+                         for key,*_ in (PEAK_READING,*ALL_END_FACE_READINGS) if key in optic]
+        coolant=thermal.get('coolant_c')
+        annotated=any('extrapolated_intervals_c' in optic for optic in elements)
+        extension='; '.join(
+            f"{optic['name']} ({optic['material']}): "
+            + ', '.join(f'{low:.2f} to {high:.2f} °C' for low,high in optic['extrapolated_intervals_c'])
+            for optic in elements if optic.get('extrapolated_intervals_c'))
+        header=(*(['harmonic'] if source else []),'trace','energy_eV','c',*fields,
+                *(['extrapolated_optics'] if annotated else []),*bragg_header,
+                *(f"{optic['name']} {key}" for optic,key in thermal_columns))
+        with csv_table(path,header) as write_row:
             for name,metrics in point['metrics'].items():
-                writer.writerow((name,point['energy'],point['cff'],point['harmonic'],
+                write_row((*source,name,point['energy'],point['cff'],
                                  *[metrics.get(field) for field in fields],
-                                 *([extension if name=='With Heatload' else ''] if annotated else []),*bragg_values))
-            delta=point['thermal']['delta']
-            writer.writerow(('Change (with - without)',point['energy'],point['cff'],point['harmonic'],
+                                 *([extension if name=='With Heatload' else ''] if annotated else []),*bragg_values,
+                                 *(optic.get(key) if name=='With Heatload' else coolant for optic,key in thermal_columns)))
+            delta=thermal['delta']
+            write_row((*source,'Change (with - without)',point['energy'],point['cff'],
                              *[delta.get(field) for field in fields],*([extension] if annotated else []),
-                             *(['']*len(bragg_header))))
+                             *(['']*len(bragg_header)),
+                             *(optic[key]-coolant if coolant is not None and optic.get(key) is not None else None
+                               for optic,key in thermal_columns)))
         return str(path.resolve())
     partial=bool(bundle.get('metadata',{}).get('partial') or bundle.get('metadata',{}).get('preview'))
     statistics=_statistics_cells(bundle)
-    with path.open('w',encoding='utf-8',newline='') as handle:
-        writer=csv.writer(handle)
-        field_names=[name for name in SAVED_FIELD_NAMES if name in bundle.get('fields',{})]
-        writer.writerow(['energy_eV',*_scan_c_columns(bundle),'harmonic','origin',*field_names,'sampling_indicator',*STATISTICS_EXPORT_FIELDS])
+    has_harmonics = bool(np.any(np.asarray(bundle['harmonic'])>0))
+    field_names=[name for name in SAVED_FIELD_NAMES if name in bundle.get('fields',{})]
+    header=(*(['harmonic'] if has_harmonics else []),'energy_eV',*_scan_c_columns(bundle),
+            'origin',*field_names,'sampling_indicator',*STATISTICS_EXPORT_FIELDS)
+    with csv_table(path,header) as write_row:
         for row,c_value in enumerate(bundle['c_values']):
             for column,energy in enumerate(bundle['energies']):
                 origin=('unavailable' if not bundle['allowed_mask'][row,column] else
@@ -155,7 +171,9 @@ def _export_scan_csv(bundle,path):
                     value=recorded.get(name)
                     if isinstance(value,(dict,list)):value=json.dumps(value,sort_keys=True,allow_nan=True)
                     extra.append(value)
-                writer.writerow([float(energy),*_scan_c_values(bundle, c_value, column),int(bundle['harmonic'][column]),origin,
+                h = int(bundle['harmonic'][column])
+                source = [h if h>0 else None] if has_harmonics else []
+                write_row([*source,float(energy),*_scan_c_values(bundle, c_value, column),origin,
                     *[float(bundle['fields'][field][row,column]) for field in field_names],
                     float(bundle['uncertainty'][row,column]),*extra])
     return str(path.resolve())
