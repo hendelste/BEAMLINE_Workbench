@@ -54,7 +54,7 @@ from beamline_core.history import (HistorySize, delete_history_result, format_hi
                                    history_rml_document, index_history, measure_history_targets, plan_history_deletions)
 from beamline_core.rcwa import solve_modal_rcwa
 from beamline_core.rcwa_cache import RCWANodeCache
-from beamline_core.runtime import CalculationCancelled
+from beamline_core.runtime import CalculationCancelled, launch_external_tracer, workbench_command
 from beamline_core.schematic import build_schematic_figure
 from beamline_core.rml import _layout_parameters, _layout_scalar
 from beamline_core.source_physics import (
@@ -536,7 +536,7 @@ class _RayBackgroundProtocolClient:
         self._lines = queue.Queue()
         self._tail.clear()
         self._export_pending=False;self._waiting_for_export=False
-        self.process = subprocess.Popen(
+        self.process = launch_external_tracer(
             launch['command'],
             cwd=launch['cwd'],
             stdin=subprocess.PIPE,
@@ -15524,7 +15524,7 @@ class _WorkbenchAIMixin:
             kwargs=dict(stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',bufsize=1)
             if os.name=='nt':kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
             else:kwargs['start_new_session']=True
-            process=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--optimizer',str(request),str(output)],**kwargs)
+            process=subprocess.Popen(workbench_command(__file__,'--optimizer',str(request),str(output)),**kwargs)
             self.process=process;self._worker_kind='optimizer';self.cancel_file=cancel
             self.busy=True;self.cancel_requested=False;self._cancel_at=None;self.started=time.monotonic()
             self._last_activity=self._stage_started=self.started;self._stage_name='Exact RAY optimization'
@@ -27528,7 +27528,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             kwargs=dict(stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',bufsize=1,env=env)
             if os.name=='nt':kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
             else:kwargs['start_new_session']=True
-            process=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--source-trace',str(request),str(output)],**kwargs)
+            process=subprocess.Popen(workbench_command(__file__,'--source-trace',str(request),str(output)),**kwargs)
             self.process=process;self._worker_kind='source';self.busy=True;self.cancel_requested=False;self._cancel_at=None
             self.cancel_file=cancel;self._source_output=output;self._source_pending_key=key;self._source_error=None
             self._execution_snapshot=None;self.started=time.monotonic();self._stage_started=self._last_activity=self.started
@@ -29029,8 +29029,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 kwargs['creationflags'] = getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
             else:
                 kwargs['start_new_session'] = True
-            process = subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),
-                '--heatload',str(request_path),str(result_path)],**kwargs)
+            process = subprocess.Popen(workbench_command(__file__,
+                '--heatload',str(request_path),str(result_path)),**kwargs)
             self.process = process
             self._worker_kind = 'heatload'
             self.busy = True
@@ -30801,8 +30801,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if os.name=='nt':
                 kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
             else:kwargs['start_new_session']=True
-            process=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),
-                                      '--sideview-trace',str(request_path),str(output)],**kwargs)
+            process=subprocess.Popen(workbench_command(__file__,
+                                      '--sideview-trace',str(request_path),str(output)),**kwargs)
             self.process=process
             self._worker_kind='sideview'
             self._sideview_trace_output=output
@@ -31594,7 +31594,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if engine==_SCAN_INTERNAL and point is None:
                 kwargs['env']=dict(os.environ,OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',OMP_NUM_THREADS='1',
                                    BLIS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1',NUMEXPR_NUM_THREADS='1')
-            self.process = subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--worker',str(request_file)],**kwargs)
+            self.process = subprocess.Popen(workbench_command(__file__,'--worker',str(request_file)),**kwargs)
             self._worker_kind='scan'
             self._running_thermal=thermal
             self.busy = True
