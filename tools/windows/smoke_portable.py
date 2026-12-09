@@ -19,7 +19,7 @@ def smoke_test(exe, stage, commit):
                 'MPLCONFIGDIR', 'MPLBACKEND', 'BEAMLINE_WORKBENCH_SETTINGS',
                 'BEAMLINE_WORKBENCH_PORTABLE_DATA'):
         env.pop(key, None)
-    system = Path(env['SystemRoot'])
+    system = Path(os.environ['SystemRoot'])
     env.update(PATH=f'{system / "System32"};{system}', OPENBLAS_NUM_THREADS='1',
                OMP_NUM_THREADS='1', MKL_NUM_THREADS='1')
 
