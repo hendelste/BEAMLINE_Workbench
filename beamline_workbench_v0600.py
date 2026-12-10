@@ -16853,9 +16853,11 @@ def _workbench_cpu_history_heat(samples, cpu_ids, current, history_seconds=180,
     return grid,heat
 
 
-def _workbench_resource_chart_height(viewport_height,header_height,table_height):
-    """Keep both chart rows legible; the surrounding pane scrolls if needed."""
-    return max(480,min(1600,int(viewport_height)-int(header_height)-int(table_height)-12))
+def _workbench_resource_chart_height(viewport_height,header_height,table_height,dpi=100):
+    """Keep the chart rows legible within the scrollable pane."""
+    minimum = round(7.6 * dpi)
+    available = int(viewport_height)-int(header_height)-int(table_height)-12
+    return max(minimum,min(1600,available))
 
 
 def _workbench_cpu_tick_positions(cpu_count,axis_height_px):
@@ -16882,15 +16884,15 @@ def _workbench_resource_summary(sample,current=None):
             f'{_workbench_metric_text(sample.get("ray_rss_mb"),0)} MiB RSS{age_text}')
 
 
-def _workbench_resource_figure(figsize=(15,5.2),dpi=100):
+def _workbench_resource_figure(figsize=(12,7.6),dpi=100):
     """Reserve separate legend rows instead of shrinking data under PID lists."""
     figure=Figure(figsize=figsize,dpi=dpi,layout='constrained')
-    grid=figure.add_gridspec(3,4,height_ratios=(1.05,1.,.30))
-    axes=(figure.add_subplot(grid[0,:]),figure.add_subplot(grid[1,0]),
-          figure.add_subplot(grid[1,1]),figure.add_subplot(grid[1,2]),
-          figure.add_subplot(grid[1,3]))
-    legends=(figure.add_subplot(grid[2,0]),figure.add_subplot(grid[2,1]),
-             figure.add_subplot(grid[2,2]),figure.add_subplot(grid[2,3]))
+    grid = figure.add_gridspec(5,2,height_ratios=(1.25,1.,.52,1.,.38))
+    axes = (figure.add_subplot(grid[0,:]),figure.add_subplot(grid[1,0]),
+            figure.add_subplot(grid[1,1]),figure.add_subplot(grid[3,0]),
+            figure.add_subplot(grid[3,1]))
+    legends = (figure.add_subplot(grid[2,0]),figure.add_subplot(grid[2,1]),
+               figure.add_subplot(grid[4,0]),figure.add_subplot(grid[4,1]))
     for axis in legends:axis.set_axis_off()
     return figure,axes,legends
 
@@ -16932,7 +16934,7 @@ class _WorkbenchResourcePane:
             extent=(-180,0,-0.5,0.5))
         self.figure.colorbar(self.core_image, ax=self.core_axis, label='Utilization [%]', pad=0.015, fraction=0.025)
         self.core_axis.set(title='System load per available logical processor', ylabel='CPU-ID', xlabel='Seconds before now')
-        self.process_axis.set(title='RAY process CPU · 100% = one logical processor', ylabel='CPU [%]', xlabel='Seconds before now', xlim=(-180,0), ylim=(0,110))
+        self.process_axis.set(title='RAY process CPU', ylabel='CPU [%]', xlabel='Seconds before now', xlim=(-180,0), ylim=(0,110))
         self.memory_axis.set(title='Calculation memory usage', ylabel='RSS [MiB]', xlabel='Seconds before now', xlim=(-180,0), ylim=(0,100))
         self.used_cpu_axis.set(title='Actual used CPUs', ylabel='Logical CPU equivalents', xlabel='Seconds before now', xlim=(-180,0), ylim=(0,1))
         self.used_rays_axis.set(title='Actual rays in use', ylabel='Source rays [million]', xlabel='Seconds before now', xlim=(-180,0), ylim=(0,1))
@@ -16950,7 +16952,8 @@ class _WorkbenchResourcePane:
             axis.grid(True,color='#d9e1e8',alpha=0.8,linewidth=0.6)
             axis.tick_params(labelsize=8)
         self.canvas = FigureCanvasTkAgg(self.figure,master=self.content)
-        self.canvas.get_tk_widget().configure(height=480)
+        height = _workbench_resource_chart_height(0,0,0,self.figure.dpi)
+        self.canvas.get_tk_widget().configure(height=height)
         self.canvas.get_tk_widget().pack(fill='x')
         table = ttk.Frame(self.content,style='Card.TFrame',padding=(12,0,12,9))
         self._table_frame=table
@@ -17019,7 +17022,7 @@ class _WorkbenchResourcePane:
         self._viewport_layout_pending=None
         if self._closed:return
         height=_workbench_resource_chart_height(self.scroller.winfo_height(),
-            self._header.winfo_reqheight(),self._table_frame.winfo_reqheight())
+            self._header.winfo_reqheight(),self._table_frame.winfo_reqheight(),self.figure.dpi)
         widget=self.canvas.get_tk_widget()
         if int(float(widget.cget('height')))!=height:widget.configure(height=height)
         self._content_changed()
@@ -17153,7 +17156,8 @@ class _WorkbenchResourcePane:
                 (legend_axes[3],[self.total_rays_line,self.mean_rays_line],
                  ['Sum active rays','Mean per active client'])):
                 axis.clear();axis.set_axis_off()
-                columns=3 if axis.get_window_extent().width>=360 else 2
+                width_inches = axis.get_window_extent().width / self.figure.dpi
+                columns = max(1,min(3,int(width_inches / 1.35)))
                 axis.legend(artists,names,fontsize=6.5,loc='center left',ncol=columns,
                     frameon=False,borderaxespad=0.,columnspacing=.8,handlelength=1.8)
         else:
