@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+from .plot_layout import use_manual_plot_layout
+from .thermal_comparison import annotate_comparison_samples
 from .thermal_conduction import _focused_nodes, _power_interval, _remap_power
 from .thermal_profile import mechanical_profile
 from .thermal_readings import ALL_END_FACE_READINGS
@@ -463,15 +465,36 @@ def transient_preview_views(frame):
     return current, *(view for view,values in data if values and view!=current)
 
 
-def create_transient_preview_figure(frame, view, *, figure=None):
+def _live_temperatures_by_energy(frame, energies, harmonics):
+    optics = frame['temperatures']
+    coordinates = frame.get('thermal_energy_eV')
+    if coordinates is None:
+        # Older checkpoints supply the thermal timeline and the scan settings.
+        settings = frame['settings']
+        if not {'rate_eV_s','hold_s'} <= settings.keys():
+            return None
+        path = {snapshot.time_s: energies[snapshot.index]
+                for snapshot in full_scan_snapshots(energies,harmonics,settings)}
+        coordinates = np.interp(optics[0]['time_s'],list(path),list(path.values()))
+        if prehold_duration(settings):
+            coordinates[:2] = np.nan
+    coordinates = np.asarray(coordinates,dtype=float)
+    illuminated = np.isfinite(coordinates)
+    return [dict(optic,energy_eV=coordinates[illuminated],
+                 rows=[row for row,keep in zip(optic['rows'],illuminated) if keep],
+                 harmonics=np.asarray(optic['harmonics'])[illuminated] if optic.get('harmonics') is not None else None)
+            for optic in optics]
+
+
+def create_transient_preview_figure(frame, view, *, figure=None, openings=''):
     """Draw available stage data on the scan grid and leave pending points blank."""
     phase = frame['phase']
-    kind = frame['settings'].get('mode')
-    scan = 'Full scan' if kind=='full' else 'Hysteresis scan'
+    full = frame['settings'].get('mode')=='full'
+    scan = 'Full scan' if full else 'Hysteresis scan'
     state = frame.get('state','live').capitalize()
     unit = 'optics' if phase=='Transient conduction' else 'points'
     fig = _bragg_figure(figure,f'{view.split(" · ",1)[-1]} · {scan}',
-        f"{state} · {phase} · {frame['completed']}/{frame['total']} {unit}")
+        f"{state} · {phase} · {frame['completed']}/{frame['total']} {unit}",openings=openings)
     energies = np.asarray(frame['energies'])
     harmonics = np.asarray(frame['harmonics'])
     colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
@@ -504,16 +527,26 @@ def create_transient_preview_figure(frame, view, *, figure=None):
     elif view == TRANSIENT_PREVIEW_VIEWS['Heatload']:
         axes = _power_footprints_panels(fig,energies,frame['loads'],harmonics=harmonics)
     elif view == TRANSIENT_PREVIEW_VIEWS['Transient conduction']:
-        axes = _temperature_hotspot_panels(fig,frame['temperatures'])
-        xlabel = 'Time [s]'
-        times = frame['temperatures'][0]['time_s']
-        extent = times[0],times[-1]
+        optics = frame['temperatures']
+        by_energy = _live_temperatures_by_energy(frame,energies,harmonics) if full else None
+        if by_energy is not None:
+            axes = _temperature_hotspot_panels(fig,by_energy,x_key='energy_eV')
+        else:
+            axes = _temperature_hotspot_panels(fig,optics)
+            xlabel = 'Time [s]'
+            times = optics[0]['time_s']
+            extent = times[0],times[-1]
     else:
         axes = fig.subplots(2,3,sharex=True).ravel()
-        xlabel = 'Time [s]'
         rows = frame['traces']
-        time = np.asarray([row['time_s'] for row in rows])
-        extent = time[0],time[-1]
+        if full:
+            rows = [row for row in rows if row.get('leg')!='Pre-hold']
+        scan_energy = np.asarray([row['energy_eV'] for row in rows])
+        x = scan_energy
+        if not full:
+            xlabel = 'Time [s]'
+            x = np.asarray([row['time_s'] for row in rows])
+            extent = x[0],x[-1]
         for ax,(key,label) in zip(axes,(('transmission_percent','Transmission [%]'),
                 ('energy_centroid_eV','Energy offset [meV]'),('resolving_power','Resolving power E/ΔE'),
                 ('beamline_flux','Photon flux [ph/s]'),('centroid_x_um','Spot center X [µm]'),
@@ -523,9 +556,11 @@ def create_transient_preview_figure(frame, view, *, figure=None):
                                        ('Steady',colors[1],'--'),('Transient',colors[0],'-')):
                 values = np.asarray([row.get('metrics',{}).get(trace,{}).get(key,np.nan) for row in rows],dtype=float)
                 if key=='energy_centroid_eV':
-                    values = 1000.*(values-np.asarray([row['energy_eV'] for row in rows]))
-                (line,) = ax.plot(time,values,ls=style,marker='.',ms=4,color=color,label=trace)
+                    values = 1000.*(values-scan_energy)
+                (line,) = ax.plot(x,values,ls=style,marker='.',ms=4,color=color,label=trace)
                 line._workbench_csv_harmonic = [row.get('harmonic') or 0 for row in rows]
+            annotate_comparison_samples(ax,key,
+                (metrics for row in rows for metrics in row.get('metrics',{}).values()))
         axes[0].legend(frameon=False,fontsize=7)
 
     _style_transient_panels(fig,axes,xlabel,extent)
@@ -574,7 +609,7 @@ def _power_footprints_panels(fig,energies,optics,view=POWER_FOOTPRINTS_VIEW,*,ha
     return axes
 
 
-def _create_saved_power_footprints(result,view,figure):
+def _create_saved_power_footprints(result,view,figure,openings):
     rows = result['rows']
     ramp = [i for i,row in enumerate(rows) if row['leg'] in ('Forward','Harmonic change')]
     energies = [rows[i]['energy_eV'] for i in ramp]
@@ -591,7 +626,7 @@ def _create_saved_power_footprints(result,view,figure):
     harmonics = [rows[i].get('harmonic',result['settings'].get('harmonic')) or 0 for i in ramp]
     branches = ' / '.join(f'H{h:g}' for h in dict.fromkeys(harmonics) if h>0)
     caption = ' · '.join(filter(None,(branches,f'{len(ramp)} operating points','Saved broadband heatload')))
-    fig = _bragg_figure(figure,f'{view} · {scan}',caption)
+    fig = _bragg_figure(figure,f'{view} · {scan}',caption,openings=openings)
     axes = _power_footprints_panels(fig,energies,sorted(loads.values(),key=lambda optic:optic['index']),view,
                                     harmonics=harmonics)
     _style_transient_panels(fig,axes,'Photon energy [eV]',(energies[0],energies[-1]))
@@ -613,21 +648,21 @@ def _temperature_curves(optics, states):
     return curves
 
 
-def _plot_thermal_series(ax,optics,curves):
+def _plot_thermal_series(ax,optics,curves,*,x_key='time_s'):
     colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
     for i,optic in enumerate(optics):
         name,rows = optic['name'],optic['rows']
         for key,label,style,color,marker in curves:
             if not any(key in row for row in rows):
                 continue
-            (line,) = ax.plot(optic['time_s'],[row.get(key,np.nan) for row in rows],
+            (line,) = ax.plot(optic[x_key],[row.get(key,np.nan) for row in rows],
                               color=color if color and len(optics)==1 else colors[i%len(colors)],
                               ls=style,marker=marker,ms=3,markevery=max(1,len(rows)//12),
                               label=f'{name} · {label}' if len(curves)>1 else name)
             line._workbench_csv_harmonic = optic.get('harmonics')
 
 
-def _temperature_hotspot_panels(fig,optics,view=TEMPERATURE_HOTSPOT_VIEW):
+def _temperature_hotspot_panels(fig,optics,view=TEMPERATURE_HOTSPOT_VIEW,*,x_key='time_s'):
     steady = ('Steady','--')
     transient = ('Transient','-')
     hotspot = ('Hotspot along optic [mm]',(('hotspot_y_mm','Hotspot','-',None,None),))
@@ -643,41 +678,42 @@ def _temperature_hotspot_panels(fig,optics,view=TEMPERATURE_HOTSPOT_VIEW):
         panels = (('Temperature [°C]' if len(curves)>2 else 'Peak surface temperature [°C]',curves),) if curves else (hotspot,)
     for ax,(ylabel,curves) in zip(axes,panels):
         ax.set_ylabel(ylabel)
-        _plot_thermal_series(ax,optics,curves)
+        _plot_thermal_series(ax,optics,curves,x_key=x_key)
         if len(curves)>1 or ax is axes[0]:
             ax.legend(frameon=False,fontsize=7,ncol=2 if view==_TEMPERATURE_VIEW else 1)
     return axes
 
 
-def _create_saved_temperature_hotspot(result,view,figure):
+def _create_saved_temperature_hotspot(result,view,figure,openings):
     rows = result['rows']
     time = [row['time_s'] for row in rows]
     histories = result.get('optics') or (dict(name=result['mirror'],rows=rows),)
     harmonics = [row.get('harmonic',result['settings'].get('harmonic')) or 0 for row in rows]
     optics = [dict(name=optic['name'],rows=optic['rows'],time_s=time,harmonics=harmonics) for optic in histories]
     scan = 'Full scan' if result['settings'].get('mode')=='full' else 'Hysteresis scan'
-    fig = _bragg_figure(figure,f'{view} · {scan}',f'{len(time)} time samples · Saved thermal history')
+    fig = _bragg_figure(figure,f'{view} · {scan}',f'{len(time)} time samples · Saved thermal history',openings=openings)
     axes = _temperature_hotspot_panels(fig,optics,view)
     _style_transient_panels(fig,axes,'Time [s]',(time[0],time[-1]))
     return fig
 
 
-def _bragg_figure(figure,title,caption):
+def _bragg_figure(figure,title,caption,*,openings=''):
     from matplotlib.figure import Figure
 
     fig = Figure(figsize=(12,7.3)) if figure is None else figure
     fig.clear()
+    use_manual_plot_layout(fig)
     fig.set_facecolor('#f6f9fa')
     fig.text(.09,.965,title,fontsize=17,weight='bold',color='#17364a',va='top')
-    fig.text(.09,.905,caption,fontsize=9,color='#435c68')
+    fig.text(.09,.905,' · '.join(filter(None,(caption,openings))),fontsize=9,color='#435c68')
     return fig
 
 
-def create_bragg_point_figure(bragg, *, figure=None):
+def create_bragg_point_figure(bragg, *, figure=None, openings=''):
     setting=bragg['setting']
     fig=_bragg_figure(figure,'Multilayer PGM · absorbed-power footprints',
         f"{setting['energy_eV']:g} eV · c = {setting['c_factor']:.4f} · M2 grazing angle {setting['theta_deg']:.3f}° · "
-        f"Grating grazing incidence {setting['alpha_deg']:.3f}°")
+        f"Grating grazing incidence {setting['alpha_deg']:.3f}°",openings=openings)
     axes=fig.subplots(1,len(bragg['optics']),squeeze=False).ravel()
     fig.subplots_adjust(left=.085,right=.93,bottom=.15,top=.81,wspace=.50)
     for ax,optic in zip(axes,bragg['optics']):
@@ -706,7 +742,7 @@ def create_bragg_point_figure(bragg, *, figure=None):
     return fig
 
 
-def create_bragg_scan_figure(result, *, figure=None):
+def create_bragg_scan_figure(result, *, figure=None, openings=''):
     rows=[(i,row) for i,row in enumerate(result['rows']) if row['leg'] in ('Forward','Harmonic change')]
     energies=np.array([row['energy_eV'] for _,row in rows])
     selected=[row.get('harmonic') or 0 for _,row in rows]
@@ -716,7 +752,7 @@ def create_bragg_scan_figure(result, *, figure=None):
     harmonics=' / '.join(f"H{h:g}" for h in dict.fromkeys(row['harmonic'] for _,row in rows))
     fig=_bragg_figure(figure,'Multilayer PGM · Bragg alignment and heat load',
         f"{'Full scan' if full else 'Hysteresis scan'} · {harmonics} · Broadband load on nominal optics · "
-        f"Bragg order {orders['bragg_order']} · Grating order {orders['grating_order']}")
+        f"Bragg order {orders['bragg_order']} · Grating order {orders['grating_order']}",openings=openings)
     panels=fig.subplots(2,2,sharex=True)
     fig.subplots_adjust(left=.105,right=.965,bottom=.125,top=.835,wspace=.27,hspace=.38)
     c_ax,power_ax,*footprint_axes=panels.ravel()
@@ -764,7 +800,7 @@ def create_bragg_scan_figure(result, *, figure=None):
     return fig
 
 
-def create_bragg_transmission_figure(result, *, figure=None):
+def create_bragg_transmission_figure(result, *, figure=None, openings=''):
     rows=[row for row in result['rows'] if row['leg'] in ('Forward','Harmonic change')]
     energies=np.array([row['energy_eV'] for row in rows])
     harmonics=[row.get('harmonic') or 0 for row in rows]
@@ -773,7 +809,7 @@ def create_bragg_transmission_figure(result, *, figure=None):
     outside=np.array([not point.get('half_power_overlap',True) for point in settings])
     outside_rows=np.isin(energies,tuning_energy[outside])
     fig=_bragg_figure(figure,'Multilayer PGM · transmission to the sample',
-        'Internal tracer · broadband source · transmission relative to photons emitted in the simulated band')
+        'Internal tracer · broadband source · transmission relative to photons emitted in the simulated band',openings=openings)
     panels=fig.subplots(2,2,sharex=True)
     fig.subplots_adjust(left=.105,right=.965,bottom=.115,top=.835,wspace=.31,hspace=.32)
     c_ax,efficiency_ax,transmission_ax,flux_ax=panels.ravel()
@@ -809,21 +845,22 @@ def create_bragg_transmission_figure(result, *, figure=None):
     return fig
 
 
-def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
+def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, openings=''):
     from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MaxNLocator
 
     if view==POWER_FOOTPRINTS_VIEW or view in _POWER_FOOTPRINTS_PLOTS:
-        return _create_saved_power_footprints(result,view,figure)
+        return _create_saved_power_footprints(result,view,figure,openings)
     if view in (TEMPERATURE_HOTSPOT_VIEW,_TEMPERATURE_VIEW,_HOTSPOT_VIEW):
-        return _create_saved_temperature_hotspot(result,view,figure)
+        return _create_saved_temperature_hotspot(result,view,figure,openings)
     if view==BRAGG_LOAD_VIEW:
-        return create_bragg_scan_figure(result,figure=figure)
+        return create_bragg_scan_figure(result,figure=figure,openings=openings)
     if view==BRAGG_TRANSMISSION_VIEW:
-        return create_bragg_transmission_figure(result,figure=figure)
+        return create_bragg_transmission_figure(result,figure=figure,openings=openings)
     fig = Figure(figsize=(13,7.2)) if figure is None else figure
     fig.clear()
+    use_manual_plot_layout(fig)
     fig.set_facecolor('#f6f9fa')
     settings, rows = result['settings'], result['rows']
     full = settings.get('mode')=='full'
@@ -841,7 +878,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
     c_label='Bragg auto c(E)' if settings.get('bragg') else f"c = {settings['cff']:g}"
     caption = (f"{branches} · {c_label} · {settings['rate_eV_s']:g} eV/s · "
                f"{settings['hold_s']:g} s hold {hold_label} · Si · {result['conductivity_W_mK']:.1f} W/(m·K)")
-    fig.text(.07,.907,caption,fontsize=8.5,color='#435c68')
+    fig.text(.07,.907,' · '.join(filter(None,(caption,openings))),fontsize=8.5,color='#435c68')
     time = np.array([row['time_s'] for row in rows])
     energy = np.array([row['energy_eV'] for row in rows])
     legs = np.array([row['leg'] for row in rows])
@@ -988,18 +1025,22 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None):
                     if key=='temperature' or single:
                         ax.annotate(f'H{harmonic[i]}',xy=(energy[i],1),xycoords=('data','axes fraction'),
                                     xytext=(3,1),textcoords='offset points',fontsize=7,color='#17364a')
+            annotate_comparison_samples(ax,key,(metrics for row in rows if row.get('leg')!='Pre-hold'
+                                                for metrics in row.get('metrics',{}).values()))
             if probes:
                 ax.legend(handles=[Line2D([],[],color=color,marker=marker,ls='None',label=name)
                                    for _,name,color,marker in probes],fontsize=6.5,frameon=False)
         if full:
-            footer = ('Same broadband start rays at each operating point. Energy metrics use ±2% around nominal energy. '
-                      'See Scan history for the holds.')
+            footer = 'Common broadband start rays · Energy metrics within ±2% of nominal energy · Holds in Scan history.'
         else:
             footer = ('Reverse minus forward at matching energies. Zero means no thermal hysteresis.'
                       if difference else 'Same broadband start rays at each energy. Energy centroid and resolving power use ±2% around nominal energy.')
         if not difference and outside.any() and (not single or single[0][0]=='beamline_flux'):
-            footer += ' Gold diamonds mark settings outside the common half-power band.'
+            footer += '\nGold diamonds mark settings outside the common half-power band.'
     if result.get('extrapolated_intervals_c'):
         footer += ' Extrapolated material properties.'
-    fig.text(.07,.032,footer,fontsize=7.6,color='#435c68')
+    if '\n' in footer:
+        line_height = 11./(72.*fig.get_figheight())
+        fig.subplots_adjust(bottom=min(.21,max(fig.subplotpars.bottom,.105+line_height)))
+    fig.text(.07,.018,footer,fontsize=7.6,color='#435c68',va='bottom')
     return fig

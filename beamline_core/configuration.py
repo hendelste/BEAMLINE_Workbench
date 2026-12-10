@@ -56,6 +56,10 @@ _setting('exit_slit_height_mm', 'Exit slit height [mm]', 'Scan', 'optional_float
          'Optional vertical opening of a selected exit/energy slit, in millimetres. No exit slit is required for a scan, including DCM beamlines. Read from the RML; for example 0.05 mm is 50 micrometres. Leave blank to use the RML value. Zero closes an existing slit; it does not mean no slit. Other slits and apertures are not changed.')
 _setting('exit_slit_element', 'Exit slit element', 'Scan', 'str', '',
          'Automatic selection uses a downstream slit clearly named Exit/Energy/Austrittsspalt, or a single neutral downstream slit. With multiple ambiguous slits, select the intended component explicitly. A horizontal or entrance slit is never chosen automatically merely because it is the last or narrowest slit.')
+_setting('front_width_mm', 'Aperture width [mm]', 'Scan', 'optional_float', None,
+         'Full horizontal opening of the Aperture Unit. Shared with Energy Plots, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
+_setting('front_height_mm', 'Aperture height [mm]', 'Scan', 'optional_float', None,
+         'Full vertical opening of the Aperture Unit. Shared with Energy Plots, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
 _setting('rays_per_point', 'Rays per point', 'Scan', 'int', 300000,
          'Number of source rays in every directly calculated point. More rays improve sampling statistics, especially at weak transmission, but increase trace time and memory use. SURVEY selects exact points adaptively within Max traces and interpolates the rest; PRECISION traces the complete available entered grid.')
 _setting('adaptive_rays', 'Adaptive rays', 'Scan', 'bool', False,
@@ -240,6 +244,9 @@ def validate_config(raw, require_files=False):
         raise ValueError('Grating line density must be positive or empty (RML value).')
     if cfg['exit_slit_height_mm'] is not None and cfg['exit_slit_height_mm']<0:
         raise ValueError('Exit slit height must be nonnegative or empty (RML value).')
+    for key in ('front_width_mm', 'front_height_mm'):
+        if cfg[key] is not None and cfg[key]<0:
+            raise ValueError(f'{_CONFIG_LABELS[key]} must be nonnegative or empty (RML value).')
     if cfg['exit_slit_element'].strip().lower() in ('auto','automatic'):
         cfg['exit_slit_element']=''
     for key in nonnegative:

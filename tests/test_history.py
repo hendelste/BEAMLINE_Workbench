@@ -13,6 +13,7 @@ import beamline_workbench_v0600 as workbench
 from beamline_core.history import (HistorySize, delete_history_result, format_history_size, history_result_sizes,
                                    history_rml_document, index_history, measure_history_targets,
                                    plan_history_deletion, plan_history_deletions)
+from beamline_core.results import load_cooling_result, save_cooling_result
 
 
 class HistoryDeletionTests(unittest.TestCase):
@@ -42,6 +43,58 @@ class HistoryDeletionTests(unittest.TestCase):
         app._forget_deleted_history_result = Mock()
         app._refresh_history = Mock()
         return app
+
+    def test_history_uses_archived_profiles_per_optic_and_energy(self):
+        body = dict(kind='cuboid',width_mm=25.,length_mm=650.,height_mm=25.)
+        m2 = dict(index=3,name='M2',geometry_source='rml',mechanical_profile=body)
+        mirror = dict(index=2,name='M1',geometry_source='saved_profile',
+            mechanical_profile=dict(body,kind='tee',width_mm=70.,height_mm=60.,
+                                    web_width_mm=50.,flange_thickness_mm=12.))
+        points = [
+            dict(energy=425.,thermal={'elements':[mirror,m2]}),
+            dict(energy=500.,thermal={'elements':[mirror,dict(m2,mechanical_profile=dict(body,width_mm=26.))]}),
+        ]
+        path=self.root/'comparison.npz'
+        metadata=dict(thermal_comparison=True,thermal_points=points,config={'rml_path':'SOTEXS.rml'})
+        np.savez(path,energies=[425.,500.],c_values=[1.5],document_json=json.dumps({'metadata':metadata}))
+        entry=index_history(self.root)[0][0]
+        self.assertEqual([(item.name,item.source,item.energies) for item in entry.optic_geometry],
+            [('M1','saved_profile',''),('M2','rml','425 eV'),('M2','rml','500 eV')])
+        self.assertEqual(entry.optic_geometry[0].profile.flange_thickness_mm,12.)
+
+    def test_history_recovers_legacy_transient_profile_sources(self):
+        body = dict(kind='cuboid',width_mm=25.,length_mm=650.,height_mm=25.)
+        optics = [dict(index=2,name='M1',mechanical_profile=body),
+                  dict(index=3,name='M2',mechanical_profile=body)]
+        sweep = dict(settings={'mode':'full','optic_profiles':{'3':body}},optics=optics)
+        path=self.root/'transient.npz'
+        metadata = dict(thermal_comparison=True,transient_scan=sweep,config={'rml_path':'SOTEXS.rml'})
+        np.savez(path,energies=[425.,500.],c_values=[1.5],document_json=json.dumps({'metadata':metadata}))
+        entry=index_history(self.root)[0][0]
+        self.assertEqual([item.source for item in entry.optic_geometry],['rml','saved_profile'])
+        sweep['settings'].pop('optic_profiles')
+        np.savez(path,energies=[425.,500.],c_values=[1.5],document_json=json.dumps({'metadata':metadata}))
+        entry=index_history(self.root)[0][0]
+        self.assertEqual([item.source for item in entry.optic_geometry],['unknown','unknown'])
+
+    def test_cooling_archive_reopens_fields_and_has_its_own_geometry_history(self):
+        body = dict(kind='cuboid',width_mm=25.,length_mm=650.,height_mm=25.)
+        field = np.arange(12.).reshape(2,2,3)
+        optic = dict(element={'name':'M2','index':3},mechanical_profile=body,geometry_source='rml',
+                     temperature_c=field,boundary_faces=None)
+        metadata = dict(beamline={'summary':{'filename':'SOTEXS.rml'}},rml_sha256='revision',
+                        energy_eV=425.,c_factor=2.25,coolant_c=20.)
+        run = self.root/'run_20261210_120000_000001'
+        archive = Path(save_cooling_result(run,metadata,{3:optic},{4:'FEM unavailable'}))
+        restored,results,errors=load_cooling_result(archive)
+        np.testing.assert_array_equal(results[3]['temperature_c'],field)
+        self.assertEqual(results[3]['mechanical_profile'],body)
+        self.assertEqual(restored['coolant_c'],20.)
+        self.assertEqual(errors,{4:'FEM unavailable'})
+        entry=index_history(self.root)[0][0]
+        self.assertEqual((entry.destination,entry.state),('cooling','Partial'))
+        self.assertEqual([(item.name,item.source) for item in entry.optic_geometry],[('M2','rml')])
+        self.assertEqual(plan_history_deletion(self.root,entry).targets,(run,))
 
     def test_deletes_workbench_run_directory_and_keeps_shared_files(self):
         run = self.root / 'run_20261206_120000_000001'
@@ -153,6 +206,24 @@ class HistoryDeletionTests(unittest.TestCase):
         entry = self._scan(self.root / 'beamline_SOTEXS_precision_accurate.npz', document)
         self.assertEqual(history_rml_document([entry], 'archived-revision'), document)
         self.assertIsNone(history_rml_document([entry], 'other-revision'))
+
+    def test_records_thermal_openings_from_run_metadata_and_archived_rml(self):
+        stored = dict(thermal_comparison=True, transient_scan=dict(settings=dict(mode='full')),
+                      effective_controls=dict(effective=dict(front_aperture=dict(name='AU1', width_mm=3.9, height_mm=1.7),
+                                                             exit_slit_height_mm=.05)))
+        rml = Path(workbench.__file__).resolve().parent / 'files' / 'NAP-LEEM_SH_gaussU.rml'
+        document = workbench.inspect_rml(rml)
+        default = workbench._heat_controls(document,{})['effective']['front_aperture']
+        legacy = dict(thermal_comparison=True, beamline=document, config=dict(exit_slit_height_mm=0.))
+        for name, metadata in (('recorded',stored),('legacy',legacy)):
+            np.savez(self.root / f'beamline_{name}.npz',energies=[200.,500.],c_values=[2.25],
+                     document_json=json.dumps({'metadata': metadata}))
+        entries,_ = index_history(self.root, thermal_openings=lambda meta:
+                                  workbench.saved_thermal_openings(meta,workbench._heat_controls))
+        captions = {entry.path.stem: entry.settings for entry in entries}
+        self.assertIn('AU1 3.9 × 1.7 mm · Exit slit 50 µm',captions['beamline_recorded'])
+        self.assertIn(f"AU1 {default['width_mm']:g} × {default['height_mm']:g} mm · Exit slit 0 µm",
+                      captions['beamline_legacy'])
 
     def test_batch_deduplicates_a_run_and_keeps_unselected_results(self):
         run = self.root / 'run_20261206_120000_000001'

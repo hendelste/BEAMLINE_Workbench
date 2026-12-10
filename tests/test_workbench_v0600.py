@@ -21,6 +21,8 @@ from beamline_core.csv_export import csv_table
 from beamline_core.csv_plot import export_plot_csv
 from beamline_core.rcwa_cache import RCWANodeCache
 from beamline_core.results import _export_scan_csv
+from beamline_core import source_physics
+from beamline_core.thermal_comparison import comparison_figure
 from beamline_core.thermal_conduction import _cuboid_heat_potential
 from beamline_core.thermal_materials import MaterialReference, THERMAL_MATERIALS, ThermalMaterial
 from beamline_core.thermal_profile import mechanical_profile
@@ -36,6 +38,28 @@ RML = ROOT / 'files' / 'ELISA_LB_SH.rml'
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_plot_annotations_fit_and_recover_after_resizing(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        from beamline_core.plot_layout import fit_figure_annotations
+
+        figure = Figure(figsize=(5,4),dpi=100,layout='constrained')
+        canvas = FigureCanvasAgg(figure)
+        provenance = 'Energy scan with several harmonics and exact operating points at the sample.'
+        title = figure.suptitle(provenance,fontsize=12)
+        footer = figure.text(.07,.025,provenance,fontsize=12)
+        fit_figure_annotations(figure,canvas.get_renderer())
+        canvas.draw()
+        self.assertIn('\n', title.get_text())
+        self.assertEqual(' '.join(title.get_text().split()), provenance)
+        self.assertEqual(title.get_fontsize(),12)
+        self.assertLess(footer.get_fontsize(),12)
+        self.assertLess(footer.get_window_extent().x1,figure.bbox.x1)
+        figure.set_size_inches(14,7)
+        fit_figure_annotations(figure,canvas.get_renderer())
+        self.assertEqual(title.get_text(),provenance)
+        self.assertEqual(footer.get_fontsize(),12)
+
     def test_csv_profiles_preserve_numbers_blanks_and_unicode(self):
         labels=('power_W','transmission_percent','empty','zero','optic')
         with tempfile.TemporaryDirectory() as output:
@@ -319,6 +343,81 @@ class WorkbenchTests(unittest.TestCase):
         gui._update_stage_remaining(dict(event,percent=100.),now=602.)
         self.assertEqual(shown[-1],'Stage remaining  0:00:00')
 
+    def test_point_comparison_eta_survives_status_messages_and_counts_down(self):
+        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui._reset_stage_eta()
+        shown = []
+        gui.remaining = SimpleNamespace(set=shown.append)
+        status = dict(type='stage',stage=workbench._THERMAL_BATCH_STAGE)
+        gui._update_stage_remaining(dict(status,eta_seconds=90.,eta_label='RCWA grid remaining'),now=10.)
+        self.assertEqual(shown[-1],'RCWA grid remaining ≈ 0:01:30')
+        gui._update_stage_remaining(dict(status,eta_reset=True),now=100.)
+        self.assertEqual(shown[-1],'Stage remaining — estimating…')
+        gui._update_stage_remaining(dict(status,eta_seconds=120.,eta_label='Remaining'),now=130.)
+        gui._update_stage_remaining(status,now=135.)
+        gui._display_point_eta(145.)
+        self.assertEqual(shown[-1],'Remaining ≈ 0:01:45')
+        gui._display_point_eta(251.)
+        self.assertEqual(shown[-1],'Remaining — updating…')
+        gui._update_stage_remaining(dict(status,stage='Finalize / save'),now=260.)
+        self.assertIsNone(gui._point_eta_deadline)
+
+    def test_point_comparison_publishes_only_completed_points(self):
+        energies = np.array([400.,800.,1200.])
+        request = dict(engine=workbench._SCAN_INTERNAL,point=dict(cff=2.25),
+                       thermal_effects=dict(sampling='Quick'))
+        bundle = dict(energies=energies,harmonic=np.zeros(3,dtype=int),c_values=np.array([2.25]),metadata={},
+                      fields={key:np.full((1,3),np.nan) for key in workbench.RESULT_FIELDS},
+                      exact_mask=np.zeros((1,3),bool),allowed_mask=np.zeros((1,3),bool),exact_values=[])
+        def operating_point(_request,_cfg,_document,_experiment,_target,energy,harmonic,_notify):
+            return dict(energy=energy,cff=2.25,harmonic=harmonic,band='Broadband',
+                        metrics={'With Heatload':dict.fromkeys(workbench.RESULT_FIELDS,energy)})
+        snapshots = []
+        with patch.object(workbench,'_thermal_operating_point',side_effect=operating_point):
+            result = workbench._thermal_comparison(request,{}, {},bundle,0,'Sample',
+                [(j,energy,2*j+1) for j,energy in enumerate(energies)],lambda _:None,snapshots.append)
+        first, second = snapshots
+        self.assertTrue(first['metadata']['partial'])
+        self.assertEqual([point['energy'] for point in first['metadata']['thermal_points']],[400.])
+        np.testing.assert_array_equal(first['exact_mask'],[[True,False,False]])
+        np.testing.assert_array_equal(first['fields']['beamline_flux'],[[400.,np.nan,np.nan]])
+        self.assertEqual(second['metadata']['completed_points'],2)
+        self.assertEqual(result['metadata']['completed_points'],3)
+        self.assertNotIn('partial',result['metadata'])
+
+    def test_comparison_explains_unresolved_width_with_weighted_sample_count(self):
+        from matplotlib.figure import Figure
+
+        weights = np.r_[1000.,np.ones(99)]
+        energies = np.linspace(499.5,500.5,len(weights))
+        samples = np.column_stack((energies,energies,energies,weights))
+        diodes = dict.fromkeys(('AXUV','GaAsP','AuPlate'))
+        with patch.object(workbench,'_RUN_DIODE_DATA',diodes):
+            metric,_ = workbench._heatload_point_metrics(samples,2000.,500.)
+        self.assertEqual(metric['passband_hits'],100)
+        self.assertLess(metric['passband_effective_samples'],80)
+        self.assertTrue(np.isnan(metric['resolving_power']))
+        point = dict(energy=500.,harmonic=1,metrics={'Without Heatload':metric,'With Heatload':metric})
+        figure = comparison_figure([point],'Resolving power',figure=Figure(),extent=(500.,600.))
+        self.assertIn('Too few effective samples',figure.axes[0].texts[0].get_text())
+        self.assertIn('higher Sampling',figure.axes[0].texts[0].get_text())
+        figure = comparison_figure([point],'Energy offset',figure=figure,extent=(500.,600.))
+        self.assertFalse(figure.axes[0].texts)
+
+    def test_source_odd_angular_widths_use_the_selected_gap(self):
+        selected = dict(rms=[.0001,.0002],flux=20.)
+        params = dict(fundamental_ev=100.,harmonic=9,k=2.3,energy_spread=.001,periods=60)
+        with patch.object(source_physics,'_sr_angular_rms',return_value=selected) as integrate:
+            widths = source_physics._sr_odd_harmonic_moments(
+                params,.001,80,[(0.,1.)],selected,lambda:None,lambda *_:None)
+        self.assertEqual([item['harmonic'] for item in widths],[1,3,5,7,9])
+        self.assertEqual([item['energy_ev'] for item in widths],[100.,300.,500.,700.,900.])
+        self.assertEqual(integrate.call_count,4)
+        for call in integrate.call_args_list:
+            branch,half_angle,*_ = call.args
+            self.assertEqual(branch['k'],params['k'])
+            self.assertEqual(half_angle,.001)
+
     def test_broadband_rcwa_cache_migrates_all_orders_and_appends_nodes(self):
         first,second = '1000.00000000/2.00000000/1/16','1000.00000000/3.00000000/1/16'
         values = np.array([[.02,.08,.2],[.02,.06,.22]])
@@ -436,9 +535,55 @@ class WorkbenchTests(unittest.TestCase):
                    energies=[1000.,1025.,1050.],harmonics=[1,1,1],undulator_k=[.6,.55,.5],
                    bragg_settings=[],loads=[dict(name='M2',rows=[load,None,load])],temperatures=[],traces=[])
         view,=transient_preview_views(frame)
-        plot=create_transient_preview_figure(frame,view)
+        plot=create_transient_preview_figure(frame,view,figure=workbench.Figure(layout='constrained'))
+        self.assertIsNone(plot.get_layout_engine())
         power=plot.axes[0].lines[0].get_ydata()
         np.testing.assert_array_equal(power,[2.,np.nan,2.])
+
+    def test_full_scan_live_comparisons_use_energy_through_harmonic_holds(self):
+        energies = np.array([425.,500.,500.,600.])
+        harmonics = np.array([1,1,3,3])
+        settings = dict(mode='full',rate_eV_s=10.,hold_s=30.,prehold_s=30.)
+        snapshots = full_scan_snapshots(energies,harmonics,settings,response_time_s=2.)
+        times = [snapshot.time_s for snapshot in snapshots]
+        photon_energies = [energies[snapshot.index] for snapshot in snapshots]
+        branches = [harmonics[snapshot.index] for snapshot in snapshots]
+        thermal_rows = [dict(steady_surface_c=50.,transient_surface_c=20.+i,hotspot_y_mm=10.)
+                        for i,_ in enumerate(snapshots)]
+        traces = [
+            dict(time_s=snapshot.time_s,energy_eV=energy,harmonic=harmonic,leg=snapshot.leg,
+                 metrics={'Transient':{'energy_centroid_eV':energy-.01}} if energy<600. else {})
+            for snapshot,energy,harmonic in zip(snapshots,photon_energies,branches)
+        ]
+        frame = dict(phase='Paired internal traces',settings=settings,completed=3,total=4,
+                     energies=energies,harmonics=harmonics,bragg_settings=[],loads=[],traces=traces,
+                     temperatures=[dict(name='M2',rows=thermal_rows,time_s=times,harmonics=branches)])
+        beam_view, thermal_view = transient_preview_views(frame)
+        openings = 'AU1 3.9 × 1.7 mm · Exit slit 50 µm'
+        beam = create_transient_preview_figure(frame,beam_view,openings=openings)
+        offset = beam.axes[1].lines[2]
+        np.testing.assert_array_equal(offset.get_xdata(),photon_energies[2:])
+        np.testing.assert_array_equal(offset._workbench_csv_harmonic,branches[2:])
+        np.testing.assert_allclose(offset.get_ydata(),[-10.]*(len(traces)-3)+[np.nan])
+        self.assertEqual(beam.axes[-1].get_xlabel(),'Photon energy [eV]')
+        self.assertTrue(any(openings in text.get_text() for text in beam.texts))
+        self.assertFalse(beam.axes[1].texts)
+        missing = dict(traces[2],metrics={'Transient':dict(energy_centroid_eV=None,resolving_power=None,
+                                                           focus_hits=200,passband_hits=0)})
+        gaps = create_transient_preview_figure(dict(frame,traces=[*traces[:2],missing,*traces[3:]]),beam_view)
+        self.assertIn('1 missing · No samples in ±2% energy band',gaps.axes[1].texts[0].get_text())
+        self.assertIn('Try higher Sampling',gaps.axes[2].texts[0].get_text())
+
+        for item in (frame,dict(frame,thermal_energy_eV=[None,None,*photon_energies[2:]])):
+            thermal = create_transient_preview_figure(item,thermal_view)
+            temperature = thermal.axes[1].lines[0]
+            np.testing.assert_array_equal(temperature.get_xdata(),photon_energies[2:])
+            np.testing.assert_array_equal(temperature.get_ydata(),[row['transient_surface_c'] for row in thermal_rows[2:]])
+            self.assertEqual(thermal.axes[-1].get_xlabel(),'Photon energy [eV]')
+
+        hysteresis = create_transient_preview_figure(dict(frame,settings=dict(settings,mode='hysteresis')),beam_view)
+        np.testing.assert_array_equal(hysteresis.axes[1].lines[2].get_xdata(),times)
+        self.assertEqual(hysteresis.axes[-1].get_xlabel(),'Time [s]')
 
     def test_end_face_readings_survive_transient_plots_and_csv(self):
         load=dict(optic_bounds_mm=((-10.,10.),(-20.,20.)),x_edges=np.array([-2.,2.]),
@@ -1086,15 +1231,64 @@ class WorkbenchTests(unittest.TestCase):
         profile = dict(kind='cuboid',width_mm=40.,length_mm=100.,height_mm=25.)
         path,optic = wb._optic_profile_key(document,0)
         with tempfile.TemporaryDirectory() as directory:
-            owner = SimpleNamespace(_settings_file=Path(directory)/'settings.json',
-                                    _optic_profile_key=wb._optic_profile_key)
-            owner._optic_profile_store = lambda: wb._optic_profile_store(owner)
+            owner = object.__new__(wb)
+            owner._settings_file = Path(directory)/'settings.json'
             store,_ = owner._optic_profile_store()
             workbench._atomic_json(store,{path:{optic:profile}})
             updated = dict(document,rml_sha256='revision-two')
             self.assertEqual(wb._optic_profiles(owner,updated,[0]),{'0':profile})
             copied = dict(document,summary={'path':str(RML.with_name('another.rml'))})
             self.assertEqual(wb._optic_profiles(owner,copied,[0]),{})
+
+    def test_grouped_optics_reuse_and_share_geometry_by_uuid(self):
+        wb = workbench.BeamlineWorkbench
+        files = ROOT/'files'
+        pgm = workbench.inspect_rml(files/'sotexs_1200_Pt_Az_270_SH.rml')
+        ml = workbench.inspect_rml(files/'sotexs_2400_MLtest_SH.rml')
+        dcm = workbench.inspect_rml(files/'EMIL'/'U17-DCM-CAT.rml')
+        cat = workbench.inspect_rml(files/'EMIL'/'U17-PGM-CAT.rml')
+        with tempfile.TemporaryDirectory() as directory:
+            owner = object.__new__(wb)
+            owner._settings_file = Path(directory)/'settings.json'
+            owner._beamline_library = {
+                'SOTEXS':{'Pt':pgm['summary']['path'],'ML':ml['summary']['path']},
+                'EMIL':{'DCM':dcm['summary']['path'],'PGM':cat['summary']['path']},
+            }
+            path,optic = owner._optic_profile_key(pgm,3)
+            profile = dict(kind='tee',width_mm=70.,length_mm=650.,height_mm=60.,
+                           web_width_mm=50.,flange_thickness_mm=12.)
+            store,_ = owner._optic_profile_store()
+            workbench._atomic_json(store,{path:{optic:profile}})
+            self.assertEqual(owner._optic_profiles(ml,[3,4]),{'3':profile})
+            report = owner._optic_geometry_profile_report(ml,{3,4})
+            warning,links = owner._optic_geometry_warning_content(ml,{3,4},report)
+            self.assertIn('RML-based cuboid approximation',warning)
+            self.assertEqual(links,((4,'PG'),))
+            self.assertEqual(owner._optic_geometry_warning_content(ml,{3},report),('',()))
+            self.assertEqual(owner._optic_geometry_warning_content(ml,set(),report),('',()))
+            targets = owner._optic_profile_targets(owner._optic_profile_documents(ml),3)
+            self.assertEqual(len(targets),2)
+
+            _,saved = owner._optic_profile_store()
+            invalid = workbench.OpticProfile(**dict(profile,web_width_mm=20.))
+            with self.assertRaisesRegex(ValueError,'web must be at least'):
+                owner._save_optic_profile(store,saved,targets,invalid,share=True)
+            self.assertEqual(owner._optic_profile_store()[1],{path:{optic:profile}})
+
+            changed = dict(profile,height_mm=62.,length_mm=700.)
+            owner._save_optic_profile(store,saved,targets,workbench.OpticProfile(**changed),share=True)
+            self.assertEqual(owner._optic_profiles(pgm,[3]),{'3':changed})
+            self.assertEqual(owner._optic_profiles(ml,[3]),{'3':changed})
+            _,saved = owner._optic_profile_store()
+            owner._save_optic_profile(store,saved,targets,None,share=False)
+            self.assertEqual(owner._optic_profiles(ml,[3]),{})
+            self.assertEqual(owner._optic_profiles(pgm,[3]),{'3':changed})
+            report = owner._optic_geometry_profile_report(ml,{3})
+            self.assertEqual(owner._optic_geometry_warning_content(ml,{3},report)[1],((3,'Premirror M2'),))
+
+            # EMIL uses generic component names across different optical branches.
+            emil = owner._optic_profile_targets(owner._optic_profile_documents(cat),2)
+            self.assertEqual(len(emil),1)
 
     @unittest.skipUnless(importlib.util.find_spec('skfem'), 'Cooling requires scikit-fem')
     def test_t_profile_controls_thermal_and_elastic_domains(self):
@@ -1585,6 +1779,7 @@ class WorkbenchTests(unittest.TestCase):
             variable.get.return_value = str(original)
             workbench_app.variables['diode_dir'].get.return_value = ''
             workbench_app.root = unittest.mock.Mock()
+            workbench_app._settings_file = root/'settings.json'
             workbench_app._event_log = unittest.mock.Mock()
             workbench_app._rml_job = 'pending'
             workbench_app._load_rml = unittest.mock.Mock()
@@ -1601,6 +1796,13 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(workbench_app._restore_saved_result_rml(metadata,result_path))
             variable.set.assert_not_called()
             workbench_app._load_rml.assert_not_called()
+
+            workbench.attach_result_rml(metadata, original, b'saved revision')
+            restored = workbench.find_result_rml(metadata,result_path,original,root/'examples',
+                                                  snapshot_directory=root/'rml_revisions')
+            self.assertEqual(restored.read_bytes(), b'saved revision')
+            self.assertEqual(restored.name, original.name)
+            self.assertEqual(original.read_bytes(), b'current revision')
 
     def test_configuration_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:

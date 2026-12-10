@@ -145,7 +145,7 @@
   </object>
   <object name="M1" type="Toroid" uuid="4cf555ea-4d90-41d4-b199-c50bc217bd71">
    <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
-   <param id="totalWidth" unit="mm" enabled="T">50</param>
+   <param id="totalWidth" unit="mm" enabled="T">35</param>
    <param id="totalLength" unit="mm" enabled="T">500</param>
    <param id="grazingIncAngle" unit="°" enabled="T">0.7</param>
    <param id="entranceArmLengthSag" unit="mm" enabled="T">12000</param>

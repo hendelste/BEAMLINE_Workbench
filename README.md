@@ -2,7 +2,15 @@
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
 
-## Updates since the v0.600 release
+## Updates in v0.600-r3
+
+- **Beamline library.** Save individual RML files or group several variants of one beamline. Switch variants from Home or from **Beamline → Schematic**. Select an optic in the schematic to inspect its parameters. Grating density, exit slit and aperture settings are shared where the controls apply.
+- **Heatload comparisons.** Compare up to ten energies in one run, with automatic harmonic selection, live results and a running time estimate. Full scans show live beam metrics against photon energy. Plot captions and History record aperture and exit slit settings. Views identify metrics that have too few samples to report.
+- **Optic geometry in History.** Compatible RML variants share saved FEM profiles. **Cooling & deformation** and **Beam comparison** link directly to the geometry editor when an optic falls back to RML dimensions. Saved results record which geometry each optic used. Select a result and open **FEM geometry…** for details.
+- **Display and source diagnostics.** The Home tab highlights the active beamline and its available workflows. On Windows, the interface and embedded plots adapt to the monitor's scaling. The Source view reports horizontal and vertical 6σ angular widths for the odd harmonics.
+- **Portable Windows build.** GitHub Actions builds and verifies the x64 executable and attaches it to the release. Both the source archive and the executable exclude local calculation results.
+
+## Earlier updates in 0.600
 
 - **Energy Plots.** The **Energy curves** and **Energy maps** views share one set of scan controls for the tracer, energy and c grids, optics model, and **Standard** (300,000) or **Fine** (1.2 million) samples per point. **Precision** traces the reachable grid. **Survey** uses a budget for new traces, reuses compatible cached points and refines the grid adaptively. Detailed settings and custom grids are under **Advanced…**, with tooltips.
 - **Multilayer PGM diagnostics.** **Trace On Bragg** finds an RCWA-based setting c(E) and traces it to the sample. **Energy maps** sample the Bragg band and its flanks. Choose **Transmission vs c** for a cross-section at a selected energy and its half-power crossings where resolved. Separate RCWA maps show M2 reflectivity and selected-order grating efficiency.
@@ -37,7 +45,9 @@ Outside a material’s data range, the calculation holds α and k at their neare
 
 ### Transient Heatload scans
 
-Open **Heatload → Beam comparison** with an undulator PGM beamline. In SOTEXS, both scan dialogs let you select M1, M2 and the grating individually or together. The undulator K follows the active harmonic and nominal energy.
+In **Heatload → Beam comparison**, enter up to ten energies in **Energies [eV]**, separated by commas or semicolons. Use a decimal point for fractional energies. **Compare with / without Heatload** selects the strongest reachable configured undulator harmonic at each energy and calculates steady deformation for the selected optics. The **Energy comparison** view shows each energy when its two traces have finished. The first completed energy supplies an estimate for the remaining points. **Detail at** opens the footprint and spectrum of one operating point. The entrance aperture width and height are shared with **Power maps** and **Cooling & deformation**.
+
+Open either transient scan from **Heatload → Beam comparison** with an undulator PGM beamline. In SOTEXS, both scan dialogs let you select M1, M2 and the grating individually or together. The undulator K follows the active harmonic and nominal energy.
 
 - **Transient Hysterese Scan** ramps up, holds, ramps down and holds again on one harmonic. The SOTEXS presets are 425–1200 eV, H1, c = 2.25, 100 eV/s, 2 s holds and a 25 eV maximum step. **Hysteresis difference** shows reverse minus forward at matching energies.
 - **Transient Full Scan** starts from the Energy curves energy limits and the configured undulator harmonics, within the RML source tuning range. These inputs are editable. A single up-scan follows the strongest reachable harmonic estimated by the internal source model at each grid point. A change occurs at the first new-harmonic grid point or the end of the tuning overlap, whichever comes first. The thermal state carries over to the new harmonic at the same energy, where the hold is applied.
@@ -47,6 +57,8 @@ Both transient scans offer a **Shutter-closed pre-hold** of 30 s by default. The
 The calculation traces the broadband source through the nominal optics and conserves absorbed watts on a separate mesh for each selected optic. It integrates the moving heat load independently on each mesh and includes all selected deformations together in the focus trace. Both thermal variants use silicon with ideal side cooling and constant conductivity evaluated at the coolant temperature or set by **k override**. The transient integration uses local specific heat and constant density. The thermoelastic calculation uses the silicon expansion and Young’s modulus curves. Density comes from the [APS silicon data](https://www.aps.anl.gov/files/APS-sync/technical_bulletins/files/APS_1422140.pdf#page=4).
 
 Both scans compare the undeformed, steady and time-dependent focus traces with matched broadband rays. The **View** menu offers **Power & footprints**, **Temperature & hotspot**, and individual plots for these quantities. **Full scan comparison** also offers each panel as a separate view. The tab-separated text file saved with the finished NPZ includes holds, active harmonic, source K, spot metrics, absolute energy centroids and passband hit counts.
+
+Full-scan live plots use the nominal photon energy on the horizontal axis. During a harmonic hold, samples share the same energy. **Scan history** shows the time spent in the holds and the shutter-closed pre-hold. Beam comparison plots and **History → Settings** report the entrance aperture and exit slit used for the calculation.
 
 **Temperature field** in **Cooling & deformation** marks the steady surface maximum and the two PT100 temperatures on the colour scale. The probes sample the centre of each mechanical end face. **PT100 US** is upstream and **PT100 DS** is downstream along the incident beam projected onto the optic length. Transient scans identify both ends at the first scan point and keep them fixed for the scan. Results with no known longitudinal beam direction label the ends by their local coordinates. The temperature views and data exports include the steady and time-dependent readings in °C.
 

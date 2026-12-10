@@ -1,7 +1,10 @@
 """Read RML documents and resolve optics controls without launching RAY."""
+import base64
 import hashlib
 import math
+import os
 import re
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -132,6 +135,50 @@ def resolve_pgm_controls(raw, config):
         requested={key:config.get(key) for key in ('grating_line_density_l_mm','exit_slit_height_mm','exit_slit_element')},
         original=original,effective=effective,parameter_settings=settings,cache_overrides=list(settings))
 
+
+def beam_openings_caption(effective):
+    def finite(value):
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
+
+    parts = []
+    aperture = effective.get('front_aperture') or {}
+    width, height = finite(aperture.get('width_mm')), finite(aperture.get('height_mm'))
+    if width is not None and height is not None:
+        parts.append(f"{aperture.get('name') or 'Entrance aperture'} {width:g} × {height:g} mm")
+    slit = finite(effective.get('exit_slit_height_mm'))
+    if slit is not None:
+        parts.append(f'Exit slit {1000.*slit:g} µm')
+    return ' · '.join(parts)
+
+
+def saved_thermal_openings(metadata, resolve_controls=resolve_pgm_controls):
+    """Use recorded controls or recover them from an older result's own inputs."""
+    effective = dict((metadata.get('effective_controls') or {}).get('effective') or {})
+    if {'front_aperture','exit_slit_height_mm'} <= effective.keys():
+        return beam_openings_caption(effective)
+
+    sweep = metadata.get('transient_scan') or metadata.get('transient_preview') or {}
+    options = {**(sweep.get('settings') or {}), **(metadata.get('config') or {})}
+    document = metadata.get('beamline')
+    if document:
+        try:
+            resolved = resolve_controls(document,options)['effective']
+        except (KeyError, TypeError, ValueError):
+            pass
+        else:
+            for key, value in resolved.items():
+                effective.setdefault(key,value)
+    if 'front_aperture' not in effective:
+        effective['front_aperture'] = dict(width_mm=options.get('front_width_mm'),
+                                          height_mm=options.get('front_height_mm'))
+    effective.setdefault('exit_slit_height_mm',options.get('exit_slit_height_mm'))
+    return beam_openings_caption(effective)
+
+
 def inspect_rml(path):
     path=Path(path).expanduser().resolve()
     content=path.read_bytes()
@@ -178,19 +225,41 @@ def inspect_rml(path):
     return document
 
 
-def find_result_rml(metadata, result_path, current_path, examples_dir, search_dirs=()):
-    """Resolve the input file recorded in a result, checking its saved hash."""
+def _result_rml_identity(metadata):
     document = metadata.get('rml_document') or metadata.get('beamline') or {}
     if not isinstance(document, dict):
         document = {}
     summary = document.get('summary') or {}
     provenance = metadata.get('provenance') or {}
     config = metadata.get('config') or {}
+    snapshot = metadata.get('rml_snapshot')
     paths = (provenance.get('rml_path'), config.get('rml_path'), metadata.get('rml_path'),
-             summary.get('path'))
+             summary.get('path'), snapshot.get('origin') if isinstance(snapshot, dict) else None)
     recorded = [Path(str(value).replace('\\', '/')).expanduser() for value in paths if value]
     revision = (provenance.get('rml_sha256') or document.get('rml_sha256') or
                 metadata.get('rml_sha256') or (metadata.get('fingerprints') or {}).get('rml_sha256'))
+    return recorded, revision, summary
+
+
+def attach_result_rml(metadata, path, content=None):
+    """Keep the original file bytes only when they match the calculation's RML."""
+    _, revision, _ = _result_rml_identity(metadata)
+    if not revision or metadata.get('rml_snapshot'):
+        return
+    path = Path(path)
+    try:
+        content = path.read_bytes() if content is None else content
+    except OSError:
+        return
+    if hashlib.sha256(content).hexdigest() == revision:
+        metadata['rml_snapshot'] = dict(filename=path.name, origin=str(path.resolve()),
+                                        data=base64.b64encode(content).decode('ascii'))
+
+
+def find_result_rml(metadata, result_path, current_path, examples_dir, search_dirs=(),
+                    snapshot_directory=None):
+    """Resolve the original RML or restore the exact embedded input revision."""
+    recorded, revision, summary = _result_rml_identity(metadata)
     suffixes = ('.rml', '.xml')
     candidates = [path for path in recorded if path.suffix.lower() in suffixes]
     named = [Path(str(value).replace('\\', '/')) for value in
@@ -208,15 +277,45 @@ def find_result_rml(metadata, result_path, current_path, examples_dir, search_di
         candidates.extend(folder / name for name in filenames)
     if current is not None and (revision or current.name.casefold() in names):
         candidates.append(current)
-    candidates.extend(path for path in examples_dir.rglob('*') if path.name.casefold() in names)
-    for candidate in dict.fromkeys(candidates):
+    def matching_file(paths):
+        for candidate in paths:
+            try:
+                if (candidate.is_file() and candidate.suffix.lower() in suffixes and
+                        (not revision or hashlib.sha256(candidate.read_bytes()).hexdigest() == revision)):
+                    return candidate.resolve()
+            except OSError:
+                continue
+        return None
+
+    match = matching_file(dict.fromkeys(candidates))
+    if match is not None:
+        return match
+    snapshot = metadata.get('rml_snapshot')
+    if snapshot_directory is not None and revision and isinstance(snapshot, dict):
+        filename = snapshot.get('filename', '')
         try:
-            if (candidate.is_file() and candidate.suffix.lower() in suffixes and
-                    (not revision or hashlib.sha256(candidate.read_bytes()).hexdigest() == revision)):
-                return candidate.resolve()
-        except OSError:
-            continue
-    return None
+            content = base64.b64decode(snapshot['data'], validate=True)
+            if (isinstance(filename, str) and filename and
+                    not re.search(r'[<>:"/\\|?*\x00-\x1f]', filename) and
+                    Path(filename).suffix.lower() in suffixes and
+                    hashlib.sha256(content).hexdigest() == revision):
+                folder = Path(snapshot_directory) / revision
+                file = folder / filename
+                if matching_file((file,)) is None:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    temporary = None
+                    try:
+                        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+                            temporary = Path(handle.name)
+                            handle.write(content)
+                        os.replace(temporary, file)
+                    finally:
+                        if temporary is not None:
+                            temporary.unlink(missing_ok=True)
+                return file.resolve()
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return matching_file(path for path in examples_dir.rglob('*') if path.name.casefold() in names)
 
 
 def _layout_parameters(component):

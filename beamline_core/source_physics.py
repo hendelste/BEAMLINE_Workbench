@@ -26,6 +26,7 @@ _SR_HBAR=1.054571817e-34
 _SR_HC=1.2398419843320026e-6
 _SR_MEC2=510998.95
 _SR_PREF=_SR_E**2/(16.*math.pi**3*_SR_EPS0*_SR_C)
+_SR_REFERENCE_HARMONICS = (1, 3, 5, 7)
 
 
 def _sr_source_name(source):
@@ -454,6 +455,31 @@ def _sr_angular_rms(p,half_angle,order,energy_nodes,cancel,grid_size=181):
     return dict(rms=[float(v) for v in rms],flux=float(flux),relative_change=float(change or 0.))
 
 
+def _sr_odd_harmonic_moments(p, half_angle, order, energy_nodes, selected, cancel, notify):
+    """Evaluate the same finite-window photon moments at each fixed-gap resonance."""
+    harmonics = set(_SR_REFERENCE_HARMONICS)
+    if p['harmonic'] % 2:
+        harmonics.add(p['harmonic'])
+    records = []
+    for index,harmonic in enumerate(sorted(harmonics)):
+        energy = p['fundamental_ev']*harmonic
+        statistics = selected
+        if harmonic != p['harmonic']:
+            notify(f'Calculate X/Y angular widths · H{harmonic} at {energy:g} eV',
+                   89.+2.*index/len(harmonics))
+            spectral_spread = harmonic*p['periods']*p['energy_spread']
+            count = 5 if spectral_spread<.25 else 9 if spectral_spread<.8 else 17
+            nodes = energy_nodes
+            if p['energy_spread'] and count > len(energy_nodes):
+                points,weights = np.polynomial.hermite.hermgauss(count)
+                nodes = list(zip(np.sqrt(2.)*p['energy_spread']*points,weights/math.sqrt(math.pi)))
+            statistics = _sr_angular_rms(dict(p,harmonic=harmonic,energy_ev=energy),
+                                         half_angle,max(order,8*(harmonic+2)),nodes,cancel)
+        records.append(dict(harmonic=harmonic,energy_ev=energy,
+                            rms_rad=statistics['rms'] if statistics['flux']>0. else None))
+    return records
+
+
 def _sr_accepted_spectrum(p, energy, half_angle, cancel, progress=None):
     """Photon flux per 0.1% BW in the far-field square |x'|, |y'| <= half_angle."""
     from scipy.fft import rfft
@@ -753,11 +779,13 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
         total_power=_sr_total_power(p);max_power=_sr_total_power(p,p['kmax']) if p['kmax'] is not None else None
         notify('Evaluate actual photon angular RMS widths (finite angular window)',88.)
         angular_statistics=_sr_angular_rms(p,theta_limit,q,energies,cancel)
+        odd_moments=_sr_odd_harmonic_moments(p,theta_limit,q,energies,angular_statistics,cancel,notify)
         scan, spectrum = _sr_undulator_spectrum(p, q, cancel)
         result_extra=dict(total_power_W=total_power,max_total_power_W=max_power,harmonic_power_W=harmonic_power,
             integration_error=integration_error,quadrature=q,field_probe_error=probe_error,energy_nodes=len(energies),
             energy_average_error=energy_average_error,
             angular_rms_rad=angular_statistics['rms'],angular_moment_change=angular_statistics['relative_change'],
+            odd_harmonic_angular_moments=odd_moments,
             farfield_window_flux=angular_statistics['flux'],
             spectrum_label='On-axis spectrum · fixed K · filament electron beam',spectrum_unit='ph/s/mrad²/0.1% BW')
     else:
@@ -857,7 +885,7 @@ def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callb
     """
     cancel=cancel or (lambda:None);p=parameters
     if p['kind']!='undulator' or p.get('kmax') is None:return []
-    harmonics=sorted(set([1,3,5,7,int(p['harmonic'])]))
+    harmonics=sorted({*_SR_REFERENCE_HARMONICS,int(p['harmonic'])})
     identity={key:p[key] for key in ('gamma','period_m','periods','kmax','ratio','phase_rad','rotation_rad','current_A')}
     identity.update(model='finite-N-central-cone-LW-v1',harmonics=harmonics)
     digest=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
@@ -910,7 +938,7 @@ def source_physical_rows(document,result=None,current_mA=None,*,numeric=False):
     """A short, translated physical report; no exporter/internal XML fields."""
     rows=[]
     def ordered():
-        priorities={'Source':0,'Storage ring':0,'Undulator':1,'Dipole':1,'Radiation power':2,
+        priorities={'Angular widths (6σ) · fixed K':-1,'Source':0,'Storage ring':0,'Undulator':1,'Dipole':1,'Radiation power':2,
             'Selected radiation':3,'Footprint / angular distribution':4,'Electron beam':5}
         return sorted(rows,key=lambda row:priorities.get(row['group'],10))
     def add(group,label,value,unit='',description=''):
@@ -969,6 +997,25 @@ def source_physical_rows(document,result=None,current_mA=None,*,numeric=False):
             description=(f'RMS of the detailed far-field photon distribution including electron divergence; angular window ±{md["half_angle_mrad"]:.5g} mrad in both axes.'
                 if p['kind']=='undulator' else 'RMS over the entire accepted horizontal fan and complete vertical Bessel profile, including electron angular spread.')
             add('Selected radiation',f'Photon σ{a}′ ({domain})',md['angular_rms_rad'][i]*1.e6,'µrad',description+' Not a fitted Gaussian divergence.')
+    if p['kind']=='undulator':
+        moments = md.get('odd_harmonic_angular_moments')
+        harmonic = md['harmonic']
+        if moments is None and harmonic % 2 and md.get('angular_rms_rad') is not None:
+            moments = [dict(harmonic=harmonic,energy_ev=md['energy_ev'],rms_rad=md['angular_rms_rad'])]
+        group = 'Angular widths (6σ) · fixed K'
+        description = (f'Full ±3σ angular span around the photon-weighted mean in each axis, '
+                       f'using the same ±{md["half_angle_mrad"]:g} mrad window at the indicated resonance. '
+                       'The angular distribution includes off-axis radiation within the window.')
+        for item in moments or ():
+            name,energy = f'H{item["harmonic"]}',item['energy_ev']
+            widths = [6.e3*rms for rms in item['rms_rad']] if item['rms_rad'] is not None else [None,None]
+            if numeric:
+                add(group,f'{name} photon energy',energy,'eV')
+                for axis,value in zip(('X','Y'),widths):
+                    add(group,f'{name} 6σ {axis}',value,'mrad',description)
+            else:
+                pair = ' / '.join(f'{value:.5g}' if value is not None else '—' for value in widths)
+                add(group,f'{name} · {energy:.6g} eV',pair,'mrad (X / Y)',description)
     perA='/A' if p['current_A'] is None else ''
     add('Radiation power','Total broadband power'+(' (accepted fan)' if p['kind']=='dipole' else ''),md['total_power_W'],'W'+perA,
         'Full spectrum and all forward angles for the ideal undulator. For a dipole, only the accepted fan stored in RML is included.')

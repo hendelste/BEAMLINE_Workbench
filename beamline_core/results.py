@@ -3,11 +3,11 @@ import copy as _statistics_copy
 import json
 import os
 import re
-import tempfile
 from pathlib import Path
 import numpy as np
 
 from .json_io import _atomic_json
+from .rml import attach_result_rml
 from .csv_export import csv_table
 from .thermal_readings import ALL_END_FACE_READINGS, PEAK_READING
 
@@ -50,6 +50,7 @@ def save_result(bundle,directory):
     if _on_bragg_result(bundle):
         path=path.with_name(path.stem+'_on_bragg.npz')
     metadata={key:_json_native(bundle.get(key)) for key in ('metadata','validation','exact_values')}
+    attach_result_rml(metadata['metadata'],bundle['metadata']['config']['rml_path'])
     arrays={key:np.asarray(bundle[key]) for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
     field_names=[key for key in SAVED_FIELD_NAMES if key in bundle.get('fields',{})]
     arrays.update({f'field_{key}':np.asarray(bundle['fields'][key]) for key in field_names})
@@ -81,6 +82,57 @@ def load_result(path):
     for key in ('exact_mask','validation_mask','allowed_mask','uncertainty'):
         if result[key].shape!=shape: raise ValueError(f'Saved {key} dimensions are inconsistent.')
     return result
+
+
+def save_cooling_result(directory, metadata, results, errors):
+    """Archive stand-alone FEM fields and their resolved per-optic geometry."""
+    directory = Path(directory)
+    stem = _safe_stem(Path(metadata['beamline']['summary']['filename']).stem)
+    path = directory/f'beamline_{stem}_cooling_fem.npz'
+    arrays = {}
+    optics = {}
+    # Native mesh nodes and connectivity are solver intermediates. Reopened
+    # plots and surface exports use the sampled fields and boundary faces.
+    for index, result in results.items():
+        scalars = {}
+        array_names = []
+        for key,value in result.items():
+            if key in ('mesh_nodes','mesh_tetrahedra'):
+                continue
+            if isinstance(value,np.ndarray):
+                arrays[f'optic_{index}_{key}'] = value
+                array_names.append(key)
+            else:
+                scalars[key] = value
+        optics[str(index)] = dict(scalars,array_fields=array_names)
+    document = _json_native(dict(metadata,result_type='cooling_fem',schema=1,optics=optics,errors=errors))
+    directory.mkdir(parents=True,exist_ok=False)
+    _atomic_json(directory/'request.json', {
+        key:document[key] for key in ('result_type','rml_sha256','energy_eV','coolant_c')
+    })
+    temporary = path.with_suffix('.tmp')
+    try:
+        with temporary.open('wb') as stream:
+            np.savez_compressed(stream,metadata=np.asarray(json.dumps(document,ensure_ascii=False)),**arrays)
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(path)
+
+
+def load_cooling_result(path):
+    with np.load(path,allow_pickle=False) as archive:
+        metadata = json.loads(archive['metadata'].item())
+        if metadata.get('result_type')!='cooling_fem' or metadata.get('schema')!=1:
+            raise ValueError('Unsupported Cooling FEM result format.')
+        results = {}
+        for index, fields in metadata['optics'].items():
+            result = dict(fields)
+            for key in result.pop('array_fields'):
+                result[key] = archive[f'optic_{index}_{key}']
+            results[int(index)] = result
+    return metadata,results,{int(index):message for index,message in metadata['errors'].items()}
+
 
 def _export_scan_csv(bundle,path):
     """Write the full run table. New .txt companions use tab-delimited ASCII."""
@@ -116,40 +168,46 @@ def _export_scan_csv(bundle,path):
                                trace,*(values.get(key) for key in metrics),*thermal_values,*bragg_values])
         return str(path.resolve())
     if bundle.get('metadata',{}).get('thermal_comparison'):
-        point=bundle['metadata']['experiment_point']
-        thermal=point['thermal']
-        bragg=point.get('bragg')
-        bragg_header=_bragg_csv_header(bragg['optics']) if bragg else ()
-        bragg_values=_bragg_csv_values(bragg['setting'],bragg['optics']) if bragg else ()
-        harmonic=point.get('harmonic')
-        source=(harmonic,) if harmonic and harmonic>0 else ()
+        meta = bundle['metadata']
+        points = meta.get('thermal_points') or [meta['experiment_point']]
+        bragg = next((point['bragg'] for point in points if point.get('bragg')), None)
+        bragg_header = _bragg_csv_header(bragg['optics']) if bragg else ()
+        has_harmonics = any((point.get('harmonic') or 0) > 0 for point in points)
         fields=('centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um',
                 'rms_x_um','rms_y_um','beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power',
                 'transmission_percent')
-        elements=thermal.get('elements',())
-        thermal_columns=[(optic,key) for optic in elements if any(key in optic for key,*_ in ALL_END_FACE_READINGS)
-                         for key,*_ in (PEAK_READING,*ALL_END_FACE_READINGS) if key in optic]
-        coolant=thermal.get('coolant_c')
-        annotated=any('extrapolated_intervals_c' in optic for optic in elements)
-        extension='; '.join(
-            f"{optic['name']} ({optic['material']}): "
-            + ', '.join(f'{low:.2f} to {high:.2f} °C' for low,high in optic['extrapolated_intervals_c'])
-            for optic in elements if optic.get('extrapolated_intervals_c'))
-        header=(*(['harmonic'] if source else []),'trace','energy_eV','c',*fields,
+        elements = [optic for point in points for optic in point['thermal'].get('elements', ())]
+        thermal_columns = tuple(dict.fromkeys(
+            (optic.get('index'),optic['name'],key) for optic in elements
+            if any(key in optic for key,*_ in ALL_END_FACE_READINGS)
+            for key,*_ in (PEAK_READING,*ALL_END_FACE_READINGS) if key in optic))
+        annotated = any('extrapolated_intervals_c' in optic for optic in elements)
+        header=(*(['harmonic'] if has_harmonics else []),'trace','energy_eV','c',*fields,
                 *(['extrapolated_optics'] if annotated else []),*bragg_header,
-                *(f"{optic['name']} {key}" for optic,key in thermal_columns))
+                *(f'{name} {key}' for _,name,key in thermal_columns))
         with csv_table(path,header) as write_row:
-            for name,metrics in point['metrics'].items():
-                write_row((*source,name,point['energy'],point['cff'],
-                                 *[metrics.get(field) for field in fields],
-                                 *([extension if name=='With Heatload' else ''] if annotated else []),*bragg_values,
-                                 *(optic.get(key) if name=='With Heatload' else coolant for optic,key in thermal_columns)))
-            delta=thermal['delta']
-            write_row((*source,'Change (with - without)',point['energy'],point['cff'],
-                             *[delta.get(field) for field in fields],*([extension] if annotated else []),
-                             *(['']*len(bragg_header)),
-                             *(optic[key]-coolant if coolant is not None and optic.get(key) is not None else None
-                               for optic,key in thermal_columns)))
+            for point in points:
+                thermal = point['thermal']
+                coolant = thermal.get('coolant_c')
+                optics = {(optic.get('index'),optic['name']): optic for optic in thermal.get('elements',())}
+                readings = [optics.get((index,name),{}).get(key) for index,name,key in thermal_columns]
+                extension = '; '.join(
+                    f"{optic['name']} ({optic['material']}): "
+                    + ', '.join(f'{low:.2f} to {high:.2f} °C' for low,high in optic['extrapolated_intervals_c'])
+                    for optic in optics.values() if optic.get('extrapolated_intervals_c'))
+                source = (point.get('harmonic'),) if has_harmonics else ()
+                bragg = point.get('bragg')
+                bragg_values = _bragg_csv_values(bragg['setting'],bragg['optics']) if bragg else [None]*len(bragg_header)
+                for name, metrics in point['metrics'].items():
+                    heated = name == 'With Heatload'
+                    write_row((*source,name,point['energy'],point['cff'],
+                               *(metrics.get(field) for field in fields),
+                               *([extension if heated else ''] if annotated else []),*bragg_values,
+                               *(readings if heated else [coolant]*len(readings))))
+                write_row((*source,'Change (with - without)',point['energy'],point['cff'],
+                           *(thermal['delta'].get(field) for field in fields),*([extension] if annotated else []),
+                           *([None]*len(bragg_header)),
+                           *(value-coolant if value is not None and coolant is not None else None for value in readings)))
         return str(path.resolve())
     partial=bool(bundle.get('metadata',{}).get('partial') or bundle.get('metadata',{}).get('preview'))
     statistics=_statistics_cells(bundle)

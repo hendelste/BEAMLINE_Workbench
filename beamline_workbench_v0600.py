@@ -39,6 +39,9 @@ from beamline_core.cooling import (_cooling_fem, _prepare_thermoelasticity, _val
 from beamline_core.csv_export import csv_table
 from beamline_core.csv_plot import export_plot_csv
 from beamline_core.thermal_materials import THERMAL_MATERIALS
+from beamline_core.thermal_comparison import (COMPARISON_OVERVIEW, COMPARISON_VIEWS, MAX_COMPARISON_ENERGIES,
+                                              MIN_WIDTH_EFFECTIVE_SAMPLES, annotate_comparison_samples,
+                                              comparison_energies, comparison_figure)
 from beamline_core.thermal_conduction import _focused_nodes
 from beamline_core.thermal_profile import OpticProfile, mechanical_profile
 from beamline_core.thermal_readings import end_face_probe_axes, end_face_probe_positions, end_face_temperatures
@@ -78,7 +81,6 @@ from beamline_core.source_physics import (
     _sr_harmonic_window,
     _sr_undulator_spectrum,
     calculate_source_radiation,
-    source_tuning_curves,
     source_physical_rows,
 )
 from beamline_core.version import (
@@ -109,10 +111,19 @@ from beamline_core.configuration import (
     load_config,
 )
 from beamline_core.rml import (
+    attach_result_rml,
+    beam_openings_caption,
     find_result_rml,
     inspect_pgm_controls,
     resolve_pgm_controls,
     inspect_rml,
+    saved_thermal_openings,
+)
+from beamline_core.beamline_library import (
+    find_beamline_variant,
+    load_beamline_library,
+    rml_path_key,
+    save_beamline_library,
 )
 from beamline_core.results import (
     _safe_stem,
@@ -120,7 +131,9 @@ from beamline_core.results import (
     DERIVED_MAP_FIELDS,
     SAVED_FIELD_NAMES,
     _json_native,
+    load_cooling_result,
     save_result,
+    save_cooling_result,
     load_result,
     _export_scan_csv,
     STATISTICS_EXPORT_FIELDS,
@@ -2027,7 +2040,7 @@ def result_paths(info: BeamlineInfo, mode: str, config: dict | None = None, *, o
         mode_lower += '_adaptive'
     if overrides is None:
         overrides = (_pgm_cache_overrides(info.path) if config is None else
-                     resolve_pgm_controls(inspect_rml(info.path), settings)['cache_overrides'])
+                     _native_scan_controls(inspect_rml(info.path), settings)['cache_overrides'])
     if overrides:
         digest = hashlib.sha256(json.dumps(overrides,sort_keys=True,separators=(',',':')).encode()).hexdigest()[:12]
         stem += '_pgm_'+digest
@@ -5018,9 +5031,10 @@ def _file_fingerprint(path):
 def _pgm_cache_overrides(path):
     if _RUN_PGM_CACHE_SETTINGS is not None:
         return _RUN_PGM_CACHE_SETTINGS
-    if not any(_CONFIG.get(key) is not None for key in ('grating_line_density_l_mm','exit_slit_height_mm')):
+    if not any(_CONFIG.get(key) is not None for key in
+               ('grating_line_density_l_mm','exit_slit_height_mm','front_width_mm','front_height_mm')):
         return []
-    return resolve_pgm_controls(inspect_rml(path),_CONFIG)['cache_overrides']
+    return _native_scan_controls(inspect_rml(path),_CONFIG)['cache_overrides']
 
 
 
@@ -5180,13 +5194,13 @@ def _prepared_trace_rml(path, number_rays, reflection_settings, parameter_settin
         raise ValueError('Runtime RML preparation could not find reflecting optics: '+missing)
     if parameter_settings is None:
         parameter_settings=(_RUN_PGM_PARAMETER_SETTINGS if _RUN_PGM_PARAMETER_SETTINGS is not None
-                            else resolve_pgm_controls(inspect_rml(original),_CONFIG)['parameter_settings'])
+                            else _native_scan_controls(inspect_rml(original),_CONFIG)['parameter_settings'])
     objects_by_name={obj.get('name',''):obj for obj in objects}
     for setting in parameter_settings:
         obj=objects_by_name.get(setting['element'])
         parameter=None if obj is None else obj.find(f"./param[@id='{setting['parameter']}']")
         if parameter is None:
-            raise ValueError(f"Runtime PGM parameter not found: {setting['element']}/{setting['parameter']}")
+            raise ValueError(f"Runtime RML parameter not found: {setting['element']}/{setting['parameter']}")
         parameter.text=format(float(setting['value']),'.17g')
     try:
         descriptor, name = tempfile.mkstemp(prefix=f'.beamline_trace_{os.getpid()}_', suffix='.rml', dir=str(original.parent))
@@ -5838,7 +5852,7 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
         is_dcm=bool(raw['pgm_controls'].get('dcm_available'))
         _notify('stage_plan',steps=_native_scan_stages(cfg['mode'],is_dcm))
         grating=None if is_dcm else inspect_grating(Path(BEAMLINE))
-        controls=resolve_pgm_controls(raw,cfg)
+        controls=_native_scan_controls(raw,cfg)
         _RUN_PGM_CONTROLS=controls
         _RUN_PGM_PARAMETER_SETTINGS=controls['parameter_settings']
         _RUN_PGM_CACHE_SETTINGS=controls['cache_overrides']
@@ -8725,12 +8739,8 @@ def _prepare_performance_figure(figure,size,live):
                       facecolor=PLOT_THEME['canvas'])
     figure.clear()
     if live:
-        # 'none' retains a constrained-layout compatibility placeholder on an
-        # existing Figure, which silently rejects subplots_adjust. Disable the
-        # rc defaults as well, then request an actual absent layout engine.
-        from matplotlib import rc_context
-        with rc_context({'figure.autolayout':False,'figure.constrained_layout.use':False}):
-            figure.set_layout_engine(None)
+        from beamline_core.plot_layout import use_manual_plot_layout
+        use_manual_plot_layout(figure)
     else:
         figure.set_layout_engine('constrained')
     figure.set_facecolor(PLOT_THEME['canvas'])
@@ -8889,7 +8899,7 @@ def _style_axis(ax, field=None, *, compact=False):
     ax.yaxis.label.set_color(PLOT_THEME['muted'])
     ax.title.set_color(accent)
     ax.title.set_fontsize(9 if compact else 10)
-    ax.title.set_fontweight('semibold')
+    ax.title.set_fontweight('bold')
     if getattr(ax, 'name', '') != '3d':
         for name, spine in ax.spines.items():
             spine.set_color(PLOT_THEME['grid'])
@@ -10194,7 +10204,7 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
         title=f"Energy scan overview · c = {section['c_value']:g}\n{subtitle}"
     if state is not None:title=_wrapped_performance_title(fig,title,9)
     fig.suptitle(title,
-                 fontsize=9, color=PLOT_THEME['ink'], fontweight='medium')
+                 fontsize=9, color=PLOT_THEME['ink'])
     if _on_bragg_result(bundle):
         footer = _bragg_unavailable_note(bundle)
     elif _energy_only_result(bundle):
@@ -13122,7 +13132,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
         _check_cancelled();_apply_config(cfg)
         original=Path(cfg['rml_path']).expanduser().resolve()
         original_hash=hashlib.sha256(original.read_bytes()).hexdigest()
-        document=inspect_rml(original);controls=resolve_pgm_controls(document,cfg)
+        document=inspect_rml(original);controls=_native_scan_controls(document,cfg)
         _RUN_PGM_PARAMETER_SETTINGS=controls['parameter_settings']
         info=inspect_beamline(original)
         grating=inspect_grating(original) if controls.get('grating_name') else None
@@ -15761,7 +15771,7 @@ def _workbench_parameter_layout(schema):
     groups = {'Files': [], 'Advanced': []}
     sections = {name: [] for name in ('Scan and optics','Source and harmonics','Survey refinement',
                                        'Adaptive limits','Workers and recovery')}
-    quick = {'mode','optics_mode','energy_min_ev','energy_max_ev','energy_step_ev',
+    quick = {'mode','optics_mode','energy_min_ev','energy_max_ev','energy_step_ev','front_width_mm','front_height_mm',
              'survey_max_ray_points','adaptive_rays'}
     relabel = {'max_jobs_per_ray_process':'Restart after N completed points',
                'max_retries_per_point':'Retries after RAY error',
@@ -16118,6 +16128,25 @@ def _parameter_help(editor, text, label=None):
         _WorkbenchTooltip(label, text)
 
 
+def _flow_workbench_buttons(frame, buttons):
+    available = frame.winfo_width()
+    if available < 2:
+        return
+    x = y = row_height = 0
+    for button in buttons:
+        width = min(button.winfo_reqwidth(),available)
+        height = button.winfo_reqheight()
+        if x and x+width > available:
+            x = 0
+            y += row_height+5
+            row_height = 0
+        button.place(x=x,y=y,width=width)
+        x += width+5
+        row_height = max(row_height,height)
+    if int(frame.cget('height')) != y+row_height:
+        frame.configure(height=y+row_height)
+
+
 class _WorkbenchTooltip:
     """Delayed hover help for workbench parameters and actions."""
     _active = None
@@ -16259,6 +16288,9 @@ def _dashboard_symbol(parent, key, ink, paper):
         stroke(11,14,19,14)
         stroke(11,18,20,18)
         if key=='log': stroke(11,22,16,22)
+    elif key=='history':
+        ring(5,5,25,25)
+        stroke(15,9,15,15,20,18)
     elif key=='source':
         stroke(3,15,7,15,10,7,14,23,18,7,21,20,24,14,27,14)
     elif key=='broadband':
@@ -16400,7 +16432,8 @@ class _WorkbenchPlotPanel:
         except (tk.TclError,AttributeError,TypeError,ValueError):return
 
     def replace(self, figure):
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+        from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
+        from beamline_core.ui_scaling import WorkbenchFigureCanvasTkAgg
         # Figures produced by specialized tabs may use a fixed export-oriented
         # size.  Fit every embedded view to its actual pane before creating the
         # Tk canvas; otherwise a multi-panel source view can extend beneath the
@@ -16439,7 +16472,7 @@ class _WorkbenchPlotPanel:
         if self.figure is not None:
             self.figure.clear()
         self.figure = figure
-        self.canvas = FigureCanvasTkAgg(figure, master=self.frame)
+        self.canvas = WorkbenchFigureCanvasTkAgg(figure, master=self.frame)
         self.toolbar = NavigationToolbar2Tk(self.canvas, self.frame, pack_toolbar=False)
         self.toolbar.update()
         self.toolbar.pack(side='bottom', fill='x')
@@ -17691,6 +17724,30 @@ def _front_aperture_controls(document, options):
     return result
 
 
+def _native_scan_controls(document, options):
+    controls = resolve_pgm_controls(document, options)
+    opening = _front_aperture_controls(document, options)
+    if opening is None:
+        return controls
+    controls['effective']['front_aperture'] = opening
+    original = _front_aperture(document)
+    changes = {key:opening[key] for key in ('width_mm','height_mm') if opening[key]!=original[key]}
+    if not changes:
+        return controls
+    component = document['components'][opening['index']]
+    parameters = _layout_parameters(component)
+    prefix, shape = ('opening', 'openingShape') if opening['kind']=='slit' else ('total', 'geometricalShape')
+    if _heat_outline(dict(name=opening['name'], parameters=parameters), shape)['kind']=='polygon':
+        raise ValueError('Resizing a polygonal Aperture Unit requires the Internal tracer.')
+    for key, value in changes.items():
+        parameter = prefix + ('Width' if key=='width_mm' else 'Height')
+        unit_mm = _layout_scalar({parameter:dict(parameters[parameter],text='1')},parameter,length=True)
+        setting = dict(element=opening['name'], parameter=parameter, value=value/unit_mm)
+        controls['parameter_settings'].append(setting)
+        controls['cache_overrides'].append(setting)
+    return controls
+
+
 def _apply_front_aperture(element, opening):
     if element['kind'] == 'slit':
         keys, outline_key = ('opening_width_mm', 'opening_height_mm'), 'openingShape'
@@ -17770,6 +17827,13 @@ def _heat_controls(document, options):
             density if density is not None else _layout_scalar(_layout_parameters(grating),'lineDensity'))
     controls['effective']['front_aperture'] = _front_aperture_controls(document, options)
     return controls
+
+
+def _internal_scan_controls(document, options):
+    if _heat_ml_pair(document) is not None or any(
+            options.get(key) not in (None,'') for key in ('front_width_mm','front_height_mm')):
+        return _heat_controls(document, options)
+    return resolve_pgm_controls(document, options)
 
 
 def _heat_setting_text(key,value):
@@ -24185,7 +24249,7 @@ def _heat_weighted_quantiles(values, weights, probs):
 
 
 def _heat_rcwa_table(element, energy, angle, watts, sampling, cachedir, notify, cancel, *,
-                     full_band=False, shared=None):
+                     full_band=False, shared=None, progress=None):
     """Evaluate a checked energy–grazing-angle table, with persistent node caching."""
     model = _heat_grating(element)
     sigma_excluded = .00005
@@ -24357,11 +24421,15 @@ def _heat_rcwa_table(element, energy, angle, watts, sampling, cachedir, notify, 
         slices = meshes[resolution]['thickness_nm'].size
         notify(f'{name}: local RCWA for s/p and all orders (±{chosen}, {slices} depth layers, '
                f'{len(grid_e)} × {len(grid_a)} nodes)',None)
+        started = time.monotonic()
         for j,en in enumerate(grid_e):
             for k,a in enumerate(grid_a):
                 table[j,k] = solve(float(en),float(a),chosen,depth_steps)
-            if j%max(1,len(grid_e)//7)==0:
-                notify(f'{name}: RCWA energy node {j+1}/{len(grid_e)}',None)
+            if j%max(1,len(grid_e)//7)==0 or j+1==len(grid_e):
+                if progress is None:
+                    notify(f'{name}: RCWA energy node {j+1}/{len(grid_e)}',None)
+                else:
+                    progress(j+1,len(grid_e),time.monotonic()-started)
 
         def interpolate(e, a):
             return _heat_rcwa_interpolate(grid_e, grid_a, table, np.array([e]), np.array([a]))[0]
@@ -25107,14 +25175,15 @@ def _thermal_reflector_footprint(file, quantities, cancel):
         yield x,y,dict(zip(quantities,power)),rep.astype(int)
 
 
-def _thermal_grating_footprint(element, hits, spectrum, cfg, cache_directory, budget, cancel, notify):
+def _thermal_grating_footprint(element, hits, spectrum, cfg, cache_directory, budget, cancel, notify, *, rcwa_progress=None):
     if not budget['incident_W']:
         return
     spectrum.seek(0)
     energy,angle,watts = np.fromfile(spectrum).reshape(-1,3).T
     sampling = cfg['sampling']
     orders,en,an,table,covered,diagnostics = _heat_rcwa_table(element,energy,angle,watts,
-        'Fine' if sampling.startswith('Fine') else sampling,cache_directory,notify,cancel,full_band=True)
+        'Fine' if sampling.startswith('Fine') else sampling,cache_directory,notify,cancel,full_band=True,
+        progress=rcwa_progress)
     del energy,angle,watts,covered
     order_watts = np.zeros(len(orders))
     unresolved = 0.
@@ -25151,7 +25220,7 @@ def _heat_meridional_sign(geometry, index, projection=None):
     return int(np.sign(projection)) if abs(projection)>1.e-8 else 0
 
 
-def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_directory, cancel, notify):
+def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_directory, cancel, notify, *, rcwa_progress=None):
     """Transport source blocks and accumulate only the loads needed by the thermal solve."""
     optics = geometry[1:max(targets)+1]
     caches = {'materials': {}}
@@ -25225,7 +25294,8 @@ def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_d
             file.seek(0)
             quantities = item['quantities']
             if element['kind']=='grating':
-                blocks = _thermal_grating_footprint(element,file,spectrum,cfg,cache_directory,budget,cancel,notify)
+                blocks = _thermal_grating_footprint(element,file,spectrum,cfg,cache_directory,budget,cancel,notify,
+                                                    rcwa_progress=rcwa_progress)
             else:
                 blocks = _thermal_reflector_footprint(file,quantities,cancel)
             bounds = extents[i] if incident_W>0. else (np.empty(0),np.empty(0))
@@ -25241,7 +25311,7 @@ def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_d
 
 
 def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache_directory=None,
-                       _thermal_targets=None, _ml_tuning=None, **options):
+                       _thermal_targets=None, _ml_tuning=None, _rcwa_progress=None, **options):
     """Calculate per-optic broadband power density for one operating point.
 
     The fixed-K spectrum is integrated with four scrambled Sobol samples.
@@ -25297,7 +25367,8 @@ def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache
     if (_thermal_targets and _thermal_targets<=selected.keys()
             and all(selected[i]['kind'] in (*_HEAT_REFLECTORS,'foil') for i in _thermal_targets)
             and all(g['kind']!='grating' for g in geometry[1:max(_thermal_targets)])):
-        return _thermal_heatload_blocks(document,geometry,selected,_thermal_targets,cfg,cache_directory,cancel,notify)
+        return _thermal_heatload_blocks(document,geometry,selected,_thermal_targets,cfg,cache_directory,cancel,notify,
+                                        rcwa_progress=_rcwa_progress)
     if len(geometry) > 1 and np.linalg.norm(geometry[1]['origin']-geometry[0]['origin']) < 3500.:
         notes.append('The first aperture or optic is close to the source. Compare its footprint with a finite-distance Source calculation when near-field effects matter.')
     if any(item['kind']=='grating' for item in selected.values()):
@@ -26059,7 +26130,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
         summary += f'   ·   integral SE {error:.2%}'
         if error > .15 or effective < 25:
             summary += '   ·   low sampling support'
-    fig.suptitle(heading+'\n'+summary, fontsize=11, fontweight='semibold')
+    fig.suptitle(heading+'\n'+summary, fontsize=11, fontweight='bold')
     return fig
 
 
@@ -26077,12 +26148,9 @@ def _heat_caption(result):
         parts.append(f'gap {source["gap_mm"]:.6g} mm')
     if source.get('resonance_ev') is not None:
         parts.append(f'H{source["harmonic"]} resonance {source["resonance_ev"]:.6g} eV')
-    opening = result.get('controls',{}).get('front_aperture')
+    opening = beam_openings_caption(result.get('controls') or {})
     if opening:
-        parts.append(f'{opening["name"]} {opening["width_mm"]:g} × {opening["height_mm"]:g} mm')
-    slit_gap = result.get('controls',{}).get('exit_slit_height_mm')
-    if slit_gap is not None:
-        parts.append(f'Exit slit {slit_gap*1000:g} µm')
+        parts.append(opening)
     parts.append(f'{source["current_mA"]:g} mA')
     return '  ·  '.join(parts)
 
@@ -26253,7 +26321,7 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
     is_3d = view in ('3D surface','3D height profile','3D footprint')
     axis = figure.add_subplot(projection='3d' if is_3d else None)
     axis.set_gid('heatload_map')
-    axis.set_title(text, fontsize=9, color='#506683', pad=13)
+    figure.supxlabel(text, fontsize=9, color='#506683')
     axis.set_facecolor('white')
 
     labels, bounds = _heat_axes(item)
@@ -26342,13 +26410,17 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     HEAT_VIEWS = {
         'heatload': ('Power maps', 'Set the operating point and click Calculate absorbed power. Then choose an element and the power quantity to display.'),
         'cooling': ('Cooling & deformation', 'Choose an element and its FEM material. Select Material properties to see its curves. Calculate absorbed power before running the FEM. Export surface saves the selected optic’s calculated surface profile for RayUI.'),
-        'thermal_compare': ('Beam comparison', 'Compare at one energy or open a transient scan to set the energy range, '
+        'thermal_compare': ('Beam comparison', 'Compare one or more energies or open a transient scan to set the energy range, '
                             'scan rate, holds and optics to deform.'),
     }
     TAB_HELP = {
-        'dashboard': ('Choose an RML beamline or open a saved result.', 'Use the cards to go to a calculation, a plot or run diagnostics.'),
-        'rml': ('Search for an element or parameter in the RML tree. Press Esc to clear the filter.',
-                'Select a row and use Copy row or Ctrl+C. Reload file reads the current input again.'),
+        'dashboard': ('Choose a saved beamline and variant, or use Choose RML to open a file.',
+                      'Use the cards to go to a calculation, a plot or run diagnostics.'),
+        'rml': ('Use New entry to remember a single RML or group several complete RMLs. '
+                'Choose a saved beamline and variant to change the active input.',
+                'In Schematic, select an element to see its RML parameters. '
+                'The grating density and exit slit gap also apply in the other tabs.',
+                'Use Parameters to search the imported RML tree. Select a row and use Copy row or Ctrl+C.'),
         'sideview': ('Choose RML geometry for metric projections or Schematic for presentation-ready top and side views with a distance ruler.',
                      'Set energy and the number of rays, then use Trace beam. Internal runs without RayUI. Use Tracer to switch engines, or Open trace to inspect a saved snapshot.'),
         'source': ('Choose a source model, energy and harmonic, then select Calculate source.',
@@ -26416,6 +26488,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._cancel_at = None
         self._settings_job = None
         self._settings_file = _workbench_settings_path()
+        self._beamline_library_file = self._settings_file.with_name('beamline_library.json')
+        try:
+            self._beamline_library = load_beamline_library(self._beamline_library_file)
+            library_notice = ''
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            self._beamline_library = {}
+            library_notice = f'Could not read the saved beamlines: {error}'
+        self._beamline_archive = None
+        self._beamline_group = tk.StringVar()
+        self._beamline_variant = tk.StringVar()
         self._last_activity = None
         self._stage_started = None
         self._stage_name = ''
@@ -26487,6 +26569,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._monitor.start(worker_pid=None,ray_executable=self.variables['ray_executable'].get())
         if startup_notice:
             self._append_log(startup_notice)
+        if library_notice:
+            self._append_log(library_notice)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.root.bind('<F5>', self._scan_shortcut)
         self.root.bind('<Control-q>', lambda e: self.close())
@@ -26496,8 +26580,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.root.after_idle(lambda: self.open_result(result_path))
 
     def _style(self):
-        import tkinter.font as tkfont
-
         style = ttk.Style(self.root)
         style.theme_use('clam')
         self.font = 'Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans'
@@ -26505,50 +26587,74 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         style.configure('Card.TFrame', background='white')
         style.configure('Card.TLabel', background='white')
         style.configure('Muted.TLabel', background='white', foreground='#52676b', font=(self.font,9))
+        style.configure('GeometryWarning.TLabel', background='#fff2dd', foreground='#70421e', font=(self.font,9))
+        style.configure('GeometryWarning.TFrame', background='#fff2dd')
+        style.configure('GeometryWarning.TButton', background='#fbe3b7', foreground='#533219',
+                        font=(self.font,9,'underline'))
+        style.map('GeometryWarning.TButton', background=[('active','#f7d598'),('focus','#f7d598')])
         style.configure('Footer.TLabel', background=self.BG, foreground='#52676b', font=(self.font,9))
         style.configure('Section.TLabel', background='white', foreground=self.BLUE, font=(self.font,10,'bold'))
         style.configure('TNotebook', background=self.BG, borderwidth=0, tabmargins=(0,3,0,0))
-        style.configure('TNotebook.Tab', padding=(8,8), font=(self.font,9,'bold'), background='#e4eeeb', borderwidth=0)
-        style.configure('Results.TNotebook.Tab',padding=(3,9),font=(self.font,9,'bold'))
+        style.configure('TNotebook.Tab', font=(self.font,9,'bold'), background='#e4eeeb', borderwidth=0)
+        style.configure('Results.TNotebook.Tab',font=(self.font,9,'bold'))
         style.map('TNotebook.Tab', background=[('selected',self.BLUE),('active','#d3e8e2')],
                   foreground=[('selected','white'),('active',self.BLUE)])
-        style.configure('TEntry', padding=(7,6), fieldbackground='white', bordercolor='#cfdbeb', lightcolor='#cfdbeb', darkcolor='#cfdbeb')
+        style.configure('TEntry', fieldbackground='white', bordercolor='#cfdbeb', lightcolor='#cfdbeb', darkcolor='#cfdbeb')
         style.map('TEntry', bordercolor=[('focus',self.TEAL)], fieldbackground=[('disabled','#f0f3f8')], foreground=[('disabled','#9aa8bc')])
-        style.configure('TCombobox', padding=(6,5), fieldbackground='white', bordercolor='#cfdbeb', arrowsize=13)
-        style.configure('Compact.TCombobox',padding=(4,3))
-        style.configure('Compact.TEntry',padding=(5,3))
-        style.configure('Compact.TButton',padding=(7,4))
+        style.configure('TCombobox', fieldbackground='white', bordercolor='#cfdbeb')
         style.map('TCombobox', fieldbackground=[('disabled','#f0f3f8'),('readonly','white')], foreground=[('disabled','#9aa8bc')])
-        style.configure('TCheckbutton', background='white', padding=3)
+        style.configure('TCheckbutton', background='white')
         style.layout('HeatView.TRadiobutton',style.layout('Toolbutton'))
         style.configure('HeatView.TRadiobutton',background='#edf4f1',foreground=self.NAVY,
-                        font=(self.font,10,'bold'),padding=(9,7),anchor='center',
+                        font=(self.font,10,'bold'),anchor='center',
                         borderwidth=1,bordercolor='#bfd5cf',relief='flat')
         style.map('HeatView.TRadiobutton',
                   background=[('selected',self.BLUE),('active','#d5e9e3')],
                   foreground=[('selected','white')],
                   bordercolor=[('focus',self.TEAL),('selected',self.BLUE)])
-        style.configure('TButton', padding=(10,7), background='#edf4f1', bordercolor='#c7d9d4', relief='flat')
+        style.configure('TButton', background='#edf4f1', bordercolor='#c7d9d4', relief='flat')
         style.map('TButton', background=[('active','#dbece6')], foreground=[('disabled','#748387')])
         style.configure('Calc.TButton', background=self.TEAL, foreground='white', bordercolor=self.TEAL,
-                        padding=(15,11), font=(self.font,11,'bold'))
+                        font=(self.font,11,'bold'))
         style.map('Calc.TButton', background=[('active','#008d8a'),('disabled','#b8cadb')], foreground=[('disabled','white')])
-        style.configure('Run.TButton',padding=(13,6),background='#087c78',foreground='white',
+        style.configure('Run.TButton',background='#087c78',foreground='white',
                         font=(self.font,10,'bold'),borderwidth=0)
         style.map('Run.TButton',background=[('disabled','#bcc9d5'),('active','#09605f')],foreground=[('disabled','#35485e')])
-        style.configure('Nav.TButton',anchor='w',padding=(10,5),foreground='#184c83',background='#edf4fb')
-        style.configure('Stop.TButton', foreground='#852c40', background='#fce7eb', padding=(7,4),
+        style.configure('Nav.TButton',anchor='w',foreground='#184c83',background='#edf4fb')
+        style.configure('Stop.TButton', foreground='#852c40', background='#fce7eb',
                         borderwidth=1,bordercolor='#e7b6c0',relief='flat')
         style.map('Stop.TButton', background=[('disabled','#faeef0'),('pressed','#edbec8'),('active','#f7d8df')],
                   foreground=[('disabled','#966d76')],bordercolor=[('focus','#a4485a'),('disabled','#efdae0')])
-        tree_font = (self.font,9)
-        line_height = tkfont.Font(root=self.root,font=tree_font).metrics('linespace')
-        row_height = max(25,line_height+round(self.root.winfo_fpixels('4p')))
-        style.configure('Treeview', rowheight=row_height, fieldbackground='white', background='white', font=tree_font, borderwidth=0)
-        style.configure('Treeview.Heading', font=(self.font,9,'bold'), padding=7, background='#e8efff', foreground=self.BLUE)
+        style.configure('Treeview', fieldbackground='white', background='white', font=(self.font,9), borderwidth=0)
+        style.configure('Treeview.Heading', font=(self.font,9,'bold'), background='#e8efff', foreground=self.BLUE)
         style.map('Treeview', background=[('selected','#dce8ff')], foreground=[('selected',self.NAVY)])
         style.configure('Thin.Horizontal.TProgressbar', background=self.TEAL, troughcolor='#dce7f4', borderwidth=0, thickness=8)
         style.configure('TScale', background='white', troughcolor='#dbe7f5')
+        self._scale_control_styles(round(self.root.winfo_fpixels('1i')) if sys.platform == 'win32' else 144)
+
+    def _scale_control_styles(self, dpi):
+        import tkinter.font as tkfont
+
+        style = ttk.Style(self.root)
+        self._ui_scale = dpi / 144
+        def pixels(*sizes):
+            return tuple(max(1, round(size*self._ui_scale)) for size in sizes)
+        for name, padding in (
+            ('TNotebook.Tab',(8,8)), ('TEntry',(7,6)),
+            ('TCombobox',(6,5)), ('Compact.TCombobox',(4,3)), ('Compact.TEntry',(5,3)),
+            ('Compact.TButton',(7,4)), ('TCheckbutton',(3,)), ('HeatView.TRadiobutton',(9,7)),
+            ('TButton',(10,7)), ('Calc.TButton',(15,11)), ('Run.TButton',(13,6)),
+            ('Nav.TButton',(10,5)), ('Stop.TButton',(7,4)), ('Treeview.Heading',(7,)),
+            ('GeometryWarning.TButton',(7,3)),
+        ):
+            style.configure(name, padding=pixels(*padding))
+        style.configure('TCombobox', arrowsize=pixels(13)[0])
+        style.configure('TScrollbar', arrowsize=pixels(14)[0])
+        style.configure('TScale', sliderlength=pixels(30)[0])
+        rows = tkfont.Font(root=self.root,font=style.lookup('Treeview','font')).metrics('linespace')
+        style.configure('Treeview', rowheight=max(pixels(25)[0], rows+round(self.root.winfo_fpixels('4p'))))
+        if hasattr(self,'right_tabs'):
+            self._fit_result_tabs()
 
     def _build(self):
         header = tk.Frame(self.root, background='white')
@@ -26826,17 +26932,23 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         else:
             self.stage_overview.pack_forget()
 
-    def _fit_result_tabs(self,event):
+    def _fit_result_tabs(self,event=None):
         # Tk does not scroll notebook headers. Size from the actual font/DPI so
         # every result tab remains reachable at the supported window minimum.
         import tkinter.font as tkfont
-        font=tkfont.Font(root=self.root,family=self.font,size=9,weight='bold')
-        required=sum(font.measure(self.right_tabs.tab(tab,'text'))+10 for tab in self.tabs.values())+8
-        compact=event.width<required
-        if compact!=getattr(self,'_result_tabs_compact',None):
-            self._result_tabs_compact=compact
-            ttk.Style(self.root).configure('Results.TNotebook.Tab',padding=(2 if compact else 3,9),
-                                           font=(self.font,8 if compact else 9,'bold'))
+        width = self.right_tabs.winfo_width() if event is None else event.width
+        labels = [self.right_tabs.tab(tab,'text') for tab in self.tabs.values()]
+        for size in (9,8,7):
+            font = tkfont.Font(root=self.root,family=self.font,size=size,weight='bold')
+            padding = max(1,round((3 if size==9 else 2)*self._ui_scale))
+            required = sum(font.measure(label)+2*padding+4 for label in labels)+8
+            if required <= width:
+                break
+        layout = (size,padding,round(9*self._ui_scale))
+        if layout != getattr(self,'_result_tabs_layout',None):
+            self._result_tabs_layout = layout
+            ttk.Style(self.root).configure('Results.TNotebook.Tab',padding=layout[1:],
+                                           font=(self.font,size,'bold'))
 
     def _show_tab_help(self,_event=None):
         key=next((key for key,tab in self.tabs.items() if str(tab)==self.right_tabs.select()),'dashboard')
@@ -27392,9 +27504,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 if self._source_key()!=self._source_failed_key:self._source_job=self.root.after(650,self._start_source_trace)
             except (ValueError,TypeError,KeyError):pass
 
-    def _source_distance_changed(self):
-        self._source_tuning_changed()
-
     def _sync_source_spectrum_range(self):
         source = (self._source_document or {}).get('source', {})
         model=self.source_model.get()
@@ -27620,7 +27729,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             'k': 'Dimensionless undulator strength. A tuning mode can calculate it from the requested resonance.',
             'gap_mm': 'Magnetic gap in mm. The loaded calibration converts between gap and K.',
             'front_width_mm': 'Full horizontal opening of the entrance aperture in mm. Available when a suitable upstream aperture is identified.',
-            'front_height_mm': 'Full vertical opening of the entrance aperture in mm. Heatload and Broadband share this opening.',
+            'front_height_mm': 'Full vertical opening of the entrance aperture in mm. Energy Plots, Heatload and Broadband share this opening.',
             'c_factor': 'PGM fixed-focus constant. A multilayer PGM uses the Bragg-matched operating point automatically.',
             'source_setting': 'Tune the gap to the mono energy, derive the mono energy from the gap, or set both independently. Harmonic refers to the undulator resonance.',
             'exit_slit_height_mm': 'Full opening in the dispersive direction (RML openingHeight). 0.050 mm = 50 µm. Zero closes the slit. Clear the field to use the RML value. The setting is shared with Heatload and Scan.',
@@ -27909,12 +28018,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._heat_values = {key:tk.StringVar(value=value) for key,value in (
             ('energy_eV',''), ('c_factor',''), ('current_mA',''),
             ('source_setting',_HEAT_TUNE_ENERGY), ('k',''), ('harmonic',''), ('gap_input','K'), ('gap_mm',''),
-            ('front_width_mm',''), ('front_height_mm',''),
             ('element',''), ('quantity','incident'), ('view','2D heatmap'), ('scale','Linear'),
             ('extent','Full optic'), ('resolution',_HEAT_SMOOTH),
         )}
         self._heat_values['sampling'] = self._heat_sampling
-        self._heat_values['exit_slit_height_mm'] = self.variables['exit_slit_height_mm']
+        for key in ('exit_slit_height_mm','front_width_mm','front_height_mm'):
+            self._heat_values[key] = self.variables[key]
         self._transport_widgets = []
         self._transport_source = self._heat_gap_curve = self._heat_front = None
         self._heat_aperture_label = tk.StringVar(value='Entrance aperture')
@@ -28080,6 +28189,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if key != active:
                 section.pack_forget()
         self._heat_result_sections[active].pack(fill='both',expand=True)
+        self._refresh_optic_geometry_warnings()
         self._sync_stage_visibility()
         self._render_current()
 
@@ -28091,6 +28201,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._thermal_energy = tk.StringVar()
         self._thermal_c = tk.StringVar()
         self._thermal_view = tk.StringVar(value=_FOOTPRINT_VIEW)
+        self._thermal_detail = tk.StringVar()
+        self._thermal_detail_points = {}
         self._thermal_sweep_settings = {}
         settings=ttk.Frame(parent,style='Card.TFrame',padding=(10,3,10,3))
         settings.pack(fill='x')
@@ -28109,8 +28221,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             _parameter_help(editor,help_text,caption)
             return editor
 
-        self._thermal_energy_entry=field(settings,'Energy [eV]',self._thermal_energy,9,
-                                         'Monochromator energy for both broadband traces.')
+        self._thermal_energy_entry=field(settings,'Energies [eV]',self._thermal_energy,26,
+            f'Enter up to {MAX_COMPARISON_ENERGIES} energies separated by commas or semicolons. Use a decimal point. '
+            'The strongest reachable configured harmonic is selected at each energy.')
+        self._thermal_energy_entry.bind('<Return>',lambda event:self.thermal_compare_button.invoke())
         self._thermal_c_entry=field(settings,'c',self._thermal_c,10,
                                     'Fixed-focus constant for the PGM. Multilayer pairs are aligned automatically.',())
         self._thermal_optics=field(settings,'Optics',self.variables['optics_mode'],9,
@@ -28121,6 +28235,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._thermal_slit_entry=field(settings,'Exit slit gap [mm]',self.variables['exit_slit_height_mm'],8,
                                        'Full exit-slit opening for both traces. Blank uses the RML opening.')
         self._thermal_slit_entry.bind('<FocusOut>',lambda event:self._refresh_pgm_controls(),add='+')
+        aperture=ttk.Frame(parent,style='Card.TFrame',padding=(10,2))
+        aperture.pack(fill='x',before=thermal)
+        aperture_hint = 'Full clear entrance opening in mm. Shared with Power maps and Cooling & deformation. Blank uses the RML opening.'
+        self._thermal_aperture_editors=(
+            field(aperture,'Aperture width [mm]',self._heat_values['front_width_mm'],8,aperture_hint),
+            field(aperture,'Height [mm]',self._heat_values['front_height_mm'],8,aperture_hint),
+        )
+        for editor in self._thermal_aperture_editors:
+            editor.bind('<KeyRelease>', lambda event:self._heatload_input_changed())
+        ttk.Label(aperture,textvariable=self._heat_aperture_label,style='Muted.TLabel').pack(side='left')
         self._thermal_temperature=field(thermal,'Coolant [°C]',self._cooling_values['temperature'],7,
                                         'Shared with Cooling & deformation.')
         self._thermal_conductivity=field(thermal,'k override [W/(m·K)]',
@@ -28132,13 +28256,20 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             command=self._choose_thermal_elements,style='Compact.TButton')
         self.thermal_elements_button.pack(side='left')
 
+        geometry_row=ttk.Frame(parent,style='Card.TFrame',padding=(10,0))
+        geometry_row.pack(fill='x')
+        geometry_row.columnconfigure(0,weight=1)
+        self._thermal_geometry_warning=self._build_optic_geometry_warning(geometry_row)
+        self._thermal_geometry_warning.grid(row=0,column=0,sticky='ew')
+        self._thermal_geometry_warning.grid_remove()
+
         actions=ttk.Frame(parent,style='Card.TFrame',padding=(10,3,10,4))
         actions.pack(fill='x')
         self.thermal_compare_button=ttk.Button(actions,text='Compare with / without Heatload',
             command=lambda:self.start_calculation(point_action='thermal'),style='Run.TButton')
         self.thermal_compare_button.pack(side='left',padx=(0,5))
         _WorkbenchTooltip(self.thermal_compare_button,
-            'Traces the same broadband start rays twice with the Internal tracer. '
+            'At each entered energy, traces the same broadband start rays twice with the Internal tracer. '
             'The selected optics are deformed in the heated trace.')
         self._thermal_stop=ttk.Button(actions,text='Stop',command=self.cancel_calculation,style='Stop.TButton')
         self._thermal_stop.pack(side='left',padx=(0,5))
@@ -28159,6 +28290,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._thermal_plot_selector=field(thermal,'View',self._thermal_view,23,
             'Choose the visualization for the current Heatload result.',(_FOOTPRINT_VIEW,))
         self._thermal_plot_selector.bind('<<ComboboxSelected>>',lambda event:self._draw_thermal_comparison())
+        self._thermal_detail_row=ttk.Frame(files,style='Card.TFrame')
+        self._thermal_detail_selector=field(self._thermal_detail_row,'Detail at',self._thermal_detail,23,
+            'Show the footprint, spectrum and beam metrics for this operating point.',())
+        self._thermal_detail_selector.bind('<<ComboboxSelected>>',self._show_thermal_point)
         self._thermal_export_figure=ttk.Button(files,text='Export figure…',
             command=lambda:self.export_figure('thermal_compare'),style='Compact.TButton')
         self._thermal_export_figure.pack(side='right')
@@ -28172,6 +28307,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _build_heatload_cooling_controls(self, parent):
         self._cooling_results={}
         self._cooling_errors={}
+        self._cooling_result_path=None
         self._cooling_items={}
         self._cooling_optic_indices=set()
         self._thermal_materials={}
@@ -28246,6 +28382,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 w.grid() if value.get() else w.grid_remove()
             variable.trace_add('write',show_note)
             show_note()
+        self._cooling_geometry_warning=self._build_optic_geometry_warning(notes)
+        self._cooling_geometry_warning.grid(row=2,column=0,sticky='ew',padx=10)
+        self._cooling_geometry_warning.grid_remove()
         self.plot_panels['cooling']=_WorkbenchPlotPanel(parent)
 
     def _cooling_optic_index(self):
@@ -28263,24 +28402,193 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _optic_profile_key(document, index):
         component = document['components'][index]
         optic = component['attributes'].get('uuid') or f"{index}:{component['type']}:{component['name']}"
-        return os.path.normcase(document['summary']['path']),optic
+        return rml_path_key(document['summary']['path']),optic
+
+    def _optic_profile_documents(self, document):
+        path = document['summary']['path']
+        archive = getattr(self,'_beamline_archive',None)
+        if archive and rml_path_key(path)==rml_path_key(archive[0]):
+            path = archive[1]
+        library = getattr(self,'_beamline_library',{})
+        choice = getattr(self,'_beamline_group',None)
+        group,_ = find_beamline_variant(library,path,choice.get() if choice is not None else '')
+        documents = [(rml_path_key(path),document)]
+        for variant in library.get(group,{}).values():
+            if rml_path_key(variant)==documents[0][0]:
+                continue
+            try:
+                documents.append((rml_path_key(variant),inspect_rml(variant)))
+            except (OSError,ValueError,ET.ParseError):
+                continue
+        return documents
+
+    def _optic_profile_targets(self, documents, index):
+        path,document = documents[0]
+        component = document['components'][index]
+        _,optic = self._optic_profile_key(document,index)
+        targets = {(path,optic):component}
+        uuid = str(component['attributes'].get('uuid') or '').strip().casefold()
+        if not uuid:
+            return targets
+        def matches(candidate):
+            return [item for item in candidate['components']
+                    if str(item['attributes'].get('uuid') or '').strip().casefold()==uuid]
+        if len(matches(document)) != 1:
+            return targets
+        for path,variant in documents[1:]:
+            candidates = matches(variant)
+            if len(candidates)==1 and candidates[0]['type'].casefold()==component['type'].casefold():
+                candidate = candidates[0]
+                targets[path,candidate['attributes']['uuid']] = candidate
+        return targets
+
+    @staticmethod
+    def _stored_optic_profile(saved, targets):
+        local,*siblings = targets
+        path,optic = local
+        if optic in saved.get(path,{}):
+            return saved[path][optic],None
+        entries = [(p,saved.get(p,{}).get(key)) for p,key in siblings]
+        shared = [(p,profile) for p,profile in entries if profile is not None]
+        if not shared:
+            return None,None
+        source,profile = shared[0]
+        if any(other!=profile for _,other in shared[1:]):
+            raise ValueError('Matching variants contain different saved geometries. Choose a geometry and scope in Optic geometry.')
+        return profile,Path(source).name
+
+    def _save_optic_profile(self, destination, saved, targets, profile, share):
+        keys = list(targets) if share else list(targets)[:1]
+        if profile is not None:
+            for path,key in keys:
+                component = targets[path,key]
+                _,bounds = self._optic_profile_aperture(component)
+                try:
+                    mechanical_profile(profile,bounds)
+                except ValueError as error:
+                    raise ValueError(f'{Path(path).name} · {component["name"]}: {error}') from error
+        for path,key in keys:
+            entries = saved.setdefault(path,{})
+            if profile is not None:
+                entries[key] = asdict(profile)
+            elif not share and len(targets)>1:
+                # Keep an explicit per-variant default so inheritance stays off.
+                entries[key] = None
+            else:
+                entries.pop(key,None)
+        _atomic_json(destination,saved)
+
+    def _inspect_optic_profiles(self, document, indices):
+        _,saved = self._optic_profile_store()
+        documents = self._optic_profile_documents(document)
+        profiles = {}
+        errors = {}
+        for index in indices:
+            component = document['components'][index]
+            try:
+                targets = self._optic_profile_targets(documents,index)
+                settings,_ = self._stored_optic_profile(saved,targets)
+                if settings is None:
+                    continue
+                profile = OpticProfile(**settings)
+                if profile.is_tee or len(targets)>1:
+                    _,bounds = self._optic_profile_aperture(component)
+                    mechanical_profile(profile,bounds)
+            except (ValueError,TypeError,KeyError) as error:
+                errors[index] = f'{component["name"]}: {error} Review Optic geometry.'
+                continue
+            profiles[str(index)] = settings
+        return profiles,errors
 
     def _optic_profiles(self, document, indices):
-        _,saved = self._optic_profile_store()
-        profiles = {}
-        for index in indices:
-            path,optic = self._optic_profile_key(document,index)
-            settings = saved.get(path,{}).get(optic)
-            if settings is not None:
-                if settings['kind']=='tee':
-                    component = document['components'][index]
-                    _,bounds = self._optic_profile_aperture(component)
-                    try:
-                        mechanical_profile(settings,bounds)
-                    except ValueError as error:
-                        raise ValueError(f'{component["name"]}: {error} Review Optic geometry.') from error
-                profiles[str(index)] = settings
+        profiles,errors = self._inspect_optic_profiles(document,indices)
+        if errors:
+            raise ValueError(next(iter(errors.values())))
         return profiles
+
+    def _optic_geometry_profile_report(self, document, indices):
+        try:
+            return self._inspect_optic_profiles(document,sorted(indices)),None
+        except (OSError,ValueError,TypeError) as error:
+            return ({},{}),str(error)
+
+    @staticmethod
+    def _optic_geometry_warning_content(document, indices, report):
+        if not document or not indices:
+            return '',()
+        (profiles,errors),read_error = report
+        if read_error is not None:
+            return f'Cannot check saved optic geometry. {read_error}',()
+        missing = [i for i in sorted(indices) if str(i) not in profiles and i not in errors]
+        lines = []
+        if missing:
+            lines.append('FEM uses RML-based cuboid approximations. Select an optic to set its geometry.')
+        lines.extend(errors[i] for i in sorted(indices) if i in errors)
+        links = tuple((i,document['components'][i]['name']) for i in sorted(indices)
+                      if i in missing or i in errors)
+        return '\n'.join(lines),links
+
+    @staticmethod
+    def _build_optic_geometry_warning(parent, wraplength=None):
+        notice=ttk.Frame(parent,style='GeometryWarning.TFrame',padding=(8,4))
+        label=notice.message=ttk.Label(notice,style='GeometryWarning.TLabel',justify='left')
+        label.pack(fill='x')
+        if wraplength is None:
+            label.bind('<Configure>',lambda event:label.configure(wraplength=max(150,event.width)))
+        else:
+            label.configure(wraplength=wraplength)
+        notice.links=ttk.Frame(notice,style='GeometryWarning.TFrame')
+        notice.buttons=[]
+        notice.content=None
+        notice.links.bind('<Configure>',lambda _event:_flow_workbench_buttons(notice.links,notice.buttons))
+        return notice
+
+    def _set_optic_geometry_warning(self, notice, document, indices, report, on_saved=None):
+        message,links = self._optic_geometry_warning_content(document,indices,report)
+        if notice.content != (message,links):
+            notice.content = (message,links)
+            notice.message.configure(text=message)
+            for button in notice.buttons:
+                button.destroy()
+            notice.buttons.clear()
+            for index,name in links:
+                button = ttk.Button(notice.links,text=name,style='GeometryWarning.TButton',cursor='hand2',
+                                    state='disabled' if self.busy or self._cooling_running else 'normal')
+                button.configure(command=lambda i=index,w=button:self._configure_optic_profile(
+                    i,anchor=w,on_saved=on_saved))
+                button.bind('<Return>',lambda _event,w=button:w.invoke())
+                notice.buttons.append(button)
+            if links:
+                notice.links.pack(fill='x',pady=(4,0))
+                _flow_workbench_buttons(notice.links,notice.buttons)
+            else:
+                notice.links.pack_forget()
+        notice.grid() if message else notice.grid_remove()
+
+    def _bind_optic_geometry_selection(self, notice, document, flags):
+        report = self._optic_geometry_profile_report(document,flags)
+        def refresh(*_):
+            selection = {index for index,value in flags.items() if value.get()}
+            self._set_optic_geometry_warning(notice,document,selection,report,on_saved=reload)
+        def reload():
+            nonlocal report
+            report = self._optic_geometry_profile_report(document,flags)
+            refresh()
+        for value in flags.values():
+            value.trace_add('write',refresh)
+        refresh()
+
+    def _refresh_optic_geometry_warnings(self):
+        if not hasattr(self,'_thermal_geometry_warning'):
+            return
+        document = self._scan_rml_document()
+        comparison = self.thermal_selection if document and self.thermal_input_hash==document['rml_sha256'] else set()
+        cooling = (set(self._cooling_items or self._cooling_optic_indices)
+                   if document and document is self._heat_document else set())
+        indices = comparison | cooling
+        report = self._optic_geometry_profile_report(document,indices) if indices else (({},{}),None)
+        for notice,selected in ((self._thermal_geometry_warning,comparison),(self._cooling_geometry_warning,cooling)):
+            self._set_optic_geometry_warning(notice,document,selected,report)
 
     @staticmethod
     def _optic_profile_aperture(component):
@@ -28289,26 +28597,40 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         bounds = [(-size/2.,size/2.) if size and size>0. else (math.nan,math.nan) for size in sizes]
         return sizes,bounds
 
-    def _configure_optic_profile(self):
-        index,document = self._cooling_optic_index(),self._heat_document
-        if index is None or self.busy or self._cooling_running:
+    def _configure_optic_profile(self, index=None, *, anchor=None, on_saved=None):
+        if index is None:
+            index,document = self._cooling_optic_index(),self._heat_document
+        else:
+            document = self._scan_rml_document()
+        if index is None or not document or index >= len(document['components']) or self.busy or self._cooling_running:
             return
+        anchor = self._cooling_profile_button if anchor is None else anchor
+        parent = anchor.winfo_toplevel()
         component = document['components'][index]
         apertures,optical_bounds = self._optic_profile_aperture(component)
         try:
-            destination,saved = self._optic_profile_store()
-            path,optic = self._optic_profile_key(document,index)
-            stored = saved.get(path,{}).get(optic)
+            _,saved = self._optic_profile_store()
+            targets = self._optic_profile_targets(self._optic_profile_documents(document),index)
             automatic,_ = mechanical_profile(None,optical_bounds)
-            selected = dict(stored or asdict(automatic))
         except (OSError,ValueError,TypeError) as error:
-            messagebox.showerror('Optic geometry',str(error),parent=self.root)
+            messagebox.showerror('Optic geometry',str(error),parent=parent)
             return
+        scope_note = ''
+        try:
+            stored,inherited = self._stored_optic_profile(saved,targets)
+            selected = asdict(OpticProfile(**stored)) if stored is not None else asdict(automatic)
+            if inherited:
+                scope_note = f'Loaded geometry from {inherited}.'
+        except (ValueError,TypeError) as error:
+            stored = None
+            scope_note = str(error)
+            selected = asdict(automatic)
 
-        popup=tk.Toplevel(self.root)
+        previous_grab = parent.grab_current()
+        popup=tk.Toplevel(parent)
         popup.withdraw()
         popup.title(f'Optic geometry · {component["name"]}')
-        popup.transient(self.root)
+        popup.transient(parent)
         frame=ttk.Frame(popup,padding=14,style='Card.TFrame')
         frame.pack(fill='both',expand=True)
         ttk.Label(frame,text=f'{document["summary"]["filename"]} · Optical area {apertures[0]:g} × {apertures[1]:g} mm',
@@ -28316,6 +28638,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         kind=tk.StringVar(popup,value={'cuboid':'Cuboid','tee':'T-profile'}[selected['kind']] if stored else 'RML default')
         selector=ttk.Combobox(frame,textvariable=kind,state='readonly',values=('RML default','Cuboid','T-profile'))
         selector.grid(row=1,column=0,columnspan=2,sticky='w',pady=(8,4))
+        local_path,local_key = next(iter(targets))
+        local = saved.get(local_path,{})
+        local_override = local_key in local and (local[local_key] is None or any(
+            saved[path][key] != local[local_key] for path,key in list(targets)[1:]
+            if key in saved.get(path,{})))
+        share = tk.BooleanVar(popup,value=len(targets)>1 and not local_override)
         sketch=tk.Canvas(frame,width=302,height=228,background='#f6f9fa',highlightthickness=0)
         sketch.grid(row=2,column=2,rowspan=5,padx=(20,0),sticky='n')
         dimensions={}
@@ -28334,6 +28662,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         error_text=tk.StringVar(popup)
         ttk.Label(frame,textvariable=error_text,style='Muted.TLabel',wraplength=550).grid(
             row=8,column=0,columnspan=3,sticky='w')
+        if len(targets)>1:
+            box=ttk.Checkbutton(frame,text=f'Apply to all {len(targets)} matching variants',variable=share)
+            box.grid(row=9,column=0,columnspan=3,sticky='w',pady=(4,0))
+            _WorkbenchTooltip(box,'Save or reset the geometry for matching element UUIDs in this beamline group.')
+        if scope_note:
+            ttk.Label(frame,text=scope_note,style='Muted.TLabel',wraplength=550).grid(
+                row=10,column=0,columnspan=3,sticky='w',pady=(4,0))
 
         def custom_profile():
             shape = 'tee' if kind.get()=='T-profile' else 'cuboid'
@@ -28390,23 +28725,28 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             dimension(left,y_bottom+13,right,y_bottom+13,'B',146,y_bottom+25)
             sketch.create_text(146,214,text='L along the beam',fill='#405c70')
 
+        def close():
+            popup.destroy()
+            if previous_grab is not None and previous_grab.winfo_exists() and previous_grab.winfo_viewable():
+                previous_grab.grab_set()
+            if anchor.winfo_exists() and anchor.winfo_viewable():
+                anchor.focus_set()
+
         def apply():
             if self.busy or self._cooling_running:
                 return
             try:
                 destination,saved = self._optic_profile_store()
-                recorded = saved.setdefault(path,{})
-                if kind.get()=='RML default':
-                    recorded.pop(optic,None)
-                else:
-                    profile,_ = mechanical_profile(custom_profile(),optical_bounds)
-                    recorded[optic] = asdict(profile)
-                _atomic_json(destination,saved)
+                profile = None if kind.get()=='RML default' else custom_profile()
+                self._save_optic_profile(destination,saved,targets,profile,share.get())
             except (OSError,ValueError,TypeError) as error:
                 error_text.set(str(error))
                 return
-            popup.destroy()
+            close()
             self._cooling_input_changed((index,))
+            self._refresh_optic_geometry_warnings()
+            if on_saved is not None:
+                on_saved()
             self.status.set(f'FEM geometry saved for {component["name"]}.')
 
         def update_form(*_):
@@ -28420,11 +28760,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         for value in dimensions.values():
             value.trace_add('write',draw)
         draw()
-        ttk.Button(frame,text='Cancel',command=popup.destroy).grid(row=9,column=0,sticky='w',pady=(8,0))
+        ttk.Button(frame,text='Cancel',command=close).grid(row=11,column=0,sticky='w',pady=(8,0))
         ttk.Button(frame,text='Save geometry',style='Run.TButton',command=apply).grid(
-            row=9,column=2,sticky='e',pady=(8,0))
-        popup.bind('<Escape>',lambda _:popup.destroy())
-        _show_workbench_anchored_dialog(popup,self._cooling_profile_button)
+            row=11,column=2,sticky='e',pady=(8,0))
+        popup.bind('<Escape>',lambda _:close())
+        popup.protocol('WM_DELETE_WINDOW',close)
+        _show_workbench_anchored_dialog(popup,anchor)
 
     def _cooling_material_changed(self, _event):
         index=self._cooling_optic_index()
@@ -28450,6 +28791,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             for index in indices:
                 self._cooling_results.pop(index,None)
                 self._cooling_errors.pop(index,None)
+        if not self._cooling_results:
+            self._cooling_result_path=None
         if self._cooling_items:
             self._cooling_status.set('Cooling inputs changed. Recalculate the FEM to update temperature and deformation.')
         self._draw_cooling()
@@ -28466,6 +28809,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _refresh_cooling_maps(self):
         self._cooling_results.clear()
         self._cooling_errors.clear()
+        self._cooling_result_path=None
         self._cooling_items={item['element']['index']:item for item in self._eligible_cooling_items()}
         if self._cooling_items:
             count=len(self._cooling_items)
@@ -28475,6 +28819,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._cooling_status.set('This run has no absorbed power maps for eligible mirrors, gratings or crystals.')
         else:
             self._cooling_status.set('Calculate absorbed power first to supply the FEM heat maps.')
+        self._refresh_optic_geometry_warnings()
 
     def _start_cooling_calculation(self):
         if self._cooling_running:
@@ -28487,7 +28832,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         try:
             temperature,conductivity=self._cooling_parameters()
             # Do not silently combine a new heatload setting with an older map.
-            _,_,stamp=self._heatload_request()
+            _,output,stamp=self._heatload_request()
             if stamp!=self._heat_result.get('cache_key'):
                 raise ValueError('Operating point or source inputs changed. Recalculate absorbed power before running the FEM.')
             materials=self._thermal_materials.get(self._heat_document['rml_sha256'],{})
@@ -28495,11 +28840,17 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             cfg=self._raw_config()
             jobs=[(index,materials.get(index,'Si'),dict(_preview_copy.deepcopy(item),
                    mechanical_profile=profiles.get(str(index)))) for index,item in self._cooling_items.items()]
+            document = self._heat_document
+            cooling_metadata = dict(beamline=document,rml_sha256=document['rml_sha256'],
+                energy_eV=self._heat_result['energy_eV'],c_factor=self._heat_result.get('c_factor'),
+                coolant_c=temperature,conductivity_override_W_mK=conductivity,controls=self._heat_result.get('controls'))
+            attach_result_rml(cooling_metadata,document['summary']['path'])
         except (OSError,ValueError,TypeError,KeyError) as error:
             self._cooling_status.set(str(error))
             return
         self._cooling_results.clear()
         self._cooling_errors.clear()
+        self._cooling_result_path=None
         self._cooling_running=True
         self._cooling_input_result=self._heat_result
         self._sync_activity()
@@ -28524,12 +28875,19 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                     name=item['element']['name']
                     self.queue.put(('cooling_progress',
                         f'Cooling FEM · {done}/{len(jobs)} · {name} · {count} worker(s)'))
-                self.queue.put(('cooling_done',(results,errors)))
+                path=save_error=None
+                if results:
+                    run = output/('run_'+_gui_datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+                    try:
+                        path=save_cooling_result(run,cooling_metadata,results,errors)
+                    except (OSError,ValueError,TypeError) as error:
+                        save_error=str(error)
+                self.queue.put(('cooling_done',(results,errors,path,save_error)))
             except Exception as error:
                 self.queue.put(('cooling_error',str(error)))
         threading.Thread(target=worker,name='cooling-fem',daemon=True).start()
 
-    def _finish_cooling_calculation(self,results=None,errors=None,error=None):
+    def _finish_cooling_calculation(self,results=None,errors=None,error=None,*,path=None,save_error=None):
         self._cooling_running=False
         current=self._heat_result is self._cooling_input_result
         self._cooling_input_result=None
@@ -28543,6 +28901,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             return
         self._cooling_results=results or {}
         self._cooling_errors=errors or {}
+        self._cooling_result_path=path
         unavailable=f' · {len(self._cooling_errors)} unavailable. Select the affected optic for details.' if self._cooling_errors else ''
         if self._cooling_results:
             maximum=max(r['peak_temperature_c'] for r in self._cooling_results.values())
@@ -28555,6 +28914,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 f"{extension}{warning}{unavailable}")
         elif self._cooling_errors:
             self._cooling_status.set('Cooling FEM could not calculate the selected beamline. '+next(iter(self._cooling_errors.values())))
+        if save_error:
+            self._cooling_status.set(self._cooling_status.get()+' · Could not save result: '+save_error)
+        if path:
+            self._event_log('Cooling FEM saved: '+path)
+            if self.right_tabs.select()==str(self.tabs['history']):
+                self._refresh_history()
         self._draw_cooling()
 
     def _draw_cooling(self):
@@ -28599,12 +28964,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.status.set('RayUI surface exported: '+Path(path).name)
 
     def _accept_thermal_result(self,bundle,path,preview_state=None):
-        previous = (((self._thermal_result or {}).get('metadata') or {}).get('transient_preview')
-                    if self._thermal_result_path == str(path) else None)
+        previous_metadata = (self._thermal_result or {}).get('metadata',{})
+        same_path = self._thermal_result_path == str(path)
+        previous = previous_metadata.get('transient_preview') if same_path else None
         self._thermal_result = bundle
         self._thermal_result_path = str(path)
         metadata = bundle['metadata']
         live = metadata.get('transient_preview')
+        points = metadata.get('thermal_points')
+        self._thermal_detail_points = {}
+        self._thermal_detail_row.pack_forget()
         if live:
             live['state'] = preview_state or live.get('state','partial')
             choices = transient_preview_views(live)
@@ -28618,6 +28987,23 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             }.get(self._thermal_view.get())
             if saved_view in choices:
                 self._thermal_view.set(saved_view)
+        elif points:
+            if self._is_partial_result(bundle):
+                metadata['preview_state'] = preview_state or metadata.get('preview_state','partial')
+            for point in points:
+                harmonic = point.get('harmonic')
+                label = f"{point['energy']} eV" + (f' · H{harmonic}' if harmonic else '')
+                self._thermal_detail_points[label] = point
+            labels = tuple(self._thermal_detail_points)
+            self._thermal_detail_selector.configure(values=labels)
+            if self._thermal_detail.get() not in labels:
+                self._thermal_detail.set(labels[0])
+            self._thermal_detail_row.pack(side='left')
+            choices = (*COMPARISON_VIEWS, _FOOTPRINT_VIEW, _WEIGHTED_FOOTPRINT_VIEW)
+            if points[0].get('bragg'):
+                choices = (*choices, BRAGG_LOAD_VIEW)
+            if not previous_metadata.get('thermal_points'):
+                self._thermal_view.set(COMPARISON_OVERVIEW)
         else:
             point = metadata['experiment_point']
             choices = (_FOOTPRINT_VIEW,_WEIGHTED_FOOTPRINT_VIEW) if point['footprint'].get('weighted_hits') else (_FOOTPRINT_VIEW,)
@@ -28627,13 +29013,18 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if self._thermal_view.get() not in choices:
             self._thermal_view.set(choices[0])
         self.dirty['thermal_compare'] = True
-        if not live or not previous or not preview_state:
+        if not preview_state or not same_path:
             self._heat_result_view.set('thermal_compare')
             self.right_tabs.select(self.tabs['heatload'])
             self._show_heatload_view()
         else:
             self._render_current()
         self._sync_activity()
+
+    def _show_thermal_point(self, _event):
+        if self._thermal_view.get() in COMPARISON_VIEWS:
+            self._thermal_view.set(_FOOTPRINT_VIEW)
+        self._draw_thermal_comparison()
 
     def _draw_thermal_comparison(self):
         self.dirty['thermal_compare'] = True
@@ -28653,7 +29044,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if index is None:
             self._cooling_selection_hint.set('Choose a mirror, grating or crystal supported by the FEM.')
         else:
-            properties=THERMAL_MATERIALS[material]
+            properties=THERMAL_MATERIALS[result['material'] if result else material]
             low,high=properties.temperature_range_c
             detail=f'{properties.label} · material data from {low:g} to {high:g} °C'
             if result and result['extrapolated_intervals_c']:
@@ -28674,6 +29065,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         document = self._scan_rml_document()
         identity = (document or {}).get('rml_sha256')
         previous = self._heat_document or {}
+        pending = getattr(self,'_pending_front_settings',{})
+        self._pending_front_settings = {}
         if (identity == previous.get('rml_sha256') and
                 (document or {}).get('summary',{}).get('path') == previous.get('summary',{}).get('path')):
             return
@@ -28702,15 +29095,31 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 pass
         self._heat_document = document
         self._heat_result = None
+        self._cooling_optic_indices = set()
         self._refresh_cooling_maps()
         self._heat_result_path = None
         self._heat_error = None
         self._heat_elements = {}
-        self._cooling_optic_indices = set()
-        self._transport_source = self._heat_front = None
-        self._heat_values['front_width_mm'].set('')
-        self._heat_values['front_height_mm'].set('')
-        self._heat_aperture_label.set('No adjustable entrance aperture in this beamline')
+        self._transport_source = None
+        self._heat_front = _front_aperture(document) if document else None
+        suspended = self._suspend
+        self._suspend = True
+        try:
+            same_jaws = self._heat_front and old_front and all(
+                self._heat_front[k]==old_front[k] for k in ('name','kind'))
+            for key in ('width_mm','height_mm'):
+                value = ''
+                if self._heat_front:
+                    value = repr(float(self._heat_front[key]))
+                    if same_jaws:
+                        value = jaw_edits.get(key,value)
+                    value = pending.get(key,value)
+                self._heat_values['front_'+key].set(value)
+        finally:
+            self._suspend = suspended
+        self._heat_aperture_label.set(
+            self._heat_front['name']+' · full clear entrance opening' if self._heat_front else
+            'No adjustable entrance aperture in this beamline')
         def magnetic_device(doc):
             src = (doc or {}).get('source', {})
             params = _layout_parameters(src)
@@ -28727,13 +29136,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             try:
                 defaults = heatload_operating_defaults(document)
                 self._transport_source = source_radiation_parameters(document)
-                self._heat_front = _front_aperture(document)
-                if self._heat_front:
-                    same_jaws = old_front and all(self._heat_front[k]==old_front[k] for k in ('name','kind'))
-                    for key in ('width_mm','height_mm'):
-                        default = repr(float(self._heat_front[key]))
-                        self._heat_values['front_'+key].set(jaw_edits.get(key,default) if same_jaws else default)
-                    self._heat_aperture_label.set(self._heat_front['name']+' · full clear entrance opening')
                 for key in ('energy_eV','c_factor','k','harmonic','current_mA'):
                     value = defaults[key]
                     self._heat_values[key].set(keep.get(key,_heat_setting_text(key,value)))
@@ -28772,6 +29174,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._preview_transport_tuning()
         self._heatload_element_changed()
         self._broadband_changed()
+        self._refresh_optic_geometry_warnings()
 
     def _heat_adopt_sideview(self):
         try:
@@ -28821,7 +29224,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _sync_heatload_controls(self):
         if not hasattr(self,'heatload_run_button'):
             return
-        enabled = bool(self._heat_document and not self.busy and not getattr(self,'_cooling_running',False))
+        enabled = bool(self._heat_document and self._scan_rml_document() and
+                       not self.busy and not getattr(self,'_cooling_running',False))
         metadata = (self._heat_document or {}).get('pgm_controls',{})
         undulator = bool(self._transport_source and self._transport_source['kind']=='undulator')
         if undulator and not self._heat_undulator_row.winfo_manager():
@@ -28849,6 +29253,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             use_energy = not undulator or mode != _HEAT_TUNE_GAP
             label = 'Use SideView c' if manual_c and not use_energy else ('Use SideView E / c' if manual_c else 'Use SideView E')
             widgets['sideview'].configure(text=label)
+        for editor in (*self._thermal_aperture_editors,*self._scan_aperture_editors):
+            editor.configure(state='normal' if enabled and self._heat_front else 'disabled')
         self.heatload_run_button.configure(state='normal' if enabled and self._heat_elements else 'disabled')
         stopping = self.busy and self._worker_kind=='heatload' and not self.cancel_requested
         self._heat_stop_button.configure(state='normal' if stopping else 'disabled')
@@ -29194,6 +29600,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         settings_row.pack(fill='x')
         energy_row=ttk.Frame(inputs,style='Card.TFrame',padding=(12,3,12,2))
         energy_row.pack(fill='x')
+        aperture_row=ttk.Frame(inputs,style='Card.TFrame',padding=(12,3,12,2))
+        aperture_row.pack(fill='x')
         c_row=ttk.Frame(inputs,style='Card.TFrame',padding=(12,3,12,2))
         c_row.pack(fill='x')
         self._build_c_range(c_row)
@@ -29253,6 +29661,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             entry.pack(side='left',padx=(4,0))
             _parameter_help(entry,hint,label)
             self.energy_grid_entries.append(entry)
+        ttk.Label(aperture_row,text='Aperture Unit',style='Section.TLabel').pack(side='left',padx=(0,12))
+        self._scan_aperture_editors = []
+        for key, title in (('front_width_mm','Width [mm]'),('front_height_mm','Height [mm]')):
+            label = ttk.Label(aperture_row,text=title,style='Card.TLabel')
+            label.pack(side='left')
+            editor = ttk.Entry(aperture_row,textvariable=self.variables[key],width=8,state='disabled')
+            editor.pack(side='left',padx=(4,12))
+            _parameter_help(editor,specs[key]['help']+
+                            ' Available when the loaded RML has an adjustable entrance aperture.',label)
+            self._scan_aperture_editors.append(editor)
         point_label=ttk.Label(point_row,text='Point E [eV]',style='Card.TLabel')
         point_label.pack(side='left')
         ebox=ttk.Entry(point_row,textvariable=self.point_energy,width=9)
@@ -29325,7 +29743,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             path = self.variables['rml_path'].get().strip()
             self._dash_file.set('Select a beamline' if not path else 'Input RML unavailable')
             self._dash_path.set(path)
-            self._dash_sequence.set('')
             self._dash_details.grid_remove()
             return
         summary = document['summary']
@@ -29344,124 +29761,176 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 frame.grid()
             else:
                 frame.grid_remove()
-        path = [source if i==0 and source else item['name'] for i,item in enumerate(components)]
-        self._dash_sequence.set('  →  '.join(path))
         self._dash_details.grid()
+        key = (summary['path'],document.get('rml_sha256'))
+        if key != self._dash_route_key:
+            self._dash_route_key = key
+            for button in self._dash_route_buttons:
+                button.destroy()
+            self._dash_route_buttons = []
+            colors = {
+                'source':('#086759','#d3eee2'), 'mirror':('#23486d','#e2edf8'),
+                'grating':('#583b84','#eee4fa'), 'crystal':('#583b84','#eee4fa'),
+                'slit':('#85451f','#f8e7d4'), 'aperture':('#85451f','#f8e7d4'),
+                'imageplane':('#086759','#d3eee2'),
+            }
+            for index, component in enumerate(components):
+                ink, fill = colors.get(_heat_kind(component,index), ('#385260','#e6edf0'))
+                caption = source if index == 0 and source else component['name']
+                if index:
+                    caption = '→  ' + caption
+                button = tk.Button(self._dash_route, text=caption, font=(self.font,9,'bold'),
+                    background=fill, foreground=ink, activebackground='white', activeforeground=ink,
+                    relief='flat', bd=0, padx=8, pady=4, highlightthickness=1,
+                    highlightbackground=fill, highlightcolor=ink, cursor='hand2',
+                    command=lambda i=index:self._open_home_element(i))
+                button.bind('<Return>', lambda _event,b=button: b.invoke())
+                self._dash_route_buttons.append(button)
+            self.root.after_idle(self._layout_home_route)
+
+    def _layout_home_route(self, _event=None):
+        _flow_workbench_buttons(self._dash_route,self._dash_route_buttons)
+
+    def _open_home_element(self, index):
+        document = self._scan_rml_document()
+        if document and index < len(document['components']):
+            self.right_tabs.select(self.tabs['rml'])
+            self._beamline_view.set('schematic')
+            self._show_beamline_view()
+            self._set_beamline_element(index, document['components'][index])
+            canvas = self._beamline_canvas
+            canvas.update_idletasks()
+            bounds = canvas.bbox(f'element_{index}')
+            if bounds and (bounds[0] < canvas.canvasx(0) or bounds[2] > canvas.canvasx(canvas.winfo_width())):
+                width = float(str(canvas.cget('scrollregion')).split()[2])
+                canvas.xview_moveto(max(0,(bounds[0]-20)/width))
 
     def _build_dashboard_tab(self):
         form = _WorkbenchScrollForm(self.tabs['dashboard'], auto_hide_scrollbar=True)
         form.frame.pack(fill='both',expand=True)
         body = form.body
         body.columnconfigure(0,weight=1)
-        navy, muted, panel = self.NAVY, '#52676b', '#e7f2ee'
+        navy, muted, panel = '#f2faf8', '#b9d1d1', '#173c43'
         self._dash_file = tk.StringVar(value='Select a beamline')
         self._dash_path = tk.StringVar()
-        self._dash_sequence = tk.StringVar()
+        self._dash_route_key = None
+        self._dash_route_buttons = []
         header = tk.Frame(body,bg=panel,padx=18,pady=15)
         header.grid(row=0,column=0,sticky='ew',pady=(0,5))
         header.columnconfigure(1,weight=1)
-        icon = _dashboard_symbol(header,'rml',self.TEAL,'#d7e9e3')
+        icon = _dashboard_symbol(header,'rml','#dcf5ed','#28635f')
         icon.grid(row=0,column=0,rowspan=2,sticky='nw',padx=(0,12),pady=(4,0))
-        tk.Label(header,text='Current beamline',bg=panel,fg=self.TEAL,font=(self.font,9,'bold')).grid(row=0,column=1,sticky='w')
-        name = tk.Label(header,textvariable=self._dash_file,bg=panel,fg=navy,font=(self.font,18,'bold'),
+        tk.Label(header,text='Active beamline',bg=panel,fg='#a0e5ca',font=(self.font,10,'bold')).grid(row=0,column=1,sticky='w')
+        name = tk.Label(header,textvariable=self._dash_file,bg=panel,fg=navy,font=(self.font,21,'bold'),
                         justify='left',anchor='w')
         name.grid(row=1,column=1,sticky='ew')
         location = tk.Label(header,textvariable=self._dash_path,bg=panel,fg=muted,font=(self.font,9),justify='left',anchor='w')
         location.grid(row=2,column=1,sticky='ew')
         actions = tk.Frame(header,bg=panel)
         actions.grid(row=0,column=2,rowspan=3,sticky='ne',padx=(15,0))
-        choose = ttk.Button(actions,text='Choose beamline…',style='Run.TButton',command=lambda:self._browse('rml_path'))
-        choose.pack(fill='x')
         opened = ttk.Button(actions,text='Open saved result…',style='Compact.TButton',command=self.open_result)
-        opened.pack(fill='x',pady=(4,0))
+        opened.pack(fill='x')
         self._home_plan_button=ttk.Button(actions,text='Preview workload…',style='Compact.TButton',
                                           command=self._show_scan_plan,state='disabled')
         self._home_plan_button.pack(fill='x',pady=(4,0))
-        self.config_buttons.extend((choose,opened))
+        self.config_buttons.append(opened)
+        selection = ttk.Frame(header, style='Card.TFrame', padding=(10,7))
+        selection.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(10,0))
+        selectors = ttk.Frame(selection, style='Card.TFrame')
+        selectors.pack(fill='x')
+        self._home_beamline_group_choice, self._home_beamline_variant_choice = (
+            self._build_beamline_selectors(selectors, 'Choose beamline'))
+        for widget in (self._home_beamline_group_choice,self._home_beamline_variant_choice):
+            form.bind_combobox(widget)
+        self._home_rml_button = ttk.Button(selectors, text='Choose RML…', style='Run.TButton',
+                                           command=lambda: self._browse('rml_path'))
+        self._home_rml_button.pack(side='left')
+        self._home_library_hint = ttk.Label(selection, text='Save a beamline in the Beamline tab to select it here.',
+                                             style='Muted.TLabel')
         self._dash_details = tk.Frame(header,bg=panel)
-        self._dash_details.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(10,0))
+        self._dash_details.grid(row=4,column=0,columnspan=3,sticky='ew',pady=(10,0))
         facts = tk.Frame(self._dash_details,bg=panel)
         facts.pack(fill='x')
         self._dash_facts = []
         for col, title in enumerate(('Source','Monochromator','Elements','RML exit slit')):
-            field = tk.Frame(facts,bg=panel)
-            field.grid(row=0,column=col,sticky='nw',padx=(0,26))
-            tk.Label(field,text=title,bg=panel,fg=muted,font=(self.font,8),anchor='w').pack(fill='x')
-            value = tk.Label(field,bg=panel,fg=navy,font=(self.font,11,'bold'),anchor='w',justify='left')
+            field = tk.Frame(facts,bg='#224c52',padx=11,pady=5)
+            field.grid(row=0,column=col,sticky='nsew',padx=(0,7))
+            tk.Label(field,text=title,bg='#224c52',fg=muted,font=(self.font,8),anchor='w').pack(fill='x')
+            value = tk.Label(field,bg='#224c52',fg=navy,font=(self.font,11,'bold'),anchor='w',justify='left')
             value.pack(fill='x')
             self._dash_facts.append((field,value))
-        path_row = tk.Frame(self._dash_details,bg=panel)
-        path_row.pack(fill='x',pady=(8,0))
-        tk.Label(path_row,text='Optical path',bg=panel,fg=self.TEAL,font=(self.font,9,'bold')).pack(side='left',anchor='n',padx=(0,10))
-        route = tk.Label(path_row,textvariable=self._dash_sequence,bg=panel,fg=muted,font=(self.font,9),anchor='w',justify='left')
-        route.pack(side='left',fill='x',expand=True)
+        route = tk.Frame(self._dash_details,bg='#f2f7f6',padx=10,pady=6)
+        route.pack(fill='x',pady=(8,0))
+        tk.Label(route,text='Beam path  ·  Select an optic to see its settings',bg='#f2f7f6',
+                 fg='#224c52',font=(self.font,9,'bold'),anchor='w').pack(fill='x',pady=(0,4))
+        self._dash_route = tk.Frame(route,bg='#f2f7f6')
+        self._dash_route.pack(fill='x')
+        self._dash_route.bind('<Configure>', self._layout_home_route)
         def wrap_header(event):
             narrow = max(140,event.width-actions.winfo_reqwidth()-108)
             name.configure(wraplength=narrow)
             location.configure(wraplength=narrow)
             for _, value in self._dash_facts:
                 value.configure(wraplength=max(100,event.width//4-30))
-            route.configure(wraplength=max(160,event.width-145))
         header.bind('<Configure>',wrap_header)
         self._dash_details.grid_remove()
 
-        palettes = {'internal':('#087566','#def1eb','Built-in'),
-                    'mixed':('#5b4890','#eee8fa','RayUI optional'),
-                    'tool':('#405c73','#e9eff5','')}
+        palettes = {'teal':('#087060','#e3f3ed'), 'blue':('#28568b','#e8f0fa'),
+                    'plum':('#5b4180','#f0eafa'), 'amber':('#925021','#fbefdf'),
+                    'tool':('#405c73','#f2f6f7')}
         groups = (
-            ('Beamline and scan',(
-                ('2d','Energy curves','Energy scans, experiment footprints and single-point tracer comparison.','mixed'),
-                ('map','Energy maps','View optical performance across energy and c.','mixed'),
-                ('source','Source','Photon density, harmonics and angular acceptance.','internal'),
-                ('sideview','Side view','RML geometry or a beam trace with RayUI.','mixed'),
-                ('rml','Beamline data','Optical elements and parameters stored in the RML.','tool'),
-                ('setup','Advanced scan settings','Tracer, custom sampling and worker allocation.','tool'))),
-            ('Power and cooling',(
-                ('heatload','Heatload','Map absorbed power, calculate deformation or compare a heated and nominal beam.','internal'),
-                ('broadband','Broadband','Inspect spectra and footprints by diffraction order.','internal'))),
-            ('Run tools',(
-                ('statistics','Statistics','Calculated points, ray counts and uncertainty.','tool'),
-                ('cpu','CPU & memory','Live worker, processor and memory use.','tool'),
-                ('log','Run log','Progress, calculation notes and errors.','tool'),
-                ('ai_tools','AI tools','AI Assistant for scan results. Optimizer uses RayUI for flux or resolution targets.','mixed'))))
+            ('Start a calculation',(
+                ('2d','Energy curves','See how flux and resolution change with photon energy.','blue'),
+                ('map','Energy maps','Compare monochromator settings across energy and c.','plum'),
+                ('source','Source radiation','See the source spectrum, harmonics and beam divergence.','teal'),
+                ('heatload','Heatload','Find where power is absorbed and how heating changes the beam.','amber'))),
+            ('Inspect or configure',(
+                ('rml','Beamline data','Inspect the optical elements and their RML settings.','tool'),
+                ('sideview','Side view','View the beam path and distances along the beamline.','tool'),
+                ('broadband','Broadband','Inspect spectra and footprints by diffraction order.','tool'),
+                ('setup','Advanced scan settings','Set the tracer, sampling and worker allocation.','tool'))),
+            ('Saved work and diagnostics',(
+                ('history','History','Find a previous calculation and reopen its result.','tool'),
+                ('statistics','Statistics','Check sampled points, ray counts and uncertainty.','tool'),
+                ('cpu','CPU & memory','Watch worker, processor and memory use.','tool'),
+                ('log','Run log','Read progress, calculation notes and errors.','tool'),
+                ('ai_tools','AI tools','Ask about results or set a beam optimization target.','tool'))))
         for section,(heading,items) in enumerate(groups):
-            tk.Label(body,text=heading,bg='white',fg=navy,anchor='w',font=(self.font,13,'bold')).grid(
-                row=1+section*2,column=0,sticky='ew',pady=(11,3))
+            tk.Label(body,text=heading,bg='white',fg=self.NAVY,anchor='w',font=(self.font,14,'bold')).grid(
+                row=1+section*2,column=0,sticky='ew',pady=(14,4))
             grid = tk.Frame(body,bg='white')
             grid.grid(row=2+section*2,column=0,sticky='ew')
             cards = []
             for key,title,detail,category in items:
-                accent,tint,badge = palettes[category]
-                card = tk.Frame(grid,bg='#f8fafb',bd=0,highlightthickness=1,
-                                highlightbackground='#cfdae1',cursor='hand2',padx=9,pady=7)
+                accent,tint = palettes[category]
+                card = tk.Frame(grid,bg=tint,bd=0,highlightthickness=1,
+                                highlightbackground='#d7e2e4',cursor='hand2',padx=10,pady=(10 if section==0 else 6))
                 card.bind('<Enter>',lambda e,w=card,c=accent:w.configure(highlightbackground=c))
-                card.bind('<Leave>',lambda e,w=card:w.configure(highlightbackground='#cfdae1'))
+                card.bind('<Leave>',lambda e,w=card:w.configure(highlightbackground='#d7e2e4'))
                 cards.append(card)
                 card.columnconfigure(1,weight=1)
                 icon = _dashboard_symbol(card,key,accent,tint)
                 icon.grid(row=0,column=0,sticky='w',padx=(0,7))
                 open_tab = lambda k=key:self._dashboard_link(k)
                 link = tk.Button(card,text=title,command=open_tab,anchor='w',font=(self.font,11,'bold'),
-                                 bg='#f8fafb',fg=navy,activebackground=tint,activeforeground=accent,
+                                 bg=tint,fg=accent,activebackground='white',activeforeground=accent,
                                  relief='flat',bd=0,padx=2,pady=1,highlightthickness=1,
-                                 highlightbackground='#f8fafb',highlightcolor=accent,cursor='hand2',takefocus=True)
+                                 highlightbackground=tint,highlightcolor=accent,cursor='hand2',takefocus=True)
                 link.grid(row=0,column=1,sticky='w')
-                if badge:
-                    tag = tk.Label(card,text=badge,bg=tint,fg=accent,padx=5,pady=2,font=(self.font,8,'bold'))
-                    tag.grid(row=0,column=2,sticky='e',padx=(4,0))
-                desc = tk.Label(card,text=detail,bg='#f8fafb',fg='#405669',anchor='w',justify='left',
+                desc = tk.Label(card,text=detail,bg=tint,fg='#354e62',anchor='w',justify='left',
                                 font=(self.font,9),wraplength=260)
                 desc.grid(row=1,column=0,columnspan=3,sticky='ew',pady=(5,0))
                 card.bind('<Configure>',lambda e,w=desc:w.configure(wraplength=max(150,e.width-24)))
                 for widget in [card, *(c for c in card.winfo_children() if c is not link)]:
                     widget.bind('<Button-1>',lambda e,go=open_tab:go())
                 link.bind('<Return>',lambda e,go=open_tab:(go(),'break')[1])
-            def reflow(width, container=grid, tiles=cards):
-                cols = 3 if width>=970 else 2 if width>=625 else 1
+            def reflow(width, container=grid, tiles=cards, primary=section==0):
+                width /= self._ui_scale
+                cols = 4 if primary and width>=1200 else 3 if not primary and width>=970 else 2 if width>=615 else 1
                 if getattr(container,'_dash_columns',None)==cols:
                     return
                 container._dash_columns=cols
-                for col in range(3):
+                for col in range(4):
                     container.columnconfigure(col,weight=int(col<cols),uniform='cards' if col<cols else '')
                 for i,tile in enumerate(tiles):
                     tile.grid(row=i//cols,column=i%cols,sticky='nsew',padx=(0,6 if i%cols<cols-1 else 0),pady=(2,4))
@@ -29939,6 +30408,20 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             if key=='max_ray_processes' and value is None:
                 value=0
             variable.set(bool(value) if isinstance(variable, tk.BooleanVar) else self._format_value(value))
+        current_path = ((getattr(self,'_heat_document',None) or {}).get('summary') or {}).get('path')
+        requested_path = config.get('rml_path',DEFAULT_CONFIG['rml_path'])
+        self._pending_front_settings = {}
+        same_rml = current_path and requested_path and Path(current_path)==Path(requested_path)
+        opening = getattr(self,'_heat_front',None) if same_rml else None
+        for dim in ('width_mm','height_mm'):
+            key = 'front_'+dim
+            if key not in self.variables:
+                continue
+            value = config.get(key)
+            if opening and self._is_rml_default(value):
+                self.variables[key].set(repr(float(opening[dim])))
+            elif not same_rml and not self._is_rml_default(value):
+                self._pending_front_settings[dim] = self._format_value(value)
         if hasattr(self,'_c_range_inputs'):
             self._set_c_range_inputs()
         self._suspend = previous
@@ -29951,6 +30434,20 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if 'exit_slit_element' in config:
             config['exit_slit_element'] = getattr(self,'_slit_choice_values',{}).get(
                 config['exit_slit_element'],config['exit_slit_element'])
+        opening = getattr(self,'_heat_front',None) if self._scan_rml_document() else None
+        for dim in ('width_mm','height_mm'):
+            key = 'front_'+dim
+            if key not in config:
+                continue
+            value = config[key]
+            if opening is None or self._is_rml_default(value):
+                config[key] = None
+                continue
+            try:
+                if float(value)==opening[dim]:
+                    config[key] = None
+            except ValueError:
+                pass  # Keep the edited text for the configuration validator.
         return config
 
     @staticmethod
@@ -30015,6 +30512,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 show_selector = (len(names)>1 or bool(selection) or bool(controls.get('selection_error')))
                 for widget in getattr(self,'_field_widgets',{}).get('exit_slit_element',()):
                     widget.grid() if show_selector else widget.grid_remove()
+                selector = getattr(self,'_beamline_slit_choice',None)
+                if selector is not None:
+                    selector.configure(values=[automatic,*names])
+                    if show_selector:
+                        selector.pack(side='left', before=self._beamline_archive_note
+                                      if self._beamline_archive_note.winfo_manager() else None)
+                    else:
+                        selector.pack_forget()
             hints = getattr(self,'rml_control_hints',{})
             density = controls.get('line_density_l_mm')
             if controls.get('grating_name'):
@@ -30099,6 +30604,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 identity = text
             if identity != getattr(self,'_pgm_rml_identity',None):
                 self._rml_auto_fields = set(self.RML_CONTROL_FIELDS)
+                self._pending_front_settings = {}
                 self._input_rml_document = None
                 previous = self._suspend
                 self._suspend = True
@@ -30113,8 +30619,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             # focus-out, rather than fighting Backspace/typing in the editor.
             self._refresh_pgm_controls(fill_auto=key not in self.RML_CONTROL_FIELDS)
             self._invalidate_sideview()
+            if key == 'exit_slit_element' and hasattr(self,'_beamline_canvas'):
+                self._draw_beamline_schematic()
             if key in ('exit_slit_height_mm','exit_slit_element') and getattr(self,'_heat_result',None):
                 self._heat_status.set('Exit slit edited. Calculate again to update Heatload and Broadband.')
+        if key in ('front_width_mm','front_height_mm'):
+            self._invalidate_sideview()
+            if getattr(self,'_heat_result',None):
+                self._heat_status.set('Aperture Unit edited. Calculate again to update Heatload and Broadband.')
         if self.result is not None:
             self.dirty_caption.set('Settings changed · the displayed data still belongs to the previous scan.')
         self._sync_activity()
@@ -30193,6 +30705,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self.browse_buttons[key].configure(state='normal' if enabled else 'disabled')
             if key in getattr(self,'rml_restore_buttons',{}):
                 self.rml_restore_buttons[key].configure(state='normal' if enabled else 'disabled')
+        if hasattr(self,'_beamline_optics'):
+            blocked = self.busy or getattr(self,'_cooling_running',False)
+            for key, (editor, reset) in self._beamline_optics.items():
+                state = 'normal' if activity.get(key) and not blocked else 'disabled'
+                editor.configure(state=state)
+                reset.configure(state=state)
+            self._beamline_slit_choice.configure(state='readonly'
+                if activity.get('exit_slit_element') and not blocked else 'disabled')
+            self._sync_beamline_library(update_selection=False)
         if 'rays_per_point' in self.labels:
             self.labels['rays_per_point'].configure(text=('Initial samples per point' if adaptive else 'Samples per point') if fixed else 'Initial rays per point' if adaptive else 'Rays per point')
         if hasattr(self,'_auto_worker_button'):
@@ -30224,9 +30745,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if self.thermal_input_hash != thermal_hash:
             self.thermal_selection.clear()
             self.thermal_input_hash = thermal_hash
+            self._refresh_optic_geometry_warnings()
         thermal_available = bool(document and _cooling_optics(heatload_elements(document)) and
                                  not self.busy and
                                  not getattr(self,'_cooling_running',False))
+        geometry_state = 'disabled' if self.busy or self._cooling_running else 'normal'
+        for notice in (self._thermal_geometry_warning,self._cooling_geometry_warning):
+            for button in notice.buttons:
+                button.configure(state=geometry_state)
         self.thermal_elements_button.configure(state='normal' if thermal_available else 'disabled',
             text=f'Optics & materials… ({len(self.thermal_selection)} selected)')
         for editor in (self._thermal_energy_entry,self._thermal_temperature,self._thermal_conductivity):
@@ -30406,9 +30932,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             path = ask_open_file(parent=self.root,title='Select a beamline RML' if key=='rml_path' else 'Select a file',
                                  initialdir=initialdir,filetypes=filters)
         if path:
-            self.variables[key].set(path)
             if key=='rml_path':
-                self._load_rml(show_error=True)
+                self._activate_beamline_rml(path, show_error=True)
+            else:
+                self.variables[key].set(path)
             self._persist_settings()
 
     def _resolve_rml_selection(self):
@@ -30423,8 +30950,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 initialdir=str(candidate),filetypes=[('RAY Beamline','*.rml'),('XML','*.xml'),('All files','*')])
         if not chosen:
             return False
-        self.variables['rml_path'].set(chosen)
-        self._load_rml(show_error=True)
+        self._activate_beamline_rml(chosen, show_error=True)
         return True
 
     def load_settings(self):
@@ -31003,7 +31529,79 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.dirty['sideview'] = False
 
     def _build_rml_tab(self):
-        top = ttk.Frame(self.tabs['rml'], style='Card.TFrame', padding=12)
+        tab = self.tabs['rml']
+        bars = ttk.Frame(tab, style='Card.TFrame', padding=(10,6,10,3))
+        bars.pack(fill='x')
+        self._beamline_view = tk.StringVar(value='schematic')
+        self._beamline_views = {}
+        for column, (key, title) in enumerate((('schematic','Schematic'), ('parameters','Parameters'))):
+            bars.columnconfigure(column, weight=1, uniform='beamline_views')
+            ttk.Radiobutton(bars, text=title, value=key, variable=self._beamline_view,
+                style='HeatView.TRadiobutton', command=self._show_beamline_view).grid(
+                    row=0, column=column, sticky='ew', padx=(0,6 if column == 0 else 0))
+            self._beamline_views[key] = ttk.Frame(tab, style='Card.TFrame')
+
+        selection = ttk.Frame(tab, style='Card.TFrame', padding=(12,6,12,4))
+        selection.pack(fill='x')
+        self._beamline_group_choice, self._beamline_variant_choice = (
+            self._build_beamline_selectors(selection, 'Saved beamline'))
+        self._beamline_new = ttk.Button(selection, text='New entry…', command=lambda: self._edit_beamline_entry())
+        self._beamline_new.pack(side='left', padx=(0,6))
+        _WorkbenchTooltip(self._beamline_new, 'Remember the active RML or group several RML files under one name.')
+        self._beamline_edit = ttk.Button(selection, text='Edit entry…', command=lambda:
+            self._edit_beamline_entry(self._beamline_group.get()))
+        self._beamline_edit.pack(side='left', padx=(0,6))
+        self._beamline_open = ttk.Button(selection, text='Open RML…', command=lambda: self._browse('rml_path'))
+        self._beamline_open.pack(side='left')
+
+        optics = ttk.Frame(tab, style='Card.TFrame', padding=(12,4,12,7))
+        optics.pack(fill='x')
+        self._beamline_optics = {}
+        for key, title, help_text in (
+            ('grating_line_density_l_mm','Grating [lines/mm]','Override the active grating density for the next calculation.'),
+            ('exit_slit_height_mm','Exit slit gap [mm]','Set the vertical opening used by the next scan, Heatload or Beam comparison.'),
+        ):
+            label = ttk.Label(optics, text=title, style='Card.TLabel')
+            label.pack(side='left', padx=(0,6))
+            editor = ttk.Entry(optics, textvariable=self.variables[key], width=10)
+            editor.pack(side='left')
+            editor.bind('<FocusOut>', lambda _event: self._refresh_pgm_controls())
+            reset = ttk.Button(optics, text='RML value', style='Compact.TButton',
+                               command=lambda k=key: self._restore_rml_control(k))
+            reset.pack(side='left', padx=(4,14))
+            _parameter_help(editor, help_text, label)
+            _WorkbenchTooltip(reset, 'Use the value imported from the active RML.')
+            self._beamline_optics[key] = (editor, reset)
+        self._beamline_slit_choice = ttk.Combobox(optics, textvariable=self.variables['exit_slit_element'],
+                                                  state='readonly', width=25)
+        _WorkbenchTooltip(self._beamline_slit_choice, 'Choose which downstream slit the gap applies to.')
+        self._beamline_archive_note = ttk.Label(optics, text='Saved RML revision', style='Muted.TLabel')
+
+        schematic = self._beamline_views['schematic']
+        ttk.Label(schematic, text='Optical sequence from the active RML',
+                  padding=(12,10), style='Muted.TLabel').pack(anchor='w')
+        self._beamline_canvas = tk.Canvas(schematic, height=174, background=self.BG, highlightthickness=0)
+        self._beamline_scroll = ttk.Scrollbar(schematic, orient='horizontal', command=self._beamline_canvas.xview)
+        self._beamline_canvas.configure(xscrollcommand=self._beamline_scroll.set)
+        self._beamline_canvas.pack(fill='x', padx=12)
+        self._beamline_canvas.bind('<Configure>', lambda _event: self._draw_beamline_schematic())
+        self._beamline_canvas.bind('<Button-1>', self._select_beamline_element)
+        self._beamline_canvas.tag_bind('beamline_element', '<Enter>',
+            lambda _event: self._beamline_canvas.configure(cursor='hand2'))
+        self._beamline_canvas.tag_bind('beamline_element', '<Leave>',
+            lambda _event: self._beamline_canvas.configure(cursor=''))
+        self._beamline_selected_index = None
+        self._beamline_element_revision = None
+        self._beamline_details = ttk.Frame(schematic, style='Card.TFrame', padding=(12,0,12,12))
+        self._beamline_details.pack(fill='both', expand=True)
+        self._beamline_element_caption = ttk.Label(self._beamline_details, style='Card.TLabel', padding=(0,5))
+        self._beamline_element_caption.pack(fill='x')
+        self._beamline_element_table = ttk.Frame(self._beamline_details, style='Card.TFrame')
+        self._beamline_element_tree = self._build_rml_parameter_tree(self._beamline_element_table, 'Parameter')
+        self._show_beamline_element_parameters()
+
+        parameters = self._beamline_views['parameters']
+        top = ttk.Frame(parameters, style='Card.TFrame', padding=12)
         top.pack(fill='x')
         ttk.Label(top, textvariable=self.rml_caption, style='Muted.TLabel', wraplength=780).pack(fill='x', pady=(0,9))
         search = ttk.Frame(top, style='Card.TFrame')
@@ -31029,26 +31627,341 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             clear_filter.configure(state='normal' if self.rml_filter.get() else 'disabled')
             self._populate_rml()
         self.rml_filter.trace_add('write',filter_changed)
-        frame = ttk.Frame(self.tabs['rml'], style='Card.TFrame')
+        frame = ttk.Frame(parameters, style='Card.TFrame')
         frame.pack(fill='both', expand=True, padx=12, pady=(0,12))
-        self.rml_tree = ttk.Treeview(frame, columns=('value','unit','comment'), show='tree headings', selectmode='browse')
-        for col, label, width in [('#0','Element / parameter',290),('value','Value',250),
-                                  ('unit','Unit',80),('comment','Comment / type',220)]:
-            self.rml_tree.heading(col, text=label)
-            self.rml_tree.column(col, width=width, minwidth=55, stretch=col != 'unit')
-        vertical = ttk.Scrollbar(frame, orient='vertical', command=self.rml_tree.yview)
-        horizontal = ttk.Scrollbar(frame, orient='horizontal', command=self.rml_tree.xview)
-        self.rml_tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        frame.rowconfigure(0,weight=1)
-        frame.columnconfigure(0,weight=1)
-        self.rml_tree.grid(row=0,column=0,sticky='nsew')
-        vertical.grid(row=0,column=1,sticky='ns')
-        horizontal.grid(row=1,column=0,sticky='ew')
-        self.rml_tree.bind('<Control-c>', self._copy_tree_value)
+        self.rml_tree = self._build_rml_parameter_tree(frame, 'Element / parameter')
         copy=ttk.Button(search,text='Copy row',style='Compact.TButton',command=self._copy_tree_value,state='disabled')
         copy.pack(side='left',padx=(6,0))
         self.rml_tree.bind('<<TreeviewSelect>>',lambda event:copy.configure(
             state='normal' if self.rml_tree.selection() else 'disabled'))
+        self._show_beamline_view()
+
+    def _build_rml_parameter_tree(self, frame, first_heading):
+        tree = ttk.Treeview(frame, columns=('value','unit','comment'), show='tree headings', selectmode='browse')
+        for col, label, width in [('#0',first_heading,290),('value','Value',250),
+                                  ('unit','Unit',80),('comment','Comment / type',220)]:
+            tree.heading(col, text=label)
+            tree.column(col, width=width, minwidth=55, stretch=col != 'unit')
+        vertical = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
+        horizontal = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
+        tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        frame.rowconfigure(0,weight=1)
+        frame.columnconfigure(0,weight=1)
+        tree.grid(row=0,column=0,sticky='nsew')
+        vertical.grid(row=0,column=1,sticky='ns')
+        horizontal.grid(row=1,column=0,sticky='ew')
+        tree.bind('<Control-c>', self._copy_tree_value)
+        return tree
+
+    def _show_beamline_view(self):
+        key = self._beamline_view.get()
+        for view, panel in self._beamline_views.items():
+            if view == key:
+                panel.pack(fill='both', expand=True)
+            else:
+                panel.pack_forget()
+        if key == 'schematic':
+            self._draw_beamline_schematic()
+
+    def _draw_beamline_schematic(self):
+        canvas = self._beamline_canvas
+        canvas.delete('all')
+        scale = self._ui_scale
+        height = round(174*scale)
+        if int(canvas.cget('height')) != height:
+            canvas.configure(height=height)
+        document = self._scan_rml_document() or {}
+        components = document.get('components', ())
+        revision = (document.get('summary', {}).get('path'), document.get('rml_sha256'))
+        if revision != self._beamline_element_revision:
+            self._beamline_element_revision = revision
+            self._beamline_selected_index = None
+            self._show_beamline_element_parameters()
+        if not components:
+            canvas.create_text(16, 26, anchor='w', text='Open an RML or select a saved beamline.', fill=self.INK)
+            canvas.configure(scrollregion=(0,0,canvas.winfo_width(),height))
+            self._beamline_scroll.pack_forget()
+            return
+        step = 120
+        width = max(canvas.winfo_width()/scale, step*len(components))
+        left = (width-step*len(components))/2 + step/2
+        axis = 60
+        slit = self._pgm_controls.get('exit_slit_name')
+        labels = {'source':'Source', 'grating':'Grating', 'mirror':'Mirror', 'crystal':'Crystal',
+                  'slit':'Slit', 'aperture':'Aperture', 'imageplane':'Image plane', 'foil':'Filter'}
+        for index, component in enumerate(components):
+            x = left + index*step
+            tags = (f'element_{index}', 'beamline_element')
+            selected = index == self._beamline_selected_index
+            kind = _heat_kind(component,index)
+            role = 'Exit slit' if kind == 'slit' and component['name'] == slit else labels.get(kind,component['type'])
+            if index:
+                canvas.create_line(x-step+27, axis, x-31, axis, fill='#658298', width=2, arrow='last')
+            ink = '#136866'
+            canvas.create_oval(x-26, axis-26, x+26, axis+26,
+                fill='#bbdfdc' if selected else '#e1eeec', outline=ink if selected else '', width=2, tags=tags)
+            def line(*points):
+                canvas.create_line(*points, fill=ink, width=2, tags=tags)
+            if role == 'Source':
+                line(x-17,axis, x-11,axis-9, x-5,axis+9, x+1,axis-9, x+7,axis+9, x+16,axis)
+            elif role in ('Grating','Mirror'):
+                line(x-15,axis+10, x+15,axis-10)
+                if role == 'Grating':
+                    for dx in (-10,-5,0,5,10):
+                        y = axis-dx*.67
+                        line(x+dx,y, x+dx+3,y+5)
+                else:
+                    line(x-12,axis+13,x+16,axis-6)
+            elif role == 'Crystal':
+                canvas.create_polygon(x,axis-15, x+16,axis, x,axis+15, x-16,axis,
+                                      fill='', outline=ink, width=2, tags=tags)
+                line(x-9,axis, x+9,axis)
+            elif role in ('Aperture','Slit','Exit slit'):
+                line(x-12,axis-14,x-12,axis-3,x+12,axis-3,x+12,axis-14)
+                line(x-12,axis+14,x-12,axis+3,x+12,axis+3,x+12,axis+14)
+            elif role == 'Image plane':
+                canvas.create_rectangle(x-12,axis-13,x+12,axis+13,outline=ink,width=2,tags=tags)
+                line(x-7,axis,x+7,axis)
+                line(x,axis-8,x,axis+8)
+            elif role == 'Filter':
+                line(x-6,axis-14,x-6,axis+14)
+                line(x+6,axis-14,x+6,axis+14)
+            else:
+                canvas.create_rectangle(x-10,axis-10,x+10,axis+10,outline=ink,width=2,tags=tags)
+            canvas.create_text(x,98,width=round((step-12)*scale),anchor='n',text=component['name'],fill=self.INK,tags=tags)
+            canvas.create_text(x,147,width=round((step-12)*scale),anchor='n',text=role,fill=ink,tags=tags)
+        canvas.scale('all',0,0,scale,scale)
+        canvas.configure(scrollregion=(0,0,round(width*scale),height))
+        if round(width*scale) > canvas.winfo_width():
+            self._beamline_scroll.pack(fill='x', padx=12, before=self._beamline_details)
+        else:
+            self._beamline_scroll.pack_forget()
+
+    def _select_beamline_element(self, event):
+        canvas = self._beamline_canvas
+        x, y = canvas.canvasx(event.x), canvas.canvasy(event.y)
+        for item in reversed(canvas.find_overlapping(x,y,x,y)):
+            tags = canvas.gettags(item)
+            if 'beamline_element' not in tags:
+                continue
+            index = int(tags[0].removeprefix('element_'))
+            if index != self._beamline_selected_index:
+                document = self._scan_rml_document()
+                if document and index < len(document['components']):
+                    self._set_beamline_element(index, document['components'][index])
+            return
+
+    def _set_beamline_element(self, index, component):
+        self._beamline_selected_index = index
+        self._show_beamline_element_parameters(component)
+        self._draw_beamline_schematic()
+
+    def _show_beamline_element_parameters(self, component=None):
+        tree = self._beamline_element_tree
+        tree.delete(*tree.get_children())
+        if component is None:
+            self._beamline_element_caption.configure(text='Select an element to view its RML parameters.')
+            self._beamline_element_table.pack_forget()
+            return
+        title = ' · '.join(dict.fromkeys((component['name'],component['type'])))
+        self._beamline_element_caption.configure(text=f'{title} · RML parameters')
+        for parameter in component['flat_parameters']:
+            attributes = parameter['attributes']
+            tree.insert('', 'end', text=parameter['path'],
+                        values=(parameter['value'], attributes.get('unit',''), attributes.get('comment','')))
+        tree.yview_moveto(0)
+        tree.xview_moveto(0)
+        self._beamline_element_table.pack(fill='both', expand=True)
+
+    def _build_beamline_selectors(self, parent, group_label):
+        ttk.Label(parent, text=group_label, style='Card.TLabel').pack(side='left', padx=(0,6))
+        group = ttk.Combobox(parent, textvariable=self._beamline_group, width=23, state='readonly')
+        group.pack(side='left', padx=(0,12))
+        group.bind('<<ComboboxSelected>>', self._beamline_group_changed)
+        ttk.Label(parent, text='Variant', style='Card.TLabel').pack(side='left', padx=(0,6))
+        variant = ttk.Combobox(parent, textvariable=self._beamline_variant, width=23, state='readonly')
+        variant.pack(side='left', padx=(0,12))
+        variant.bind('<<ComboboxSelected>>', self._beamline_variant_changed)
+        return group, variant
+
+    def _sync_beamline_library(self, *, update_selection=True):
+        if not hasattr(self,'_beamline_group_choice'):
+            return
+        document = self._scan_rml_document() or {}
+        path = (document.get('summary') or {}).get('path')
+        archive = self._beamline_archive
+        historical = bool(archive and path and rml_path_key(path) == rml_path_key(archive[0]))
+        group = self._beamline_group.get()
+        if update_selection:
+            group, variant = find_beamline_variant(self._beamline_library,
+                archive[1] if historical else path, group)
+            self._beamline_group.set(group)
+            self._beamline_variant.set(variant)
+        blocked = self.busy or getattr(self,'_cooling_running',False)
+        groups = sorted(self._beamline_library, key=str.casefold)
+        variants = list(self._beamline_library.get(group,{}))
+        for choices in (self._beamline_group_choice,self._home_beamline_group_choice):
+            choices.configure(values=groups, state='readonly' if groups and not blocked else 'disabled')
+        for choices in (self._beamline_variant_choice,self._home_beamline_variant_choice):
+            choices.configure(values=variants, state='readonly' if variants and not blocked else 'disabled')
+        self._beamline_edit.configure(state='normal' if group and not blocked else 'disabled')
+        for button in (self._beamline_new,self._beamline_open,self._home_rml_button):
+            button.configure(state='disabled' if blocked else 'normal')
+        if groups:
+            self._home_library_hint.pack_forget()
+        elif not self._home_library_hint.winfo_manager():
+            self._home_library_hint.pack(anchor='w', pady=(4,0))
+        if historical:
+            self._beamline_archive_note.pack(side='left')
+        else:
+            self._beamline_archive_note.pack_forget()
+
+    def _beamline_group_changed(self, _event=None):
+        group = self._beamline_group.get()
+        variants = self._beamline_library.get(group,{})
+        if group and variants:
+            preferred = find_beamline_variant({group:variants}, self.variables['rml_path'].get())[1]
+            self._beamline_variant.set(preferred or next(iter(variants)))
+            self._beamline_variant_changed()
+
+    def _beamline_variant_changed(self, _event=None):
+        if self.busy or getattr(self,'_cooling_running',False):
+            self._sync_beamline_library()
+            return
+        path = self._beamline_library.get(self._beamline_group.get(),{}).get(self._beamline_variant.get())
+        if not path:
+            return
+        try:
+            inspect_rml(path)
+        except (OSError,ValueError,ET.ParseError) as error:
+            self._sync_beamline_library()
+            messagebox.showerror('Open saved beamline', f'{path}\n\n{error}', parent=self.root)
+            return
+        self._activate_beamline_rml(path)
+        self.status.set(f'Beamline loaded · {Path(path).name}')
+
+    def _activate_beamline_rml(self, path, *, archive_origin=None, show_error=False):
+        self._beamline_archive = (str(path), str(archive_origin)) if archive_origin else None
+        if self.variables['rml_path'].get().strip() != str(path):
+            self.variables['rml_path'].set(str(path))
+        if self._rml_job is not None:
+            self.root.after_cancel(self._rml_job)
+        if show_error:
+            self._load_rml(show_error=True)
+        else:
+            self._load_rml()
+
+    def _edit_beamline_entry(self, group=None):
+        popup = tk.Toplevel(self.root)
+        popup.withdraw()
+        popup.transient(self.root)
+        popup.title('Edit saved beamline' if group else 'Save a beamline')
+        panel = ttk.Frame(popup, style='Card.TFrame', padding=12)
+        panel.pack(fill='both', expand=True)
+        document = self._scan_rml_document() or {}
+        active = (document.get('summary') or {}).get('path')
+        if self._beamline_archive and active == self._beamline_archive[0]:
+            active = self._beamline_archive[1]
+        name = tk.StringVar(value=group or (Path(active).stem if active else ''))
+        ttk.Label(panel, text='Beamline name', style='Card.TLabel').pack(anchor='w')
+        name_entry = ttk.Entry(panel, textvariable=name)
+        name_entry.pack(fill='x', pady=(3,8))
+        table = ttk.Treeview(panel, columns=('variant','file'), show='headings', selectmode='browse', height=5)
+        table.heading('variant', text='Variant')
+        table.heading('file', text='RML file')
+        table.column('variant', width=155)
+        table.column('file', width=330)
+        table.pack(fill='both', expand=True)
+        files = {}
+
+        def add_path(path, label=None):
+            key = rml_path_key(path)
+            row = next((row for row, item in files.items() if rml_path_key(item) == key), None)
+            if row is None:
+                row = table.insert('', 'end', values=(label or Path(path).stem, Path(path).name))
+                files[row] = path
+            table.selection_set(row)
+            table.see(row)
+
+        for label, path in self._beamline_library.get(group,{}).items():
+            add_path(path,label)
+        if not group and active and Path(active).is_file():
+            add_path(active)
+
+        picker = ttk.Frame(panel, style='Card.TFrame', padding=(0,6,0,6))
+        picker.pack(fill='x')
+        def add_file():
+            path = ask_open_file(parent=popup, title='Add a beamline RML',
+                initialdir=self._picker_directory('rml_path'), filetypes=[('RAY Beamline','*.rml *.xml')])
+            if path:
+                try:
+                    inspect_rml(path)
+                    add_path(path)
+                except (OSError,ValueError,ET.ParseError) as error:
+                    messagebox.showerror('Add RML', str(error), parent=popup)
+
+        def remove_variant():
+            for row in table.selection():
+                files.pop(row)
+                table.delete(row)
+
+        ttk.Button(picker, text='Add RML…', command=add_file).pack(side='left', padx=(0,5))
+        ttk.Button(picker, text='Remove variant', command=remove_variant).pack(side='left')
+        label = tk.StringVar()
+        location = tk.StringVar()
+        ttk.Label(panel, text='Variant name', style='Card.TLabel').pack(anchor='w')
+        variant_entry = ttk.Entry(panel, textvariable=label)
+        variant_entry.pack(fill='x', pady=(3,3))
+        ttk.Label(panel, textvariable=location, style='Muted.TLabel', wraplength=485).pack(anchor='w')
+
+        def select_variant(_event=None):
+            rows = table.selection()
+            label.set(table.set(rows[0], 'variant') if rows else '')
+            location.set(files[rows[0]] if rows else '')
+            variant_entry.configure(state='normal' if rows else 'disabled')
+
+        def rename_variant(*_):
+            rows = table.selection()
+            if rows:
+                table.set(rows[0], 'variant', label.get())
+
+        select_variant()
+        table.bind('<<TreeviewSelect>>', select_variant)
+        label.trace_add('write', rename_variant)
+
+        def save_entry(remove=False):
+            entries = dict(self._beamline_library)
+            entries.pop(group, None)
+            title = name.get().strip()
+            if not remove:
+                labels = [table.set(row, 'variant').strip() for row in files]
+                if len({item.casefold() for item in labels}) != len(labels) or title in entries:
+                    messagebox.showerror('Save beamline', 'Choose unique names for the beamline and its variants.',
+                                         parent=popup)
+                    return
+                entries[title] = dict(zip(labels,files.values()))
+            try:
+                self._beamline_library = save_beamline_library(self._beamline_library_file,entries)
+            except (OSError,ValueError) as error:
+                messagebox.showerror('Save beamline', str(error), parent=popup)
+                return
+            if not remove:
+                self._beamline_group.set(title)
+            self._sync_beamline_library()
+            self._refresh_optic_geometry_warnings()
+            popup.destroy()
+
+        actions = ttk.Frame(panel, style='Card.TFrame', padding=(0,12,0,0))
+        actions.pack(fill='x')
+        if group:
+            remove = ttk.Button(actions, text='Remove saved entry', command=lambda: save_entry(remove=True))
+            remove.pack(side='left')
+            _WorkbenchTooltip(remove, 'Remove the dropdown entry and keep all RML files.')
+        ttk.Button(actions, text='Save entry', style='Accent.TButton', command=save_entry).pack(side='right')
+        ttk.Button(actions, text='Cancel', command=popup.destroy).pack(side='right', padx=6)
+        popup.bind('<Escape>', lambda _event: popup.destroy())
+        _show_workbench_anchored_dialog(popup, self._beamline_edit if group else self._beamline_new)
+        name_entry.focus_set()
 
     def _load_rml(self, show_error=False):
         self._rml_job = None
@@ -31139,6 +32052,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
     def _populate_rml(self):
         document=self._scan_rml_document()
+        self._sync_beamline_library()
+        if hasattr(self,'_beamline_canvas') and self._beamline_view.get() == 'schematic':
+            self._draw_beamline_schematic()
         if hasattr(self,'mono_model_caption'):
             self.mono_model_caption.set(self._mono_model_label(document))
         self._refresh_dashboard_rml(document)
@@ -31200,10 +32116,11 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 walk(item)
         walk()
 
-    def _copy_tree_value(self,_event=None):
-        selection = self.rml_tree.selection()
+    def _copy_tree_value(self,event=None):
+        tree = event.widget if event is not None else self.rml_tree
+        selection = tree.selection()
         if selection:
-            item = self.rml_tree.item(selection[0])
+            item = tree.item(selection[0])
             self.root.clipboard_clear()
             self.root.clipboard_append('\t'.join([item['text'],*(str(v) for v in item['values'])]))
 
@@ -31267,7 +32184,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             internal_scope=None
             if engine in (_SCAN_INTERNAL,'Compare'):
                 ml_pair=_heat_ml_pair(document)
-                controls=_heat_controls(document,config) if ml_pair is not None else resolve_pgm_controls(document,config)
+                controls=_internal_scan_controls(document,config)
                 cache_meta=dict(beamline=document,optics_mode=config['optics_mode'],source_band='0.1% full width',
                                 effective_controls=controls,config=config)
                 if ml_pair is not None:
@@ -31351,6 +32268,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             editor=ttk.Combobox(table,textvariable=choices[index],values=tuple(THERMAL_MATERIALS),
                                  width=12,state='readonly')
             editor.grid(row=row,column=1,sticky='w',padx=(10,0))
+        geometry_row=ttk.Frame(panel,style='Card.TFrame')
+        geometry_row.pack(fill='x',pady=(5,0))
+        geometry_row.columnconfigure(0,weight=1)
+        notice=self._build_optic_geometry_warning(geometry_row,410)
+        notice.grid(row=0,column=0,sticky='ew')
+        self._bind_optic_geometry_selection(notice,document,flags)
         ttk.Label(panel,text='See Cooling & deformation → Material properties for the curves and temperature limits.',
                   style='Muted.TLabel',wraplength=430,justify='left').pack(anchor='w',pady=(8,0))
         def apply():
@@ -31362,6 +32285,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                     self._cooling_input_changed(updated)
                 self.thermal_selection={index for index,value in flags.items() if value.get()}
                 self._sync_activity()
+                self._refresh_optic_geometry_warnings()
             popup.destroy()
         buttons=ttk.Frame(panel,style='Card.TFrame')
         buttons.pack(fill='x',pady=(10,0))
@@ -31443,12 +32367,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             selected[index]=tk.BooleanVar(popup,value=index in default_optics)
             label=f"{item['name']} · Grating" if item['kind']=='grating' else item['name']
             ttk.Checkbutton(optic_panel,text=label,variable=selected[index]).pack(anchor='w')
+        notice=self._build_optic_geometry_warning(panel,390)
+        notice.grid(row=10,column=0,columnspan=2,sticky='ew',pady=(5,0))
+        self._bind_optic_geometry_selection(notice,document,selected)
         ttk.Label(panel,text='Sampling controls both broadband heat maps and ray statistics. Optics controls '
                   'the optical weighting in the focus comparison. The load uses the RML response.',
-                  style='Muted.TLabel',wraplength=390).grid(row=10,column=0,columnspan=2,sticky='w',pady=8)
+                  style='Muted.TLabel',wraplength=390).grid(row=11,column=0,columnspan=2,sticky='w',pady=8)
         errors=tk.StringVar(popup)
         ttk.Label(panel,textvariable=errors,style='Muted.TLabel',wraplength=390).grid(
-            row=11,column=0,columnspan=2,sticky='w')
+            row=12,column=0,columnspan=2,sticky='w')
 
         def run():
             try:
@@ -31478,8 +32405,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.start_calculation(point_action='thermal_sweep',thermal_sweep=settings)
 
         ttk.Button(panel,text='Run full scan' if full else 'Run round trip',style='Run.TButton',command=run).grid(
-            row=12,column=1,sticky='e')
-        ttk.Button(panel,text='Cancel',command=popup.destroy).grid(row=12,column=0,sticky='w')
+            row=13,column=1,sticky='e')
+        ttk.Button(panel,text='Cancel',command=popup.destroy).grid(row=13,column=0,sticky='w')
         popup.bind('<Escape>',lambda _:popup.destroy())
         _show_workbench_anchored_dialog(popup,self._thermal_sweep_buttons[mode])
 
@@ -31539,14 +32466,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                     defaults=heatload_operating_defaults(document)
                     energy_var=self._thermal_energy if thermal else self.point_energy
                     c_var=self._thermal_c if thermal else self.point_c
-                    energy=float(energy_var.get().strip() or defaults['energy_eV'])
+                    energy_text=energy_var.get().strip()
+                    batch=comparison_energies(energy_text or [defaults['energy_eV']]) if thermal else []
+                    energy=batch[0] if thermal else float(energy_text or defaults['energy_eV'])
                     internal_ml = engine == _SCAN_INTERNAL and _heat_ml_pair(document) is not None
                     cff=(float(c_var.get().strip() or defaults['c_factor'] or validate_config(settings,require_files=native)['c_values'][0])
                          if (document['pgm_controls']['pgm_available'] or internal_ml) and not (thermal and internal_ml) else None)
                     if not math.isfinite(energy) or energy<=0 or (cff is not None and (not math.isfinite(cff) or cff<=1)):
                         raise ValueError('Enter a positive energy and a PGM c greater than one.')
-                    point=dict(energy=energy,cff=cff)
-                    energy_var.set(f'{energy:.12g}')
+                    point=dict(energies_eV=batch,cff=cff) if len(batch)>1 else dict(energy=energy,cff=cff)
+                    energy_var.set(', '.join(format(value,'.12g') for value in (batch or [energy])))
                     if cff is not None:c_var.set(f'{cff:.12g}')
                 if point_action and engine != _SCAN_RAY:
                     settings=dict(settings,mode='PRECISION')
@@ -31612,7 +32541,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._terminal_event = False
             self._worker_result_path = None
             self._reset_live_previews(reset_views=not thermal)
-            if not thermal:
+            if thermal:
+                self._thermal_result = self._thermal_result_path = None
+                self._thermal_detail_points.clear()
+                self._thermal_detail_row.pack_forget()
+                self._thermal_view.set('')
+                self._draw_thermal_comparison()
+            else:
                 self.scan_wait_text.set('Preparing the energy scan…')
                 self._set_scan_waiting(True)
                 self.result_caption.set('Waiting for '+engine)
@@ -31621,7 +32556,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._overview_skipped.clear()
             self._reset_stage_eta()
             bragg=thermal and bool(_heat_ml_pair(document))
-            stages = (transient_stages(bragg) if thermal_sweep is not None else _thermal_comparison_stages(bragg) if thermal else
+            stages = (transient_stages(bragg) if thermal_sweep is not None else
+                      _thermal_comparison_stages(bragg, 'energies_eV' in point) if thermal else
                       _point_scan_stages(engine,bragg_alignment=on_bragg,experiment_footprint=on_bragg)
                       if point or engine==_SCAN_INTERNAL else None)
             self._set_stage_plan(config['mode']=='SURVEY',stages)
@@ -31824,16 +32760,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         try:
             state = terminal or ('stopping' if self.cancel_requested else 'live')
             bundle = reply['bundle']
-            if bundle['metadata'].get('transient_preview'):
+            if bundle['metadata'].get('thermal_comparison'):
                 self._accept_thermal_result(bundle,reply['path'],preview_state=state)
             else:
                 self._accept_result(bundle,preview=True,preview_state=state)
+                self._displayed_preview_generation = self._preview_generation
         except Exception as error:
             self._report_gui_fault('Live plot update',error)
             return
         self._preview_last_sequence = sequence
         self._preview_last_applied = time.monotonic()
-        self._displayed_preview_generation = self._preview_generation
         pending = getattr(self,'_preview_pending',None)
         if pending and pending.get('generation')==self._preview_generation and pending['sequence']<=sequence:
             self._preview_pending = None
@@ -31974,11 +32910,21 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if stage!=getattr(self,'_stage_eta_stage',None):
             self._reset_stage_eta()
             self._stage_eta_stage=stage
+        if event.get('eta_reset'):
+            self._point_eta_deadline = None
+            self.remaining.set('Stage remaining — estimating…')
         eta=event.get('eta_seconds',event.get('eta_s',event.get('eta')))
         if isinstance(eta,(int,float)) and math.isfinite(eta):
+            if event.get('eta_label'):
+                self._point_eta_deadline = (now+max(0.,eta),event['eta_label'])
+                self._display_point_eta(now)
+                return
+            self._point_eta_deadline = None
             qualifier=' ≈ ' if event.get('eta_estimated') else '  '
             scope='Stage remaining' if event.get('eta_scope')=='stage' else 'Remaining'
             self.remaining.set(scope+qualifier+self._duration(max(0.,float(eta))))
+            return
+        if self._point_eta_deadline is not None:
             return
         progress=None
         completed,total=event.get('completed',event.get('done')),event.get('total')
@@ -32021,6 +32967,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._stage_eta_stage=None
         self._stage_eta_progress=None
         self._stage_eta_origin=None
+        self._point_eta_deadline=None
+
+    def _display_point_eta(self,now):
+        deadline,label = self._point_eta_deadline
+        left = deadline-now
+        value = ' ≈ '+self._duration(math.ceil(left)) if left>0. else ' — updating…'
+        self.remaining.set(label+value)
 
     def _report_gui_fault(self,context,error):
         message=f'{context}: {type(error).__name__}: {str(error)[:350]}'
@@ -32074,7 +33027,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             elif kind == 'cooling_progress':
                 self._cooling_status.set(payload)
             elif kind == 'cooling_done':
-                self._finish_cooling_calculation(results=payload[0],errors=payload[1])
+                results,errors,path,save_error=payload
+                self._finish_cooling_calculation(results=results,errors=errors,path=path,save_error=save_error)
             elif kind == 'cooling_error':
                 self._finish_cooling_calculation(error=payload)
             elif kind == 'exit':
@@ -32102,9 +33056,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                     if payload and not self.cancel_requested and not self.closing:
                         messagebox.showerror('Calculation',f'Worker exited with code {payload}.\nSee Run log for details.',parent=self.root)
                 self._sync_activity()
+                if thermal and self._thermal_result is None:
+                    self._draw_thermal_comparison()
         now = time.monotonic()
         self._start_preview_load(now)
         if self.busy and self.started is not None:
+            if self._point_eta_deadline is not None and not self._terminal_event and not self.cancel_requested:
+                self._display_point_eta(now)
             self.elapsed.set('Elapsed  '+self._duration(now-self.started))
             stage_age = now-(self._stage_started or self.started)
             activity_age = now-(self._last_activity or self.started)
@@ -32152,6 +33110,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         ttk.Entry(controls, textvariable=self._history_query, width=32).pack(side='left')
         ttk.Checkbutton(controls, text='Show checkpoints', variable=self._history_checkpoints,
                         command=self._show_history_entries).pack(side='left', padx=10)
+        self._history_geometry_button = ttk.Button(controls,text='FEM geometry…',style='Compact.TButton',
+                                                    command=self._show_history_geometry)
         self._history_query.trace_add('write', lambda *_: self._show_history_entries())
         body = ttk.Frame(tab, style='Card.TFrame', padding=(10, 0, 10, 5))
         body.pack(fill='both', expand=True)
@@ -32190,7 +33150,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
 
         def read():
             try:
-                entries, index = index_history(folder, cached)
+                entries, index = index_history(folder, cached,
+                    thermal_openings=lambda meta:saved_thermal_openings(meta,_heat_controls))
                 legacy_key = self._history_legacy_heatload_key(entries, entries, current_document)
                 sizes = history_result_sizes(folder, entries, legacy_key)
                 pending.put((entries, index, sizes))
@@ -32237,6 +33198,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         entries = self._selected_history_entries()
         self._history_load_button.configure(state='normal' if len(entries) == 1 else 'disabled')
         self._history_delete_button.configure(state='normal' if entries else 'disabled')
+        geometry = entries[0].optic_geometry if len(entries)==1 else ()
+        if geometry:
+            count = len({entry.index for entry in geometry})
+            self._history_geometry_button.configure(text=f'FEM geometry… ({count})')
+            self._history_geometry_button.pack(side='right')
+        else:
+            self._history_geometry_button.pack_forget()
         if len(entries) > 1:
             self._history_message.set(f'{len(entries)} results selected')
         elif not entries:
@@ -32244,7 +33212,57 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         else:
             entry = entries[0]
             revision = f' · SHA-256 {entry.rml_sha256[:12]}…' if entry.rml_sha256 else ''
-            self._history_message.set(f'{entry.path}\n{entry.rml_path or entry.beamline}{revision}')
+            geometry_note = ('FEM geometry was not recorded.'
+                             if entry.destination in ('thermal','cooling') and not geometry else '')
+            lines = (entry.settings, str(entry.path), f'{entry.rml_path or entry.beamline}{revision}',geometry_note)
+            self._history_message.set('\n'.join(filter(None,lines)))
+
+    def _show_history_geometry(self):
+        entries = self._selected_history_entries()
+        if len(entries)!=1 or not entries[0].optic_geometry:
+            return
+        entry = entries[0]
+        popup=tk.Toplevel(self.root)
+        popup.withdraw()
+        popup.transient(self.root)
+        popup.title('FEM geometry · '+entry.beamline)
+        frame=ttk.Frame(popup,style='Card.TFrame',padding=12)
+        frame.pack(fill='both',expand=True)
+        caption = ' · '.join(filter(None,(entry.calculation,entry.energy)))
+        ttk.Label(frame,text=caption,style='Section.TLabel').pack(anchor='w',pady=(0,8))
+        body=ttk.Frame(frame,style='Card.TFrame')
+        body.pack(fill='both',expand=True)
+        columns = [('optic','Optic',170),('origin','Geometry from',140),('shape','Shape',78),
+                   ('body','W × L × H [mm]',132),('tee','Web / flange [mm]',126)]
+        if any(optic.energies for optic in entry.optic_geometry):
+            columns.append(('energy','Energy',112))
+        table=ttk.Treeview(body,columns=[key for key,_,_ in columns],show='headings',
+                           height=min(10,len(entry.optic_geometry)),selectmode='browse')
+        for key,label,width in columns:
+            table.heading(key,text=label)
+            table.column(key,width=width,minwidth=60,stretch=key=='optic')
+        vertical=ttk.Scrollbar(body,orient='vertical',command=table.yview)
+        horizontal=ttk.Scrollbar(body,orient='horizontal',command=table.xview)
+        table.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
+        body.columnconfigure(0,weight=1)
+        body.rowconfigure(0,weight=1)
+        table.grid(row=0,column=0,sticky='nsew')
+        vertical.grid(row=0,column=1,sticky='ns')
+        horizontal.grid(row=1,column=0,sticky='ew')
+        names = {optic.name for optic in entry.optic_geometry
+                 if any(other.name==optic.name and other.index!=optic.index for other in entry.optic_geometry)}
+        for optic in entry.optic_geometry:
+            name = f'{optic.name} ({optic.index+1})' if optic.name in names else optic.name
+            origin = {'rml':'RML approximation','saved_profile':'Saved profile'}.get(optic.source,'Unrecorded')
+            profile = optic.profile
+            shape = ('T-profile' if profile.is_tee else 'Cuboid') if profile else '—'
+            dimensions = (f'{profile.width_mm:g} × {profile.length_mm:g} × {profile.height_mm:g}'
+                          if profile else '—')
+            tee = f'{profile.web_width_mm:g} / {profile.flange_thickness_mm:g}' if profile and profile.is_tee else '—'
+            table.insert('','end',values=(name,origin,shape,dimensions,tee,optic.energies))
+        ttk.Button(frame,text='Close',command=popup.destroy).pack(anchor='e',pady=(8,0))
+        popup.bind('<Escape>',lambda _event:popup.destroy())
+        _show_workbench_anchored_dialog(popup,self._history_geometry_button)
 
     def _load_history_entry(self):
         if self.busy or self._cooling_running:
@@ -32262,6 +33280,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self._load_history_source(entry.path)
             elif entry.destination == 'heatload':
                 self._load_history_heatload(entry)
+            elif entry.destination == 'cooling':
+                self._load_history_cooling(entry)
             else:
                 if entry.destination in self.ENERGY_VIEWS:
                     self._select_energy_view(entry.destination)
@@ -32313,6 +33333,25 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.right_tabs.select(self.tabs['broadband' if result.get('broadband') else 'heatload'])
         self._show_heatload_view()
         self.status.set('Saved power maps opened')
+
+    def _load_history_cooling(self, entry):
+        metadata,results,errors = load_cooling_result(entry.path)
+        if not self._restore_saved_result_rml(metadata,entry.path):
+            raise ValueError(f'The matching RML revision is required to open {entry.beamline} Cooling FEM.')
+        self._cooling_results,self._cooling_errors = results,errors
+        self._cooling_result_path = str(entry.path)
+        selected = next((name for name,optic in self._heat_elements.items()
+                         if optic['index'] in results),None)
+        if selected is not None:
+            self._heat_values['element'].set(selected)
+        suffix = f' · {len(errors)} unavailable' if errors else ''
+        self._cooling_status.set(f"Saved Cooling FEM · {metadata['energy_eV']:g} eV · "
+                                 f"coolant {metadata['coolant_c']:g} °C{suffix}")
+        self._heat_result_view.set('cooling')
+        self.right_tabs.select(self.tabs['heatload'])
+        self._show_heatload_view()
+        self._draw_cooling()
+        self.status.set('Saved Cooling FEM opened')
 
     @staticmethod
     def _mark_source_archive(result, path):
@@ -32423,6 +33462,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         if deleted(self._thermal_result_path):
             self._thermal_result = self._thermal_result_path = None
             clear.append('thermal_compare')
+        if deleted(self._cooling_result_path):
+            self._refresh_cooling_maps()
+            clear.append('cooling')
         if deleted(self._heat_result_path):
             self._heat_result = self._heat_result_path = None
             self._heat_caption.set('No power maps loaded')
@@ -32455,16 +33497,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _restore_saved_result_rml(self, metadata, path):
         variable = self.variables['rml_path']
         current = variable.get().strip()
+        snapshots = self._settings_file.with_name('rml_revisions')
         matching = find_result_rml(metadata,path,current,BASE_DIR/'files',
-                                   search_dirs=(self.variables['diode_dir'].get().strip(),))
+                                   search_dirs=(self.variables['diode_dir'].get().strip(),),
+                                   snapshot_directory=snapshots)
         if matching is None:
             self._event_log(f'Matching RML unavailable for {Path(path).name}. Select it in Settings → Files.')
             return False
-        if current != str(matching):
-            variable.set(str(matching))
-        if self._rml_job is not None:
-            self.root.after_cancel(self._rml_job)
-        self._load_rml()
+        snapshot = metadata.get('rml_snapshot') or {}
+        origin = snapshot.get('origin') if matching.is_relative_to(snapshots.resolve()) else None
+        self._activate_beamline_rml(matching, archive_origin=origin)
         document = self._scan_rml_document()
         return bool(document and Path(document['summary']['path']) == matching)
 
@@ -32497,11 +33539,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self._accept_thermal_result(opened,path)
                 self._overview_index=-1
                 sweep=opened['metadata'].get('transient_scan') or opened['metadata'].get('transient_preview')
-                bragg=bool(sweep['settings'].get('bragg')) if sweep else bool(opened['metadata']['experiment_point'].get('bragg'))
-                self._set_stage_plan(False,transient_stages(bragg) if sweep else _thermal_comparison_stages(bragg))
+                points = meta.get('thermal_points')
+                first = points[0] if points else meta.get('experiment_point',{})
+                bragg=bool(sweep['settings'].get('bragg')) if sweep else bool(first.get('bragg'))
+                self._set_stage_plan(False,transient_stages(bragg) if sweep else _thermal_comparison_stages(bragg,bool(points)))
                 if opened['metadata'].get('transient_preview'):
                     self._overview_stage(sweep['phase'])
                     self.status.set('Transient scan checkpoint opened'+rml_note)
+                elif points and self._is_partial_result(opened):
+                    self._overview_stage(_THERMAL_BATCH_STAGE)
+                    self.status.set('Heatload comparison checkpoint opened'+rml_note)
                 else:
                     self._paint_stages('finished')
                     self.status.set(('Transient scan opened' if sweep else 'Heatload comparison opened')+rml_note)
@@ -32854,27 +33901,59 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             return
         if key=='thermal_compare':
             bundle = self._thermal_result
-            if bundle is not None:
+            panel = self.plot_panels[key]
+            if bundle is None:
+                waiting = bool(self.busy and self._running_thermal)
+                message = ('Waiting for the first result from this run…' if waiting else
+                           'Select optics and compare the focus, spectrum and flux with and without deformation.')
+                if panel.placeholder is not None:
+                    panel.placeholder.configure(text=message)
+                    self.dirty[key] = False
+                    return
+
+                def draw(figure,_):
+                    figure.clear()
+                    figure.set_layout_engine(None)
+                    figure.text(.5,.5,message,ha='center',va='center',color='#506683')
+                    return figure
+                identity = ('thermal-placeholder',waiting)
+            else:
                 view = self._thermal_view.get()
-                sweep = bundle['metadata'].get('transient_scan')
-                live = bundle['metadata'].get('transient_preview')
+                metadata = bundle['metadata']
+                sweep = metadata.get('transient_scan')
+                live = metadata.get('transient_preview')
+                points = metadata.get('thermal_points')
+                detail = self._thermal_detail.get() if points else ''
+                point = self._thermal_detail_points.get(detail, points[0] if points else metadata.get('experiment_point'))
+                openings = saved_thermal_openings(metadata,_heat_controls)
+                extent = None
+                if points and self._is_partial_result(bundle):
+                    state = metadata.get('preview_state','partial').capitalize()
+                    progress = f"{state} · {metadata['completed_points']}/{metadata['total_points']} energies"
+                    openings = ' · '.join(filter(None,(progress,openings)))
+                    extent = (bundle['energies'][0],bundle['energies'][-1])
                 if live:
                     def draw(figure,_):
-                        return create_transient_preview_figure(live,view,figure=figure)
+                        return create_transient_preview_figure(live,view,figure=figure,openings=openings)
                 elif sweep:
                     def draw(figure,_):
-                        return create_transient_figure(sweep,view,figure=figure)
+                        return create_transient_figure(sweep,view,figure=figure,openings=openings)
+                elif points and view in COMPARISON_VIEWS:
+                    def draw(figure,_):
+                        return comparison_figure(points,view,figure=figure,openings=openings,extent=extent)
                 elif view==BRAGG_LOAD_VIEW:
                     def draw(figure,_):
-                        return create_bragg_point_figure(bundle['metadata']['experiment_point']['bragg'],figure=figure)
+                        return create_bragg_point_figure(point['bragg'],figure=figure,openings=openings)
                 else:
+                    shown = dict(bundle,metadata=dict(bundle['metadata'],experiment_point=point)) if points else bundle
                     def draw(figure,_):
-                        return _experiment_figure(bundle,figure=figure,weighted=view==_WEIGHTED_FOOTPRINT_VIEW)
-                rendered = self.plot_panels[key].redraw(
-                    draw,(id(bundle),view))
-                self.dirty[key] = not rendered
-                if not rendered and not getattr(self,'_plot_retry_job',None):
-                    self._plot_retry_job=self.root.after(160,self._retry_plot_draw)
+                        return _experiment_figure(shown,figure=figure,weighted=view==_WEIGHTED_FOOTPRINT_VIEW,
+                                                  openings=openings or None)
+                identity = (id(bundle),view,detail)
+            rendered = panel.redraw(draw,identity)
+            self.dirty[key] = not rendered
+            if not rendered and not getattr(self,'_plot_retry_job',None):
+                self._plot_retry_job=self.root.after(160,self._retry_plot_draw)
             return
         if self.result is None or (key in self.scan_views and self.scan_waiting):
             return
@@ -33079,14 +34158,17 @@ def _set_windows_dpi_awareness():
         pass
 
 
-def _apply_tk_window_dpi(root):
-    """Set Tk's point-to-pixel scale from the DPI of this actual window."""
+def _windows_window_dpi(root):
+    """Read the effective DPI of the window, including a host's DPI context."""
     if sys.platform != 'win32':
         return None
     try:
         import ctypes
         user32=ctypes.windll.user32
         hwnd=ctypes.c_void_p(root.winfo_id())
+        user32.GetAncestor.argtypes=(ctypes.c_void_p,ctypes.c_uint)
+        user32.GetAncestor.restype=ctypes.c_void_p
+        hwnd=ctypes.c_void_p(user32.GetAncestor(hwnd,2) or hwnd.value)
         get_window_dpi=getattr(user32,'GetDpiForWindow',None)
         dpi=int(get_window_dpi(hwnd)) if get_window_dpi is not None else 0
         if dpi<=0:
@@ -33094,11 +34176,54 @@ def _apply_tk_window_dpi(root):
             dpi=int(get_system_dpi()) if get_system_dpi is not None else 0
         if dpi<=0:
             dpi=int(round(float(root.winfo_fpixels('1i'))))
-        dpi=max(72,min(384,dpi))
-        root.tk.call('tk','scaling',dpi/72.0)
-        return dpi
-    except Exception:
+        return max(72,min(384,dpi))
+    except (AttributeError,OSError,ValueError,TypeError):
         return None
+
+
+def _apply_tk_window_dpi(root):
+    dpi = _windows_window_dpi(root)
+    if dpi is not None:
+        root.tk.call('tk','scaling',dpi/72.0)
+    return dpi
+
+
+def _follow_windows_dpi(app, initial_dpi):
+    if initial_dpi is None:
+        return
+    from beamline_core.ui_scaling import TkMonitorScaling
+
+    root = app.root
+    scaling = TkMonitorScaling(root)
+    dpi = initial_dpi
+    job = None
+
+    def check():
+        nonlocal dpi, job
+        current_dpi = _windows_window_dpi(root)
+        if current_dpi is not None and current_dpi != dpi:
+            _WorkbenchTooltip.dismiss_active()
+            scaling.apply(current_dpi)
+            app._scale_control_styles(current_dpi)
+            root.after_idle(app._layout_home_route)
+            # TkAgg normally refreshes its device pixel ratio only on Map.
+            for panel in app.plot_panels.values():
+                if panel.canvas is not None:
+                    panel.canvas._update_device_pixel_ratio()
+                    panel.toolbar._rescale()
+                    panel._queue_canvas_size()
+            app.resource_pane.canvas._update_device_pixel_ratio()
+            if app.right_tabs.select() == str(app.tabs['rml']) and app._beamline_view.get() == 'schematic':
+                app._draw_beamline_schematic()
+            dpi = current_dpi
+        job = root.after(200, check)
+
+    def stop(event):
+        if event.widget is root and job is not None:
+            root.after_cancel(job)
+
+    job = root.after(200, check)
+    root.bind('<Destroy>', stop, add='+')
 
 
 def launch_gui(initial_config=None,result_path=None):
@@ -33109,8 +34234,9 @@ def launch_gui(initial_config=None,result_path=None):
     except ImportError as exc:
         raise RuntimeError('Tkinter is missing. Install Python with Tcl/Tk support.') from exc
     root = _tk.Tk()
-    _apply_tk_window_dpi(root)
+    dpi = _apply_tk_window_dpi(root)
     app = BeamlineWorkbench(root,initial_config=initial_config,result_path=result_path)
+    _follow_windows_dpi(app,dpi)
     root.mainloop()
     return app
 
@@ -33177,9 +34303,10 @@ def _write_preview_npz(bundle,path):
 
 class _WorkerPreviewPublisher:
     """Keep at most one pending detached bundle; tracing never waits for ZIP I/O."""
-    def __init__(self,path,event_callback=None):
+    def __init__(self,path,event_callback=None,*,rml_input=None):
         self.path=Path(path)
         self.event_callback=event_callback or _worker_event
+        self.rml_input=rml_input
         self.condition=threading.Condition()
         self.pending=None
         self.thread=None
@@ -33217,6 +34344,8 @@ class _WorkerPreviewPublisher:
                 sequence,bundle=self.pending
                 self.pending=None
             try:
+                if self.rml_input is not None:
+                    attach_result_rml(bundle['metadata'],*self.rml_input)
                 path=_write_preview_npz(bundle,self.path)
                 metadata=bundle['metadata']
                 self._emit(dict(type='result_preview',result_path=path,
@@ -33266,9 +34395,12 @@ _WEIGHTED_FOOTPRINT_VIEW = 'Footprint (weighted rays)'
 _THERMAL_DISPLAY_RAYS = 4096
 _THERMAL_COMPARISON_STAGES = ('Source / scan grid','Heatload','Cooling FEM',
                               'Paired internal traces','Finalize / save')
+_THERMAL_BATCH_STAGE = 'Compare operating points'
 
 
-def _thermal_comparison_stages(bragg):
+def _thermal_comparison_stages(bragg, multiple=False):
+    if multiple:
+        return (_THERMAL_COMPARISON_STAGES[0],_THERMAL_BATCH_STAGE,_THERMAL_COMPARISON_STAGES[-1])
     return (_THERMAL_COMPARISON_STAGES[0],'Bragg alignment',*_THERMAL_COMPARISON_STAGES[1:]) if bragg else _THERMAL_COMPARISON_STAGES
 
 
@@ -33279,14 +34411,20 @@ def _experiment_point(document):
     raise ValueError('No experiment image plane or terminal Sample/Experiment aperture in this RML.')
 
 
+def _point_effective_samples(weights):
+    squares = weights @ weights
+    return float(weights.sum()**2 / squares) if squares > 0 else 0.
+
+
 def _point_width(values, weights, *, pad_empty_edges=False):
     # Connected peak FWHM on a weighted histogram.
-    if not len(weights) or weights.sum()**2 / (weights @ weights) < 80:
+    effective = _point_effective_samples(weights)
+    if effective < MIN_WIDTH_EFFECTIVE_SAMPLES:
         return math.nan
     lo, hi = float(values.min()), float(values.max())
     if hi <= lo:
         return math.nan
-    bins = int(np.clip((weights.sum()**2 / (weights @ weights))**(1/3)*2, 12, 100))
+    bins = int(np.clip(effective**(1/3)*2, 12, 100))
     heights, edges = np.histogram(values, bins=bins, range=(lo, hi), weights=weights)
     centers = (edges[1:] + edges[:-1])/2
     if pad_empty_edges:
@@ -33577,7 +34715,7 @@ def _native_xy_raw(ray, element, folder, binary):
 def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=True):
     original = Path(cfg['rml_path'])
     source = document['source']['name']
-    controls = resolve_pgm_controls(document, cfg)
+    controls = _native_scan_controls(document, cfg)
     reflection = _reflectivity_configuration(original, document)
     # Both engines in a point comparison use the same 0.1% full source
     # window. Apply to a private RML before load, including selector fields.
@@ -33665,7 +34803,7 @@ def _thermal_footprint_summary(point, name):
     return f'Focus hits {hits_text}  ·  {flux_text}'
 
 
-def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
+def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings=''):
     from matplotlib.colors import PowerNorm
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MaxNLocator
@@ -33679,6 +34817,8 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
     c = '' if point['cff'] is None else f"  ·  c = {point['cff']:g}"
     h = '' if point.get('harmonic') is None else f"  ·  H{point['harmonic']}"
     details = f"{point['target']}  ·  {point['energy']:g} eV{c}{h}  ·  {mode} optics"
+    if openings:
+        details += '  ·  ' + openings
     height_pt = 72. * fig.get_figheight()
     compact = height_pt < 145.
     if compact:
@@ -33713,8 +34853,9 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
     fig.text(.945,.96,band,fontsize=7 if compact else 8,color='#4c6568',ha='right',va='top')
     maximum=max(float(np.max(array)) for array in maps['density'].values())
     norm=PowerNorm(.65,vmin=0.,vmax=maximum if maximum>0 else 1.)
+    footprint_left = min(.11,max(.065,52./(72.*fig.get_figwidth())))
     for i,(name,color) in enumerate(zip(names,colors)):
-        left=.065+.235*i
+        left=footprint_left+.235*i
         axis=fig.add_axes((left,.41,.19,plot_top-.41))
         axis._workbench_csv_name=name
         axis._workbench_csv_headers=('Local X [mm]','Local Y [mm]')
@@ -33775,6 +34916,7 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False):
     axis.set_axisbelow(True)
     axis.tick_params(labelsize=7)
     axis.legend(fontsize=7,frameon=False)
+    annotate_comparison_samples(axis,'resolving_power',point['metrics'].values())
 
     columns=(('X center [µm]','centroid_x_um'),('Y center [µm]','centroid_y_um'),
              ('FWHM X [µm]','spot_hor_um'),('FWHM Y [µm]','spot_ver_um'),
@@ -33823,7 +34965,7 @@ def _thermal_optics_caption(elements):
     return ', '.join(labels)
 
 
-def _experiment_figure(bundle,figure=None,*,weighted=False):
+def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None):
     # Keep the footprint maps physically scaled (equal mm per screen unit),
     # while centring their square axes in the available viewport.  Letting
     # constrained_layout place an equal-aspect imshow in a very wide Tk figure
@@ -33836,7 +34978,11 @@ def _experiment_figure(bundle,figure=None,*,weighted=False):
     fig.clear()
     fig.set_layout_engine(None)
     if polished:
-        _thermal_experiment_figure(fig,point,bundle['metadata']['optics_mode'],weighted=weighted)
+        metadata = bundle['metadata']
+        if openings is None:
+            openings = saved_thermal_openings(metadata,_heat_controls)
+        _thermal_experiment_figure(fig,point,metadata['optics_mode'],weighted=weighted,
+                                   openings=openings)
         for axis in fig.axes:
             axis._workbench_csv_harmonic = point.get('harmonic')
         return fig
@@ -33917,7 +35063,8 @@ def _experiment_figure(bundle,figure=None,*,weighted=False):
     c = '' if point['cff'] is None else f" · c = {point['cff']:g}"
     h = f" · H{point['harmonic']}" if point.get('harmonic') else ''
     band = point.get('band','0.1% full source band')
-    opening = _front_aperture(bundle['metadata']['beamline'])
+    effective = (bundle['metadata'].get('effective_controls') or {}).get('effective', {})
+    opening = effective.get('front_aperture') or _front_aperture(bundle['metadata']['beamline'])
     if opening:
         band += f" · {opening['name']} {opening['width_mm']:g} × {opening['height_mm']:g} mm" 
     title = f"{point['target']} · {point['energy']:g} eV{c}{h}"
@@ -34436,7 +35583,7 @@ def _internal_cache_adequate(stats, cfg):
 def _preflight_internal_rows(cfg, document, database):
     import sqlite3
     pair = _heat_ml_pair(document)
-    controls = _heat_controls(document,cfg) if pair is not None else resolve_pgm_controls(document,cfg)
+    controls = _internal_scan_controls(document,cfg)
     scope = _internal_cache_scope(dict(beamline=document, optics_mode=cfg['optics_mode'],
         source_band='0.1% full width', effective_controls=controls, config=cfg, ml_scan=pair is not None))
     prefix = json.dumps([scope])[:-1]
@@ -34477,7 +35624,7 @@ def scan_preflight(config, engine):
     if native:
         info = inspect_beamline(rml)
         grating = None if dcm else inspect_grating(rml)
-        overrides = resolve_pgm_controls(document,cfg)['cache_overrides']
+        overrides = _native_scan_controls(document,cfg)['cache_overrides']
         path, _, _ = result_paths(info,cfg['mode'],cfg,overrides=overrides)
         _, diodes = _read_optional_diodes(cfg['diode_dir'])
         context = cache_context(info,grating,cfg['rays_per_point'],config=cfg,
@@ -34799,7 +35946,9 @@ def _heatload_point_metrics(samples, emitted, energy):
     width = _point_width(energies,weights)
     metrics.update(energy_centroid_eV=float(np.average(energies,weights=weights)) if weights.sum()>0 else math.nan,
                    energy_fwhm_eV=width,resolving_power=energy/width if width>0 else math.nan,
-                   passband_hits=int(np.count_nonzero(weights)),focus_hits=len(samples))
+                   passband_hits=int(np.count_nonzero(weights)),focus_hits=len(samples),
+                   passband_effective_samples=_point_effective_samples(weights),
+                   focus_effective_samples=_point_effective_samples(samples[:,3]))
     return metrics, (energies,weights)
 
 
@@ -35110,6 +36259,7 @@ def _transient_scan(request, cfg, emit, preview=None):
     document = inspect_rml(Path(cfg['rml_path']))
     if request.get('rml_sha256') not in (None,document['rml_sha256']):
         raise ValueError('The RML changed after the transient scan was configured.')
+    controls = _heat_controls(document,cfg)
     pair=_heat_ml_pair(document)
     available = _transient_optics(document)
     source = source_radiation_parameters(document,current_mA=cfg.get('current_mA'))
@@ -35173,6 +36323,9 @@ def _transient_scan(request, cfg, emit, preview=None):
                    bragg_settings=[tuning_by_energy[e] for e in sorted(tuning_by_energy)],
                    loads=optics,temperatures=list(thermal_summaries.values()),
                    traces=[dict(row) for row in traced_rows])
+        if full and thermal_summaries:
+            frame['thermal_energy_eV'] = [None if snapshot.leg=='Pre-hold' else energies[snapshot.index]
+                                          for snapshot in snapshots]
         shape=(1,len(energies))
         missing=np.full(shape,np.nan)
         mask=np.zeros(shape,bool)
@@ -35180,7 +36333,9 @@ def _transient_scan(request, cfg, emit, preview=None):
                      harmonic=harmonics,fields=dict.fromkeys(RESULT_FIELDS,missing),exact_mask=mask,
                      allowed_mask=np.ones(shape,bool),validation_mask=mask,uncertainty=missing,
                      exact_values=[],validation=None,metadata=dict(thermal_comparison=True,preview=True,partial=True,
-                         completed_points=completed,total_points=total,transient_preview=frame)))
+                         completed_points=completed,total_points=total,transient_preview=frame,
+                         rml_sha256=document['rml_sha256'],rml_path=document['summary']['path'],
+                         effective_controls=controls)))
 
     # Reserve for the live source block, the scalar grating distribution and
     # the accumulated load grids. The paired traces still retain the full source.
@@ -35256,11 +36411,12 @@ def _transient_scan(request, cfg, emit, preview=None):
     models={}
     profile_settings=settings.get('optic_profiles',{})
     for index in sorted(targets):
-        profile,_=mechanical_profile(profile_settings.get(str(index)),maps[index][0]['optic_bounds_mm'])
+        configured_profile = profile_settings.get(str(index))
+        profile,_=mechanical_profile(configured_profile,maps[index][0]['optic_bounds_mm'])
         model_type = TProfileThermalHistory if profile.is_tee else VariableHeatCapacityHistory
         grid = (37,193,19) if profile.is_tee else (65,193,23)
         models[index] = model_type(maps[index],conductivity,2330.,props.specific_heat_reference,coolant,
-                                   profile=profile if str(index) in profile_settings else None,grid=grid)
+                                   profile=profile if configured_profile is not None else None,grid=grid)
     response_time=min(1./float(model.rates.min()) for model in models.values())
     if full:
         snapshots=full_scan_snapshots(energies,harmonics,settings,response_time_s=response_time)
@@ -35278,12 +36434,14 @@ def _transient_scan(request, cfg, emit, preview=None):
         index=job[0]
         name=eligible[index]['name']
         history,meshes[index],steady_faces[index],transient_faces[index]=data
-        histories[index]=dict(history,name=name,index=index,mechanical_profile=asdict(models[index].profile))
+        geometry = dict(name=name,index=index,mechanical_profile=asdict(models[index].profile),
+                        geometry_source='saved_profile' if profile_settings.get(str(index)) is not None else 'rml')
+        histories[index]=dict(history,**geometry)
         max_workers_used=max(max_workers_used,active)
         stage('Transient conduction',f'Thermal history · {completed}/{len(models)} · {name} · {active} worker(s)',
               100.*completed/len(models))
         if preview is not None:
-            thermal_summaries[index]=dict(name=name,rows=history['rows'],
+            thermal_summaries[index]=dict(geometry,rows=history['rows'],
                                           time_s=[snapshot.time_s for snapshot in snapshots],
                                           harmonics=[int(harmonics[snapshot.index]) for snapshot in snapshots])
         publish('Transient conduction',completed,len(models))
@@ -35340,6 +36498,7 @@ def _transient_scan(request, cfg, emit, preview=None):
         uncertainty=np.full(completed.shape,np.nan),exact_values=[],validation=None,
         metadata=dict(config=cfg,beamline=document,mode='PRECISION',optics_mode=cfg['optics_mode'],
                       engine=_SCAN_INTERNAL,thermal_comparison=True,transient_scan=result,
+                      effective_controls=controls,
                       scan_axis='energy' if pair else 'energy_c'))
 
 
@@ -35359,9 +36518,75 @@ def _steady_cooling_tasks(jobs,cfg,solve):
             yield futures[future],future.result(),count
 
 
-def _thermal_comparison(request, cfg, document, bundle, experiment, target, reachable, emit):
-    if request['engine'] != _SCAN_INTERNAL or not request.get('point') or len(reachable)!=1:
-        raise ValueError('Heatload effects require one operating point and the Internal tracer.')
+def _thermal_comparison(request, cfg, document, bundle, experiment, target, reachable, emit, preview=None):
+    if request['engine'] != _SCAN_INTERNAL or not request.get('point'):
+        raise ValueError('Heatload effects require operating points and the Internal tracer.')
+    if len(reachable) != len(bundle['energies']):
+        available = {j for j,_,_ in reachable}
+        missing = ', '.join(f'{energy:g}' for j,energy in enumerate(bundle['energies']) if j not in available)
+        raise ValueError(f'No configured harmonic can reach these energies [eV]: {missing}.')
+    total = len(reachable)
+    multiple = total > 1
+    eta = _StageRemaining(1)
+    points = []
+    metadata = bundle['metadata']
+    metadata.update(total_points=total,thermal_comparison=True,
+                    number_rays=_HEAT_COUNTS[request['thermal_effects']['sampling']])
+    bundle['allowed_mask'][:] = True
+    for j, energy, harmonic in reachable:
+        _check_cancelled()
+        started = time.monotonic()
+        if multiple:
+            caption = f'{j+1}/{total} · {energy:g} eV' + (f' · H{harmonic}' if harmonic else '')
+            emit(dict(type='stage',stage=_THERMAL_BATCH_STAGE,message=caption))
+
+            def notify(event):
+                kind = event['type']
+                if kind in ('stage','progress','message'):
+                    detail = event.get('message') or event.get('stage') or ''
+                    timing = {key:event[key] for key in ('eta_label','eta_seconds','eta_reset') if key in event} if j==0 else {}
+                    emit(dict(type=kind,stage=_THERMAL_BATCH_STAGE,message=f'{caption} · {detail}',**timing))
+                else:
+                    emit(event)
+        else:
+            notify = emit
+        point = _thermal_operating_point(request,cfg,document,experiment,target,energy,harmonic,notify)
+        points.append(point)
+        if j==0:
+            metadata['source_band'] = point['band']
+            if point.get('bragg'):
+                bundle['c_values'][0] = point['cff']
+                metadata.update(reference_c=None if multiple else point['cff'],ml_scan='Bragg auto',scan_axis='energy')
+        heated = point['metrics']['With Heatload']
+        for key in RESULT_FIELDS:
+            bundle['fields'][key][0,j] = heated[key]
+        bundle['harmonic'][j] = -1 if harmonic is None else harmonic
+        bundle['exact_mask'][0,j] = True
+        bundle['exact_values'].append(dict(energy_eV=energy,cff=point['cff'],harmonic=harmonic,role='thermal',
+                                          **heated))
+        metadata['completed_points'] = j+1
+        if multiple:
+            ended = time.monotonic()
+            emit(dict(type='progress',stage=_THERMAL_BATCH_STAGE,completed=j+1,total=total,
+                      message=f'{caption} · complete',eta_seconds=eta.observe(ended,total-j-1,1,ended-started),
+                      eta_label='Remaining' if j+1<total else None))
+            if preview is not None and j+1<total:
+                # The writer runs in the background. Later operating points
+                # update the grid but each completed point record stays fixed.
+                snapshot = {key:value.copy() if isinstance(value,np.ndarray) else value
+                            for key,value in bundle.items()}
+                snapshot.update(fields={key:values.copy() for key,values in bundle['fields'].items()},
+                                exact_values=list(bundle['exact_values']),
+                                metadata=dict(metadata,thermal_points=list(points),partial=True,preview=True))
+                preview(snapshot)
+    if multiple:
+        metadata['thermal_points'] = points
+    else:
+        metadata['experiment_point'] = points[0]
+    return bundle
+
+
+def _thermal_operating_point(request,cfg,document,experiment,target,energy,harmonic,emit):
     settings = request['thermal_effects']
     eligible = {item['index']:item for item in _cooling_optics(heatload_elements(document))
                 if item['index']<experiment}
@@ -35374,7 +36599,6 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
     _validate_cooling_inputs(temperature,conductivity)
     material_settings=settings.get('materials',{})
     materials={index:material_settings.get(str(index),material_settings.get(index,'Si')) for index in targets}
-    _, energy, harmonic = reachable[0]
     cff = request['point']['cff']
     pair=_heat_ml_pair(document)
     tuning=None
@@ -35388,12 +36612,19 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
         if not tuning['half_power_overlap']:
             emit(dict(type='message',message=f'Bragg alignment · {energy:g} eV has no common half-power band. '
                       f'Using c = {cff:.6g} at maximum combined M2 and grating efficiency.'))
-        bundle['c_values'][0]=cff
-        bundle['metadata'].update(reference_c=cff,ml_scan='Bragg auto',scan_axis='energy')
     stage('Heatload','Calculate absorbed broadband power on selected optics')
+    def rcwa_progress(completed,total,elapsed):
+        event = dict(type='progress',stage='Heatload',message=f'RCWA grid · {completed}/{total} energy nodes')
+        if completed==total:
+            event['eta_reset'] = True
+        elif elapsed>=2.:
+            event.update(eta_seconds=(total-completed)*elapsed/completed,eta_label='RCWA grid remaining')
+        emit(event)
+
     cache_dir = Path(cfg['output_dir'])/'rcwa_cache'
     powers = calculate_heatload(document,event_callback=emit,cancel_file=request.get('cancel_file'),
         cache_directory=cache_dir,_thermal_targets=targets|set(pair or ()),_ml_tuning=tuning,
+        _rcwa_progress=rcwa_progress,
         **dict(cfg,energy_eV=energy,c_factor=cff,
         harmonic=harmonic,source_setting=_HEAT_TUNE_ENERGY,crystal_retune=True,sampling=settings['sampling']))
     stage('Cooling FEM','Calculate thermal displacement on selected optics')
@@ -35419,6 +36650,7 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
                                      material=fem['material'],material_label=fem['material_label'],
                                      conductivity_at_coolant_W_mK=fem['conductivity_W_mK'],
                                      mechanical_profile=fem['mechanical_profile'],
+                                     geometry_source=fem['geometry_source'],
                                      young_modulus_model=fem['young_modulus_model'],
                                      material_data_range_c=fem['material_data_range_c'],
                                      extrapolated_intervals_c=fem['extrapolated_intervals_c'],
@@ -35438,12 +36670,6 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
     keys = ('centroid_x_um','centroid_y_um','spot_hor_um','spot_ver_um','rms_x_um','rms_y_um',
             'beamline_flux','energy_centroid_eV','energy_fwhm_eV','resolving_power')
     delta = {key:heated[key]-metrics['Without Heatload'][key] for key in keys}
-    for key in RESULT_FIELDS:
-        bundle['fields'][key][0,0]=heated[key]
-    bundle['harmonic'][0] = -1 if harmonic is None else harmonic
-    bundle['exact_mask'][0,0] = bundle['allowed_mask'][0,0] = True
-    bundle['exact_values'] = [dict(energy_eV=energy,cff=cff,harmonic=harmonic,role='thermal',
-                                   **heated)]
     band = f'Broadband {_HEAT_MIN_EV:g}–{_HEAT_MAX_EV:g} eV · paired start samples'
     supported = [energies for energies,weights in passband.values() if weights.sum()>0]
     span = (min(a.min() for a in supported),max(a.max() for a in supported)) if supported else (energy,energy)
@@ -35453,19 +36679,17 @@ def _thermal_comparison(request, cfg, document, bundle, experiment, target, reac
     spectrum = dict(edges_eV=bins.tolist(),density={name:
         (np.histogram(energies,bins=bins,weights=weights)[0]/np.diff(bins)).tolist()
         for name,(energies,weights) in passband.items()})
-    bundle['metadata'].update(completed_points=1,total_points=1,thermal_comparison=True,
-        source_band=band,number_rays=_HEAT_COUNTS[settings['sampling']],
-        experiment_point=dict(energy=energy,cff=cff,harmonic=harmonic,target=target,overlay=False,
+    point = dict(energy=energy,cff=cff,harmonic=harmonic,target=target,overlay=False,
             footprint=_point_maps(hits,weighted_rays=True),hits={name:len(rows) for name,rows in hits.items()},metrics=metrics,
             thermal=dict(elements=thermal_elements,absorbed_W=sum(item['absorbed_W'] for item in thermal_elements),
                 coolant_c=temperature,peak_temperature_c=max(item['peak_temperature_c'] for item in thermal_elements),
                 sampling=settings['sampling'],delta=delta,spectrum=spectrum,
                 resolving_window_fraction=.02,conductivity_override_W_mK=conductivity),
-            band=band))
+            band=band)
     if pair:
-        bundle['metadata']['experiment_point']['bragg']=dict(setting=tuning,optics=[
+        point['bragg']=dict(setting=tuning,optics=[
             _bragg_point_footprint(powers[index]) for index in pair])
-    return bundle
+    return point
 
 
 def _engine_scan(request, cfg, emit, preview):
@@ -35805,21 +37029,30 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             internal_pool=stack.enter_context(_internal_worker_pool(cfg,_CANCEL_FILE,ceiling,document))
         return internal_pool
     ml_pair = _heat_ml_pair(document) if engine != _SCAN_RAY else None
-    auto_bragg = ml_pair is not None and bool(request.get('thermal_effects'))
+    thermal = bool(request.get('thermal_effects'))
+    auto_bragg = ml_pair is not None and thermal
     if on_bragg and ml_pair is None:
         raise ValueError('On Bragg requires an ML-PGM with a multilayer premirror and grating.')
     dcm = document['pgm_controls']['dcm_available'] and not document['pgm_controls']['pgm_available'] and ml_pair is None
     rcwa_maps=engine==_SCAN_INTERNAL and point is None and ml_pair is not None and not on_bragg
-    energies = np.array([point['energy']]) if point else energy_grid()
+    if thermal and point and 'energies_eV' in point:
+        energies = np.array(comparison_energies(point['energies_eV']))
+    else:
+        energies = np.array([point['energy']]) if point else energy_grid()
     cs = np.array([1.]) if dcm or auto_bragg or on_bragg else np.array([point['cff']]) if point else cff_grid()
     bragg_map = rcwa_maps and len(cs)>1
     wants_footprint=engine in (_SCAN_INTERNAL,'Compare')
-    stages = (_thermal_comparison_stages(auto_bragg) if request.get('thermal_effects') else
+    stages = (_thermal_comparison_stages(auto_bragg,len(energies)>1) if thermal else
               _point_scan_stages(engine,rcwa_maps=rcwa_maps,experiment_footprint=wants_footprint,
                                  bragg_alignment=on_bragg or bragg_map))
     emit(dict(type='stage_plan',steps=stages))
     emit(dict(type='stage',stage='Source / scan grid',message='Determine source harmonics and reachable scan points'))
-    controls = _heat_controls(document, cfg) if ml_pair is not None else resolve_pgm_controls(document, cfg)
+    if thermal:
+        controls = _heat_controls(document, cfg)
+    elif engine == _SCAN_RAY:
+        controls = _native_scan_controls(document, cfg)
+    else:
+        controls = _internal_scan_controls(document, cfg)
     shape = (len(cs),len(energies))
     fields = {k:np.full(shape,np.nan) for k in RESULT_FIELDS}
     done = np.zeros(shape,bool)
@@ -35839,7 +37072,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         source = source_radiation_parameters(document)
     if engine not in (_SCAN_INTERNAL,_SCAN_RAY,'Compare'):
         raise ValueError('Unknown scan tracer.')
-    if point and (not math.isfinite(point['energy']) or point['energy']<=0 or
+    if point and (not np.all(np.isfinite(energies) & (energies>0)) or
                   (not dcm and not auto_bragg and (point['cff'] is None or not math.isfinite(point['cff']) or point['cff']<=1))):
         raise ValueError('Specify a positive photon energy and a PGM c greater than one.')
     source_jobs_by_energy = {}
@@ -35925,11 +37158,11 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             selected = source_jobs_by_energy.get(round(float(energy), 9))
             harmonic = None if selected is None else int(selected.harmonic)
             if harmonic is None:
-                if point: raise ValueError('No selected harmonic can reach this energy.')
+                if point and not thermal: raise ValueError('No selected harmonic can reach this energy.')
                 continue
         reachable.append((j,energy,harmonic))
     if request.get('thermal_effects'):
-        return _thermal_comparison(request,cfg,document,bundle,experiment,target,reachable,emit)
+        return _thermal_comparison(request,cfg,document,bundle,experiment,target,reachable,emit,preview)
     if on_bragg and reachable:
         emit(dict(type='stage',stage='Bragg alignment',message='Find the joint premirror and grating Bragg setting at each available energy'))
         curve = dict(c=[None]*len(energies),half_power_overlap=[None]*len(energies),
@@ -36652,8 +37885,11 @@ def run_calculation_worker(request_file):
         if request.get('engine')=='Compare':
             settings=dict(settings,adaptive_rays=False)
         config = validate_config(settings, require_files=request.get('engine')!=_SCAN_INTERNAL)
+        input_path = resolve_rml_path(config['rml_path'])
+        input_rml = input_path.read_bytes()
         cancel_file = request.get('cancel_file')
-        preview_publisher=_WorkerPreviewPublisher(Path(request_file).resolve().parent/'live_preview.npz')
+        preview_publisher=_WorkerPreviewPublisher(Path(request_file).resolve().parent/'live_preview.npz',
+                                                   rml_input=(input_path,input_rml))
         _worker_event({'type': 'stage', 'stage': 'Prepare beamline and scan', 'message': 'Prepare beamline and scan'})
         if request.get('point') or request.get('engine')==_SCAN_INTERNAL:
             bundle=_engine_scan(request,config,_worker_event,preview_publisher)
@@ -36663,6 +37899,7 @@ def run_calculation_worker(request_file):
             _attach_native_scan_footprint(bundle,config,cancel_file,_worker_event)
         preview_publisher.close()
         output = request.get('result_dir') or config['output_dir']
+        attach_result_rml(bundle['metadata'],input_path,input_rml)
         result_path = save_result(bundle, output)
         _worker_event({'type': 'finished', 'result_path': str(result_path), 'message': 'Calculation complete'})
         return 0
@@ -36689,6 +37926,8 @@ def run_sideview_trace_worker(request_file, output_path):
         engine=request.get('engine','rayui')
         if engine not in captures:
             raise ValueError(f'Unknown Side view tracer: {engine}.')
+        input_path = resolve_rml_path(request['config']['rml_path'])
+        input_rml = input_path.read_bytes()
         data = captures[engine](request['config'], energy_eV=request['energy_eV'],
             c_factor=request['c_factor'], number_rays=request['number_rays'],
             output_path=output_path, event_callback=_worker_event,
@@ -36696,6 +37935,7 @@ def run_sideview_trace_worker(request_file, output_path):
         # Publish only a complete compact result, never an incomplete export.
         destination = Path(output_path).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
+        attach_result_rml(data,input_path,input_rml)
         _atomic_json(destination, _cli_json_safe(data))
         _worker_event({'type':'sideview_trace_finished', 'result_path':str(destination),
                        'message':'Traced beam diagnostic complete'})
@@ -36716,7 +37956,9 @@ def run_source_trace_worker(request_file, output_path):
             stream.reconfigure(encoding='utf-8',errors='replace',line_buffering=True,write_through=True)
     try:
         request=json.loads(Path(request_file).read_text(encoding='utf-8'))
-        document=inspect_rml(Path(request['config']['rml_path']))
+        input_path = Path(request['config']['rml_path'])
+        input_rml = input_path.read_bytes()
+        document=inspect_rml(input_path)
         if request.get('rml_sha256') and request['rml_sha256']!=document['rml_sha256']:
             raise ValueError('The input RML changed; reload it before calculating the source.')
         model=str(request.get('model','detailed')).strip().lower()
@@ -36741,6 +37983,7 @@ def run_source_trace_worker(request_file, output_path):
                 rml_document=document,rml_sha256=document['rml_sha256'],application=SCRIPT_VERSION))
         else:
             data=detailed if model=='detailed' else rayui
+        attach_result_rml(data['metadata'],input_path,input_rml)
         destination=save_source_result(data,Path(output_path).resolve())
         labels={'detailed':'Detailed source radiation complete','rayui':'Native RayUI source trace complete',
                 'compare':'Detailed and RayUI source comparison complete'}
@@ -36763,7 +38006,9 @@ def run_heatload_worker(request_file, output_path):
             stream.reconfigure(encoding='utf-8',errors='replace',line_buffering=True,write_through=True)
     try:
         request = json.loads(Path(request_file).read_text(encoding='utf-8'))
-        document = inspect_rml(request['rml_path'])
+        input_path = Path(request['rml_path'])
+        input_rml = input_path.read_bytes()
+        document = inspect_rml(input_path)
         if request.get('rml_sha256') not in (None,document['rml_sha256']):
             raise ValueError('The input RML changed. Reload the RML before calculating Heatload.')
         path = Path(output_path).resolve()
@@ -36786,6 +38031,7 @@ def run_heatload_worker(request_file, output_path):
             cancel_file=request.get('cancel_file'),cache_directory=request.get('rcwa_cache'),**request.get('options',{}))
         if request.get('cancel_file') and Path(request['cancel_file']).exists():
             raise CalculationCancelled('Heatload cancelled.')
+        attach_result_rml(result,input_path,input_rml)
         output = save_heatload_result(result,path)
         _worker_event(dict(type='heatload_finished',result_path=output,message='Heatload result saved'))
         return 0
@@ -36905,7 +38151,10 @@ def main(argv=None):
     if args.headless:
         try:
             config = validate_config(config, require_files=True)
+            input_path = resolve_rml_path(config['rml_path'])
+            input_rml = input_path.read_bytes()
             bundle = run_scan(config, event_callback=_worker_event)
+            attach_result_rml(bundle['metadata'],input_path,input_rml)
             path = save_result(bundle, config['output_dir'])
             print(f'Result: {path}')
             return 0

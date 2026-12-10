@@ -295,6 +295,7 @@ def _cooling_fem(item, coolant_c, conductivity_W_mK=None, *, material='Si', noti
         young_modulus_model='temperature-dependent' if elastic_reference is not None else 'constant',
         mesh_nodes=mesh_nodes,mesh_tetrahedra=mesh_tetrahedra,profile_kind=profile.kind,
         mechanical_profile=asdict(profile),
+        geometry_source='rml' if item.get('mechanical_profile') is None else 'saved_profile',
         end_face_probes_mm=probe_positions,**end_face_temperatures(probe_positions,readings),
         boundary_faces=mesh_details['boundary_faces'] if mesh_details is not None else None,
         model_notes=(f'Steady, homogeneous {"T-profile" if profile.is_tee else "cuboid"} of {properties.label}. '
