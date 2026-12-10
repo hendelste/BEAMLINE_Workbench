@@ -388,7 +388,8 @@ def _read_entry(path, modified, thermal_openings):
                 elif meta.get('scan_axis') == 'energy' or len(c_values) == 1:
                     destination, calculation = '2d', 'Energy curve'
                 else:
-                    destination, calculation = 'map', 'Energy/c map'
+                    destination = 'map'
+                    calculation = 'Refined Energy/c map' if meta.get('map_refinements') else 'Energy/c map'
             elif 'metadata' in archive.files:
                 meta = json.loads(archive['metadata'].item())
                 if meta.get('result_type')=='cooling_fem' and meta.get('schema')==1:

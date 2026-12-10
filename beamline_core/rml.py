@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
+from functools import cache
 from pathlib import Path
 
 
@@ -13,7 +14,7 @@ def _xml_value(element):
     children=list(element)
     if not children: return (element.text or '').strip()
     return dict(text=(element.text or '').strip(), attributes=dict(element.attrib),
-                children=[dict(tag=child.tag,**dict(value=_xml_value(child))) for child in children])
+                children=[dict(tag=child.tag,value=_xml_value(child)) for child in children])
 
 def inspect_pgm_controls(raw, selection=''):
     """Identify PGM/DCM controls without guessing an ambiguous exit slit.
@@ -187,23 +188,33 @@ def inspect_rml(path):
     if not objects and root.tag=='beamline': objects=root.findall('./object')
     if not objects: raise ValueError('The RML has no beamline objects.')
     # Flatten nested XML without losing duplicated IDs or nested component values.
-    def visit(element,prefix=''):
-        rows=[]
-        for child in element:
-            name=child.get('id') or child.get('name') or child.tag
-            location=f'{prefix}/{name}' if prefix else name
-            rows.append(dict(id=name,path=location,value=(child.text or '').strip(),
-                             attributes=dict(child.attrib),xml=ET.tostring(child,encoding='unicode')))
-            rows.extend(visit(child,location))
-        return rows
+    @cache
+    def serialize(element):
+        return ET.tostring(element, encoding='unicode')
+
+    def parameter_rows(obj, *, include_direct=True):
+        parameters, flattened = [], []
+
+        def visit(element, prefix):
+            for child in element:
+                name = child.get('id') or child.get('name') or child.tag
+                location = f'{prefix}/{name}' if prefix else name
+                xml = serialize(child)
+                text = (child.text or '').strip()
+                flattened.append(dict(id=name, path=location, value=text, attributes=dict(child.attrib), xml=xml))
+                if include_direct and element is obj:
+                    parameters.append(dict(id=child.get('id', child.tag), value=_xml_value(child),
+                                           text=text, attributes=dict(child.attrib), xml=xml))
+                visit(child, location)
+
+        visit(obj, '')
+        return parameters, flattened
     components=[]
     for index,obj in enumerate(objects):
+        parameters, flattened = parameter_rows(obj)
         components.append(dict(index=index+1,name=obj.get('name') or f'Element {index+1}',
                          type=obj.get('type','unknown'),attributes=dict(obj.attrib),
-                         parameters=[dict(id=p.get('id',p.tag),value=_xml_value(p),
-                             text=(p.text or '').strip(),attributes=dict(p.attrib),
-                             xml=ET.tostring(p,encoding='unicode')) for p in obj],
-                         flat_parameters=visit(obj)))
+                         parameters=parameters,flat_parameters=flattened))
     source=components[0]; target=components[-1]
     grating=next((o for o in components if any(p['id']=='cFactor' for p in o['parameters'])),None)
     def value(obj,key):
@@ -217,7 +228,8 @@ def inspect_rml(path):
                  source_bandwidth_rml=value(source,'energySpread') or value(source,'bandwidth'),
                  flux_units='ph/s (RAY output; source normalization and bandwidth from RML)')
     document=dict(summary=summary,source=source,grating=grating,components=components,
-                  global_parameters=visit(root),rml_sha256=hashlib.sha256(content).hexdigest())
+                  global_parameters=parameter_rows(root, include_direct=False)[1],
+                  rml_sha256=hashlib.sha256(content).hexdigest())
     document['pgm_controls']=inspect_pgm_controls(document)
     summary['exit_slit_name']=document['pgm_controls']['exit_slit_name']
     summary['exit_slit_height_mm']=document['pgm_controls']['exit_slit_height_mm']

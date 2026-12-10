@@ -12,6 +12,24 @@ def _heat_rcwa_forward_root(value):
     return np.where(nearly_real,np.abs(root.real)+0j,np.where(root.imag<0.,-root,root))
 
 
+def repeated_layer_modes(fractions, uniform_material):
+    """Find repeated lateral patterns in the mesh, independent of layer thickness."""
+    first_by_pattern = {}
+    repeated = {}
+    roundoff = 64 * np.finfo(float).eps
+    for index in np.flatnonzero(uniform_material < 0):
+        pattern = fractions[index]
+        # Depth offsets accumulated through a periodic coating can shift its
+        # normalized Fourier coefficients by floating-point roundoff.
+        rounded = np.round(pattern.view(np.float64), 12)
+        rounded[rounded == 0.] = 0.
+        first = first_by_pattern.setdefault(rounded.tobytes(), index)
+        if first != index and np.max(np.abs(fractions[first] - pattern)) <= roundoff:
+            repeated[first] = first
+            repeated[index] = first
+    return repeated
+
+
 def solve_modal_rcwa(profile, mesh, energy_ev, grazing_deg, refractive_indices, *,
                      with_substrate_flux=False):
     """Workbench 1D modal RCWA, s/TE and p/TM, with a passive half-space.
@@ -23,7 +41,7 @@ def solve_modal_rcwa(profile, mesh, energy_ev, grazing_deg, refractive_indices, 
     References: Li, JOSA A 13, 1870 (1996), DOI 10.1364/JOSAA.13.001870;
     JOSA A 13, 1024 (1996), DOI 10.1364/JOSAA.13.001024.
     """
-    from scipy.linalg import eig, solve
+    from scipy.linalg import eig, lu_factor, lu_solve, solve
     if not math.isfinite(energy_ev) or energy_ev<=0. or not 0.<grazing_deg<=90.:
         raise ValueError('RCWA requires positive photon energy and a grazing angle in (0,90] degrees.')
     eps = np.asarray(refractive_indices,dtype=complex)**2
@@ -38,48 +56,74 @@ def solve_modal_rcwa(profile, mesh, energy_ev, grazing_deg, refractive_indices, 
     # Avoid cancellation near grazing and at the zero order.
     q_vac2 = math.sin(alpha)**2 + shift*(2.*math.cos(alpha)-shift)
     q_vac = _heat_rcwa_forward_root(q_vac2)
-    q_sub = _heat_rcwa_forward_root(q_vac2+eps[mesh['substrate']]-1.)
+    material_roots = _heat_rcwa_forward_root(q_vac2 + eps[:, None] - 1.)
     eye = np.eye(len(orders),dtype=complex)
     diagonal = np.diag_indices(len(orders))
     kx_diagonal = np.diag(kx)
     eps_coeff = np.einsum('smb,m->sb',mesh['fractions'],eps)
     inv_coeff = np.einsum('smb,m->sb',mesh['fractions'],1./eps)
     difference = mesh['difference']
+    repeated = mesh.get('repeated_modes', {})
+    layer_order = range(len(mesh['thickness_nm']) - 1, -1, -1)
+    depth_scale = 1j * k0 * mesh['thickness_nm']
     reflected, entered = [], []
 
     for tm in (False,True):
-        bottom_admittance = q_sub/eps[mesh['substrate']] if tm else q_sub
+        # A local mode depends on energy, angle and polarization. The
+        # interface match below also depends on every layer underneath it.
+        layer_modes = {}
+        uniform_admittance = material_roots / eps[:, None] if tm else material_roots
+        uniform_matrices = [np.diag(values) for values in uniform_admittance]
+        bottom_admittance = uniform_admittance[mesh['substrate']]
         field, flux = eye, np.diag(bottom_admittance)
         substrate_amplitude = eye
-        for index in range(len(mesh['thickness_nm'])-1,-1,-1):
+        for index in layer_order:
             material = mesh['uniform_material'][index]
             if material>=0:
-                q = _heat_rcwa_forward_root(q_vac2+eps[material]-1.)
-                modes = eye
-                admittance = np.diag(q/eps[material] if tm else q)
+                q = material_roots[material]
+                admittance = uniform_matrices[material]
+                admittance_vector = uniform_admittance[material, :, None]
                 inside = field
+                lower_flux = admittance_vector * inside
             else:
-                epsilon = eps_coeff[index][difference]
-                if tm:
-                    inverse_epsilon = inv_coeff[index][difference]
-                    product = kx[:,None]*solve(epsilon,kx_diagonal,assume_a='gen',check_finite=False)
-                    operator = solve(inverse_epsilon,eye-product,assume_a='gen',check_finite=False)
+                source = repeated.get(index)
+                local_modes = layer_modes.get(source)
+                if local_modes is None:
+                    coefficient_row = index if source is None else source
+                    epsilon = eps_coeff[coefficient_row][difference]
+                    if tm:
+                        inverse_epsilon = inv_coeff[coefficient_row][difference]
+                        product = kx[:,None]*solve(epsilon,kx_diagonal,assume_a='gen',check_finite=False)
+                        operator = solve(inverse_epsilon,eye-product,assume_a='gen',check_finite=False)
+                    else:
+                        operator = epsilon.copy()
+                        operator[diagonal] -= kx*kx
+                    eigenvalues,modes = eig(operator,check_finite=False)
+                    q = _heat_rcwa_forward_root(eigenvalues)
+                    admittance = modes*q
+                    if tm:
+                        admittance = inverse_epsilon@admittance
+                    if source is None:
+                        inside = solve(modes,field,assume_a='gen',check_finite=False)
+                    else:
+                        factor = lu_factor(modes, check_finite=False)
+                        layer_modes[source] = (q, modes, admittance, factor)
+                        inside = lu_solve(factor, field, check_finite=False)
                 else:
-                    operator = epsilon.copy()
-                    operator[diagonal] -= kx*kx
-                eigenvalues,modes = eig(operator,check_finite=False)
-                q = _heat_rcwa_forward_root(eigenvalues)
-                admittance = modes*q
-                if tm:
-                    admittance = inverse_epsilon@admittance
-                inside = solve(modes,field,assume_a='gen',check_finite=False)
+                    q, modes, admittance, factor = local_modes
+                    inside = lu_solve(factor, field, check_finite=False)
+                lower_flux = admittance @ inside
             # F_bottom=F a and G_bottom=G a for the lower stack. Matching
             # the two fields yields c=(G + V W^-1 F)^-1 2V a_down.
-            link = solve(flux+admittance@inside,2.*admittance,assume_a='gen',check_finite=False)
-            phase = np.exp((1j*k0*mesh['thickness_nm'][index])*q)
+            link = solve(flux+lower_flux,2.*admittance,assume_a='gen',check_finite=False)
+            phase = np.exp(depth_scale[index]*q)
             bounce = (inside@link-eye)*phase[:,None]*phase[None,:]
-            field = modes@(eye+bounce)
-            flux = admittance@(eye-bounce)
+            if material >= 0:
+                field = eye + bounce
+                flux = admittance_vector * (eye-bounce)
+            else:
+                field = modes@(eye+bounce)
+                flux = admittance@(eye-bounce)
             if with_substrate_flux:
                 substrate_amplitude = (substrate_amplitude@link)*phase
         incoming = np.zeros(len(orders),dtype=complex)

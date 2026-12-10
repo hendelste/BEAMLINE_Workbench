@@ -12,6 +12,7 @@ from .version import BASE_DIR, PORTABLE, SCRIPT_VERSION
 
 
 CFF_VALUES = (1.1,1.25,1.5,1.75,2,2.25,2.5,3,4,5,6,8,10)
+DEFAULT_PGM_C_STEP = .20
 ENERGY_MIN_EV=50.0
 ENERGY_MAX_EV=2000.0
 ENERGY_STEP_EV=10.0
@@ -46,12 +47,13 @@ _setting('energy_step_ev', 'Energy increment [eV]', 'Scan', 'float', 10.0,
          'Spacing between successive photon-energy points. Smaller increments give finer curves and maps but require more exact traces in PRECISION and more source-spectrum queries in exact mode.')
 _setting('grating_line_density_l_mm', 'Grating line density [l/mm]', 'Scan', 'optional_float', None,
          'Read from the PGM grating lineDensity in the RML. Enter a positive groove density in lines per millimetre to override it for this scan. Leave blank to use the current RML value. The original RML remains unchanged; modified optics settings have a separate point cache.')
-_setting('c_values', 'c factors', 'Scan', 'float_list', list(CFF_VALUES),
+_setting('c_values', 'c factors', 'Scan', 'float_list',
+         [*(round(1.1 + DEFAULT_PGM_C_STEP*i, 12) for i in range(45)), 10.],
          'Use the range controls to fill this list or enter values greater than 1, separated by commas or spaces. For continuous ML-PGM map coverage, use a c step of 0.20 or less. Internal ML-PGM maps can add local Bragg flank points between the entered rows.')
 _setting('ml_bragg_wing_span_c', 'ML flank range ±Δc', 'Scan', 'float', 0.60,
-         'Target span of extra Internal ML-PGM traces on each side of the RCWA setting, within the entered c range. Sampling continues below half maximum to reveal secondary peaks. In SURVEY, Max traces limits the coverage.')
-_setting('ml_bragg_wing_step_c', 'ML flank spacing Δc', 'Scan', 'float', 0.05,
-         'Target spacing of extra Internal ML-PGM flank points. Set a smaller step to check narrow fringes. In SURVEY the programme first extends the sampled span, then fills gaps as the trace budget permits.')
+         'Maximum range of the local Bragg refinement on either side of the RCWA setting. The existing base c grid still covers the full range. The Survey trace budget limits directly traced flank points.')
+_setting('ml_bragg_wing_step_c', 'ML flank spacing Δc', 'Scan', 'float', 0.01,
+         'Target c spacing for the Bragg band. The grating map uses extra points near the Bragg maximum and where efficiency varies steeply on the flanks. In Survey, the ray-trace budget can limit how closely adjacent flank points are traced.')
 _setting('exit_slit_height_mm', 'Exit slit height [mm]', 'Scan', 'optional_float', None,
          'Optional vertical opening of a selected exit/energy slit, in millimetres. No exit slit is required for a scan, including DCM beamlines. Read from the RML; for example 0.05 mm is 50 micrometres. Leave blank to use the RML value. Zero closes an existing slit; it does not mean no slit. Other slits and apertures are not changed.')
 _setting('exit_slit_element', 'Exit slit element', 'Scan', 'str', '',
@@ -86,10 +88,12 @@ _setting('undulator_flux_range_decades', 'Overlap-curve flux range [decades]', '
          'Limits only additional lower-flux harmonic points used for overlap reference curves. It never removes a harmonic from the exact per-energy comparison: each map energy uses the configured available harmonic with the highest exact source flux. Blank, None or off keeps all overlap points.')
 _setting('harmonic_overlap_points_per_side', 'Harmonic overlap samples / side', 'Source', 'int', 2,
          'Number of neighbouring energy-grid samples on each side of a dominant-harmonic switch where additional reference-c traces retain both harmonics. Use 0 to disable these extra overlap traces. This field is not used for dipole sources.')
+_setting('ml_survey_use_monodesign', 'Use MonoDesign guide', 'Survey', 'bool', False,
+         'Use a matching MonoDesign optical map for Internal ML-PGM surveys. The completed map reports whether the independent checks met the survey target.', modes=('SURVEY',))
 _setting('survey_initial_ray_points', 'Additional starting traces', 'Survey', 'int', 24,
          'Additional exact support traces used to spread the initial survey over energy and c. Required reference/source anchors are added separately, so the initial stage can contain more traces than this number.', modes=('SURVEY',))
 _setting('survey_max_ray_points', 'Maximum survey traces', 'Survey', 'int', 500,
-         'Hard limit on newly traced SURVEY points in this run, including anchors, adaptive E/c/cell midpoints and validation. Compatible cached points are reused without using this new-trace budget. Candidate generation and each trace are bounded; the budget must exceed required new anchors.', modes=('SURVEY',))
+         'One trace computes one energy/c position with the selected rays per point. This limit covers all new positions in the run, including base-grid points, refinement and validation. Compatible cached traces leave the budget available for other points. Use Preview workload to compare the budget with full local sampling.', modes=('SURVEY',))
 _setting('survey_batch_size', 'New traces per survey round', 'Survey', 'int', 32,
          'Number of additional exact points requested in one adaptive round. The model ranks midpoint candidates by local gradient, prediction disagreement, distance from exact support and low-flux boundaries. Smaller batches let it redirect traces sooner; the fixed survey budget remains the hard ceiling.', modes=('SURVEY',))
 _setting('survey_validation_points', 'Independent validation traces', 'Survey', 'int', 32,
@@ -148,8 +152,8 @@ def _as_sequence(value, cast):
     return sorted(set(answer))
 
 
-def c_factors_from_range(start, stop, step, *, energy_points=1):
-    """Generate the ordinary c list, keeping the last full step within Stop."""
+def c_factors_from_range(start, stop, step, *, energy_points=1, include_stop=False):
+    """Generate the c grid, optionally adding the exact Stop as a shorter last interval."""
     try:
         start, stop, step = (Decimal(str(value).strip().replace(',','.'))
                              for value in (start,stop,step))
@@ -163,8 +167,14 @@ def c_factors_from_range(start, stop, step, *, energy_points=1):
     max_points = _MAX_SCAN_GRID_CELLS//energy_points
     if stop-start >= max_points*step:
         raise ValueError('Scan grid exceeds two million cells; increase the energy or c step.')
-    count = int((stop-start)//step)+1
+    intervals, remainder = divmod(stop-start,step)
+    tail = include_stop and remainder > 0
+    count = int(intervals)+1
+    if count+tail > max_points:
+        raise ValueError('Scan grid exceeds two million cells; increase the energy or c step.')
     values = [float(start+index*step) for index in range(count)]
+    if tail:
+        values.append(float(stop))
     if round(values[0],9)<=1 or any(round(a,9)>=round(b,9) for a,b in zip(values,values[1:])):
         raise ValueError('Choose c values distinct at the scan precision of 1e-9.')
     return values

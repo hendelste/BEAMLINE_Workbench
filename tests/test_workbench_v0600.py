@@ -23,7 +23,7 @@ from beamline_core.rcwa_cache import RCWANodeCache
 from beamline_core.results import _export_scan_csv
 from beamline_core import source_physics
 from beamline_core.thermal_comparison import comparison_figure
-from beamline_core.thermal_conduction import _cuboid_heat_potential
+from beamline_core.thermal_conduction import _cuboid_heat_potential, _remap_power
 from beamline_core.thermal_materials import MaterialReference, THERMAL_MATERIALS, ThermalMaterial
 from beamline_core.thermal_profile import mechanical_profile
 from beamline_core.thermal_scan import (CuboidThermalHistory, POWER_FOOTPRINTS_VIEW, SCAN_DEFAULTS, ScanSnapshot,
@@ -701,6 +701,41 @@ class WorkbenchTests(unittest.TestCase):
                 self.assertEqual([row['bragg_half_power_overlap'] for row in rows], ['True','','False'])
                 self.assertEqual(rows[1]['bragg_unavailable_reason'], 'No common physical setting.')
 
+    def test_pgm_component_raster_uses_rml_coatings_and_ignores_source_harmonics(self):
+        from matplotlib.collections import QuadMesh
+
+        document = workbench.inspect_rml(ROOT/'files'/'sotexs_1200_Pt_Az_270_SH.rml')
+        controls = workbench._heat_controls(document,{})
+        models = workbench._pgm_component_models(document,controls)
+        self.assertEqual(len(models['grating'].layers),1)
+        self.assertIsNotNone(models['mirror'])
+        grating = next(item for item in document['components'] if item['name']==models['grating_name'])
+        params = workbench._layout_parameters(grating)
+        for key,value in dict(surfaceCoating='3',numberLayer='2',materialCoating2='Cr',
+                densityCoating2='7.18',thicknessCoating2='2',materialTopLayer='C',
+                densityTopLayer='2.26',thicknessTopLayer='4').items():
+            params.setdefault(key,dict(id=key,attributes={'unit':'nm'} if key.startswith('thickness') else {}))
+            params[key]['text'] = value
+        grating['parameters'] = list(params.values())
+        models = workbench._pgm_component_models(document,controls)
+        self.assertEqual([material.name for material,_ in models['grating'].layers],['Pt','Cr','C'])
+        energies, cs = np.array([425.,450.]),np.array([2.25,2.5])
+        efficiency, reflectivity = workbench._pgm_component_maps(models,energies,cs,lambda:None)
+        self.assertTrue(np.all((efficiency>0.) & (efficiency<100.)))
+        self.assertTrue(np.all((reflectivity>0.) & (reflectivity<100.)))
+
+        shape = efficiency.shape
+        bundle = dict(energies=energies,c_values=cs,harmonic=np.array([1,3]),fields={},
+                      metadata=dict(config={},mode='SURVEY',engine=workbench._SCAN_INTERNAL),
+                      allowed_mask=np.zeros(shape,dtype=bool),exact_mask=np.zeros(shape,dtype=bool))
+        workbench._store_pgm_component_maps(bundle,models,efficiency,reflectivity)
+        for field in workbench.DERIVED_MAP_FIELDS:
+            figure = workbench.create_plot_figure(bundle,kind='map',metric=field)
+            axis = figure.axes[0]
+            self.assertEqual(sum(isinstance(a,QuadMesh) for a in axis.collections),1)
+            self.assertIn('direct optic calculation',axis.format_coord(425.,2.25))
+            self.assertNotIn('H1',axis.format_coord(425.,2.25))
+
     def test_ml_survey_traces_a_base_raster_before_refining_the_band(self):
         energies = np.arange(3700.,3900.,25.)
         factors = np.array([2.9,3.1,3.3,3.5,3.7])
@@ -720,8 +755,14 @@ class WorkbenchTests(unittest.TestCase):
         def trace(job, *_args):
             return {workbench._SCAN_INTERNAL:metrics(*job[2:4])}, None, 1., 2., 1, {}
 
-        def components(_doc,_cfg,_energies,_factors,exact,*_args,**_kwargs):
-            return np.where(exact,20.,np.nan),np.where(exact,30.,np.nan),()
+        def components(_doc,_cfg,_models,grid_energies,grid_factors,*_args,**_kwargs):
+            shape = (len(grid_factors),len(grid_energies))
+            return np.full(shape,20.),np.full(shape,30.)
+
+        def refined(_doc,_cfg,_models,grid_energies,grid_factors,_base,_guide,*_args):
+            cs = np.sort(np.r_[grid_factors,grid_factors[:-1] + .1])
+            shape = (len(cs),len(grid_energies))
+            return cs,np.full(shape,20.),np.full(shape,30.),dict(step_c=.05,grating_points=72,mirror_points=72)
 
         def cache_get(key, _cfg, _energy, want_footprint):
             _, energy, c, _ = json.loads(key)
@@ -747,7 +788,8 @@ class WorkbenchTests(unittest.TestCase):
                   patch.object(workbench,'cff_grid',return_value=factors),
                   patch.object(workbench,'_internal_source_profile_jobs',return_value=(profile,{})),
                   patch.object(workbench,'_parallel_ml_rcwa_guide',side_effect=solve_guide),
-                  patch.object(workbench,'_parallel_ml_rcwa_components',side_effect=components),
+                  patch.object(workbench,'_parallel_pgm_component_maps',side_effect=components),
+                  patch.object(workbench,'_adaptive_pgm_component_maps',side_effect=refined),
                   patch.object(workbench,'_trace_operating_point',side_effect=trace) as traced):
                 result = workbench._engine_scan_points({'engine':workbench._SCAN_INTERNAL},
                     cfg,events.append,previews.append,cache)
@@ -768,7 +810,11 @@ class WorkbenchTests(unittest.TestCase):
         untraced = result['allowed_mask'] & ~result['exact_mask']
         self.assertTrue(np.all(np.isfinite(result['fields']['transmission_percent'][untraced])))
         np.testing.assert_allclose(result['fields']['grating_efficiency_percent'][untraced],20.)
-        self.assertEqual(meta['rcwa_component_maps']['exact_nodes'],int(result['exact_mask'].sum()))
+        self.assertEqual(meta['rcwa_component_maps']['raster_points']['grating_efficiency_percent'],
+                         len(energies)*len(factors))
+        adaptive = workbench.create_plot_figure(result,kind='map',metric='grating_efficiency_percent')
+        self.assertIn('Δc down to 0.05',adaptive._supxlabel.get_text())
+        self.assertIn('adaptive optic grid',adaptive.axes[0].format_coord(3700.,3.))
         figure = workbench.create_plot_figure(result,kind='map',metric='transmission_percent')
         self.assertGreater(len(figure.axes),1)
         self.assertIn('traced base energy columns',figure._supxlabel.get_text())
@@ -776,6 +822,60 @@ class WorkbenchTests(unittest.TestCase):
         first = previews[0]
         self.assertEqual(first['metadata']['source_profile']['selected_flux'],[1.]*len(energies))
         self.assertTrue(np.all(np.isfinite(first['fields']['source_flux'][first['allowed_mask']])))
+
+    def test_adaptive_c_recovers_peak_between_base_rows_and_preserves_full_domain(self):
+        c_base = np.array([1.1,1.3,1.5,1.7,1.9,2.1])
+        c_fine = workbench._adaptive_pgm_map_axis(c_base,.01,1)
+
+        def peak(c):
+            return 25. * np.exp(-((c-1.36)/.018)**2) + .1
+
+        def optics(models,_energy,c_values,_cancel,**_kwargs):
+            a = np.full((len(c_values),1),np.nan)
+            b = np.full_like(a,np.nan)
+            if models['grating']:
+                a[:,0] = peak(c_values)
+            if models['mirror']:
+                b[:,0] = peak(c_values)
+            return a,b
+
+        job = (0,'RCWA component maps',950.,1.36,c_base,c_fine,dict(grating=True,mirror=True),
+               peak(c_base),.22,.01)
+        with patch.object(workbench,'_pgm_component_maps',side_effect=optics):
+            grating,mirror,count,base = workbench._evaluate_adaptive_pgm_column(job,{},dict(output_dir='.'),lambda:None)
+        self.assertEqual(base,len(c_base))
+        self.assertGreater(count,base)
+        self.assertLess(count,len(c_fine))
+        self.assertTrue(np.isfinite(grating).all())
+        np.testing.assert_array_equal(grating[np.searchsorted(c_fine,c_base)],peak(c_base))
+        self.assertAlmostEqual(c_fine[np.argmax(grating)],1.36)
+        self.assertAlmostEqual(grating.max(),25.1)
+        np.testing.assert_array_equal(mirror,peak(c_fine))
+
+    def test_monodesign_samples_grating_peak_when_nominal_bragg_is_outside_map(self):
+        c_base = np.arange(1.5, 5.1, .5)
+        c_fine = workbench._adaptive_pgm_map_axis(c_base, .01, 1)
+
+        def grating_peak(c):
+            return 25. * np.exp(-((c - 2.55) / .12)**2) + .1
+
+        def optics(models, _energy, c_values, _cancel, **_kwargs):
+            grating = grating_peak(c_values) if models['grating'] else np.full(len(c_values), np.nan)
+            mirror = np.ones(len(c_values))
+            return grating[:, None], mirror[:, None]
+
+        job = (0, 'RCWA component maps', 4750., 12., c_base, c_fine, dict(grating=True, mirror=True),
+               grating_peak(c_base), .6, .01, True)
+        with patch.object(workbench, '_pgm_component_maps', side_effect=optics):
+            grating, _, count, base = workbench._evaluate_adaptive_pgm_column(
+                job, {}, dict(output_dir='.'), lambda: None)
+
+        self.assertEqual(base, len(c_base))
+        self.assertGreater(count, base)
+        self.assertLess(count, len(c_fine))
+        self.assertAlmostEqual(c_fine[np.argmax(grating)], 2.55)
+        self.assertAlmostEqual(grating.max(), 25.1)
+        np.testing.assert_array_equal(grating[np.searchsorted(c_fine, c_base)], grating_peak(c_base))
 
     def test_ml_base_raster_keeps_both_halves_of_each_harmonic(self):
         energies = np.array([100.,110.,120.,160.,170.,180.])
@@ -809,9 +909,9 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual([point.job.energy_eV for point in centres], [3900.,3950.,4000.])
         self.assertEqual([point.job.energy_eV for point in midpoints], [3925.])
         self.assertEqual(len(standard),6)
-        self.assertEqual(len(extra),39)
+        self.assertEqual(len(extra),183)
         self.assertEqual([point.job.energy_eV for point in extra[0]],[4000.,4000.])
-        np.testing.assert_allclose([point.cff for point in extra[0]], [4.25,4.35])
+        np.testing.assert_allclose([point.cff for point in extra[0]], [4.29,4.31])
         self.assertTrue(any(np.isclose(point.cff,4.9) for pair in extra for point in pair))
         track['c'][1] = 4.65
         solve = unittest.mock.Mock(return_value={3925.:4.15})
@@ -1112,8 +1212,9 @@ class WorkbenchTests(unittest.TestCase):
                                                     grating['order'],cachedir)
             workbench._ml_scan_chief_efficiency.cache_clear()
             with patch.object(workbench,'_ml_scan_solve_chief',side_effect=AssertionError('Repeated RCWA solve')):
-                transmission,_,_=workbench._heat_ml_component_maps(document,controls,[3000.],[2.8],
-                    np.ones((1,1),dtype=bool),[],lambda:None,lambda *_:None,cachedir=cachedir)
+                models=workbench._pgm_component_models(document,controls)
+                transmission,_=workbench._pgm_component_maps(
+                    models,[3000.],[2.8],lambda:None,cachedir=cachedir)
             self.assertAlmostEqual(transmission[0,0],13.)
 
     def test_accurate_trace_reuses_only_covered_validated_rcwa_tables(self):
@@ -1698,6 +1799,16 @@ class WorkbenchTests(unittest.TestCase):
         np.testing.assert_allclose(cp_model.get_ydata(), [754., 754.])
         self.assertIn('Previous',cp_model.get_label())
 
+    def test_heat_remapping_conserves_power_at_raster_edges(self):
+        old = np.array([-1., 0., 2., 3.])
+        new = np.array([-2., -1., -.25, 1., 1.5, 2., 4.])
+        weights = _remap_power(old, new).toarray()
+        np.testing.assert_array_equal(weights, [
+            [0., 0., 0.], [.75, 0., 0.], [.25, .5, 0.],
+            [0., .25, 0.], [0., .25, 0.], [0., 0., 1.],
+        ])
+        np.testing.assert_array_equal(weights.sum(axis=0), [1., 1., 1.])
+
     def test_cuboid_conduction_matches_separable_heat_flux(self):
         width, length, height = .025, .65, .025
         x_edges = np.linspace(0.,width,513)
@@ -1809,7 +1920,7 @@ class WorkbenchTests(unittest.TestCase):
             file = Path(tmp) / 'settings.json'
             workbench.save_config(file, {'rml_path': RML, 'harmonics': '7,3,3'})
             self.assertEqual(workbench.load_config(file)['harmonics'], [3, 7])
-            self.assertEqual(json.loads(file.read_text())['application'], 'BEAMLINE Workbench 0.600')
+            self.assertEqual(json.loads(file.read_text())['application'], workbench.SCRIPT_VERSION)
             file.write_text('[]')
             with self.assertRaisesRegex(ValueError, 'JSON object'):
                 workbench.load_config(file)
@@ -1818,6 +1929,8 @@ class WorkbenchTests(unittest.TestCase):
         values = workbench.c_factors_from_range('1,1','6.5','0.2',energy_points=183)
         self.assertEqual((len(values),values[0],values[-1]),(28,1.1,6.5))
         self.assertEqual(workbench.c_factors_from_range('1.1','1.75','0.2'),[1.1,1.3,1.5,1.7])
+        self.assertEqual(workbench.c_factors_from_range('1.1','1,75','0.2',include_stop=True),
+                         [1.1,1.3,1.5,1.7,1.75])
         with tempfile.TemporaryDirectory() as output:
             path = Path(output)/'settings.json'
             workbench.save_config(path,{'rml_path':RML,'c_values':values})

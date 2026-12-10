@@ -2,9 +2,23 @@
 
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from .plot_layout import fit_figure_annotations
+
+
+def fit_tk_canvas_to_widget(canvas, *, visible_only=True):
+    """Keep the rendered figure and TkAgg image the size of the widget."""
+    widget = canvas.get_tk_widget()
+    if not widget.winfo_exists() or (visible_only and not widget.winfo_viewable()):
+        return
+    width,height = widget.winfo_width(),widget.winfo_height()
+    if width <= 10 or height <= 10:
+        return
+    bbox = canvas.figure.bbox
+    if abs(bbox.width-width)>1 or abs(bbox.height-height)>1:
+        canvas.resize(SimpleNamespace(width=width,height=height))
 
 
 class WorkbenchFigureCanvasTkAgg(FigureCanvasTkAgg):

@@ -54,6 +54,10 @@ def save_result(bundle,directory):
     arrays={key:np.asarray(bundle[key]) for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
     field_names=[key for key in SAVED_FIELD_NAMES if key in bundle.get('fields',{})]
     arrays.update({f'field_{key}':np.asarray(bundle['fields'][key]) for key in field_names})
+    if bundle.get('refined_c_fields'):
+        arrays['refined_c'] = np.asarray(bundle['refined_c'])
+        arrays.update({f'refined_field_{key}': np.asarray(matrix)
+                       for key, matrix in bundle['refined_c_fields'].items()})
     arrays['document_json']=np.asarray(json.dumps(metadata,ensure_ascii=False,allow_nan=True))
     temporary=path.with_name(path.name+'.tmp')
     with temporary.open('wb') as handle: np.savez_compressed(handle,**arrays)
@@ -73,6 +77,10 @@ def load_result(path):
         result={key:archive[key].copy() for key in ('energies','c_values','harmonic','exact_mask','validation_mask','allowed_mask','uncertainty')}
         field_names=[key[len('field_'):] for key in archive.files if key.startswith('field_')]
         result['fields']={field:archive['field_'+field].copy() for field in field_names}
+        if 'refined_c' in archive:
+            result['refined_c'] = archive['refined_c'].copy()
+            result['refined_c_fields'] = {key[len('refined_field_'):]: archive[key].copy()
+                                          for key in archive.files if key.startswith('refined_field_')}
         result.update(json.loads(str(archive['document_json'].item())))
     shape=(len(result['c_values']),len(result['energies']))
     if not set(RESULT_FIELDS)<=set(result['fields']):
@@ -81,6 +89,12 @@ def load_result(path):
     if result['harmonic'].shape!=(shape[1],): raise ValueError('Saved harmonic grid is inconsistent.')
     for key in ('exact_mask','validation_mask','allowed_mask','uncertainty'):
         if result[key].shape!=shape: raise ValueError(f'Saved {key} dimensions are inconsistent.')
+    if 'refined_c' in result:
+        c_grid = result['refined_c']
+        if (c_grid.ndim != 1 or len(c_grid) < 2 or not np.isfinite(c_grid).all()
+                or np.any(np.diff(c_grid) <= 0.)
+                or any(values.shape != (len(c_grid), shape[1]) for values in result['refined_c_fields'].values())):
+            raise ValueError('Saved refined c grid dimensions are inconsistent.')
     return result
 
 

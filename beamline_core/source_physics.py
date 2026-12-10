@@ -696,7 +696,7 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
     pad=max(12,int(math.ceil(5.5*max(blur_angles)/step)))
     a=np.arange(-pad,n+pad)*step-theta_limit
     X,Y=np.meshgrid(a,a);physical_x=a if angular else a*d;physical_y=physical_x
-    notes=p['notes'];solver='';quadrature=0;probe_error=0.
+    notes=p['notes'];solver='';probe_error=0.
     if p['kind']=='undulator':
         notify('Integrate the finite undulator electron trajectory; preserve phase and polarization',2.)
         # Adaptive longitudinal integration is checked at holdout screen
@@ -712,7 +712,6 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
                 if integration_error<.002:break
             if q>=512:raise ValueError('Longitudinal radiation integral did not converge; increase source distance or reduce the angular field of view.')
             last=direct;q=min(q*2,512)
-        quadrature=q
         gh=5 if p['harmonic']*p['periods']*p['energy_spread']<.25 else 9 if p['harmonic']*p['periods']*p['energy_spread']<.8 else 17
         energy_average_error=0.
         if p['energy_spread']==0:energies=[(0.,1.)]

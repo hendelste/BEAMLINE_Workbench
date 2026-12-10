@@ -28,9 +28,16 @@ def _remap_power(old_edges, new_edges):
     """Weights for conservative remapping of piecewise uniform flux cells."""
     from scipy.sparse import csr_matrix
 
-    left = np.maximum(new_edges[:-1,None], old_edges[None,:-1])
-    right = np.minimum(new_edges[1:,None], old_edges[None,1:])
-    return csr_matrix(np.maximum(right-left, 0.)/np.diff(old_edges))
+    old_count = len(old_edges) - 1
+    start = np.searchsorted(old_edges, new_edges[:-1], side='right').clip(1, old_count + 1) - 1
+    stop = np.searchsorted(old_edges, new_edges[1:], side='left').clip(0, old_count)
+    count = stop - start
+    offsets = np.r_[0, np.cumsum(count)]
+    columns = np.arange(offsets[-1]) + np.repeat(start - offsets[:-1], count)
+    left = np.maximum(np.repeat(new_edges[:-1], count), old_edges[columns])
+    right = np.minimum(np.repeat(new_edges[1:], count), old_edges[columns + 1])
+    weights = (right - left) / np.diff(old_edges)[columns]
+    return csr_matrix((weights, columns, offsets), shape=(len(count), old_count))
 
 
 def _cuboid_heat_potential(watts, x_edges, y_edges, x, y, z):

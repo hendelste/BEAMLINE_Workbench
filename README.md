@@ -1,6 +1,15 @@
-# BEAMLINE Workbench 0.600
+# BEAMLINE Workbench 0.700
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
+
+## Updates in 0.700
+
+- **MonoDesign → PGM** uses the Workbench status bar, run log and results folder. Choose **Quick**, **Standard**, **Fine** or **Custom** for the shared E/c grid. **Run Design** calculates geometric throughput and mechanical limits, premirror reflectivity, selected-order grating efficiency and their combined throughput. **Refine map** adds E/c samples and optical evaluations near steep changes. Both actions retain the map coverage and run without raytracing. The shared worker setting controls parallel optical calculations. **Export data** writes the text table on demand.
+- **PGM mechanics and incident beam.** Dimensions start from the active RML wherever available. Model defaults supply dimensions and limits absent from the RML. Edits apply to MonoDesign and its Side view. Raytracing continues to use the RML. In **Incident beam**, set the energy and c to select a saved photon-weighted profile before the premirror at the shared aperture opening. **Trace RML profile and update design** can create the profile at that one setting. **Run Design** uses the configured **Beam height** if the saved profile is unavailable.
+- **Check Map** compares the displayed grating efficiency and M2 reflectivity against direct optical calculations at up to 60 E/c points. Zoom into a map to check just the visible region. **Refine map** uses the latest flagged locations for the displayed result to add optical samples in both E and c. The original map stays available.
+- **ML-PGM Energy Maps.** Enable **Use MonoDesign guide** in an Internal **Survey** to reuse a compatible MonoDesign optical map covering the scan range. Its component efficiencies guide the choice of trace points around the Bragg band, its flanks and secondary peaks. The display retains the full requested domain. The beamline response is fitted to genuine traces and checked with held-out points. Without a compatible guide, the Workbench uses the usual RCWA-based survey.
+- **Coating data.** The Workbench derives the complex refractive index from bundled atomic scattering factors and the RML material and density. Layer thicknesses come from the RML. [CXRO optical constants](https://henke.lbl.gov/optical_constants/)
+- **Energy map refinement.** Choose **Refine map…** on a completed Internal PGM performance map. Quick, Standard and Fine subdivide selected energy and c intervals, including on an already fine map, and use up to 40, 120 or 300 additional traced or cached positions. A local correction keeps the full map and preserves the original exact raster values. The saved refinement reports the error before and after at held-out points and appears separately in History.
 
 ## Updates in v0.600-r3
 

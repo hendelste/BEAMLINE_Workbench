@@ -427,7 +427,7 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
                         axis.plot([start_c+kelvin_offset,end_c+kelvin_offset],
                                   [float(curve(endpoint_c))*scale]*2,'--',color='#a35a19',
                                   lw=2,label='Extrapolated' if extension==0 else '_nolegend_')
-            handles, labels = axis.get_legend_handles_labels()
+            handles, _ = axis.get_legend_handles_labels()
             if handles:
                 axis.legend(loc='best', frameon=False, fontsize=8)
         if overview:
