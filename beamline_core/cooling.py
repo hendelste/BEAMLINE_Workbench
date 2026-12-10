@@ -454,61 +454,60 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
         figure.text(.5,.065,fill(source_note,110),ha='center',va='center',fontsize=8,color='#435468')
         return figure
 
+    if not result:
+        message = fill(error, 50) if error else 'Calculate absorbed power, then run the FEM.'
+        figure.text(.5,.52,message,ha='center',va='center',fontsize=10,color='#536779',wrap=True)
+        return figure
+
     overview = mode not in (temperature_title,displacement_title)
     temperature_field = mode==temperature_title
     panels = [(temperature_title,[.04,.26,.43,.55],[.13,.185,.27,.030]),
               (displacement_title,[.53,.26,.43,.55],[.62,.185,.27,.030])] if overview else [
               (mode,[.055,.22,.65,.60],[.76,.24,.025,.55]) if temperature_field else
               (mode,[.09,.22,.71,.60],[.83,.24,.023,.55])]
-    if result:
-        x,y,z = [np.asarray(result[f'grid_{name}_mm'],dtype=float) for name in ('x','y','z')]
-        zz,yy,xx = np.meshgrid(z,y,x,indexing='ij')
-        nodes = np.stack((xx,yy,zz),axis=-1)
-        size = np.array([np.ptp(x),np.ptp(y),np.ptp(z)])
-        displacement_mm = np.asarray(result['displacement_m'])*1.e3
-        peak_mm = float(np.linalg.norm(displacement_mm,axis=-1).max())
-        magnification = min(3000.,max(1.,.12*float(np.min(size))/peak_mm)) if peak_mm else 1.
-        moved = nodes+displacement_mm*magnification
-        lower = np.minimum(nodes.min(axis=(0,1,2)),moved.min(axis=(0,1,2)))
-        upper = np.maximum(nodes.max(axis=(0,1,2)),moved.max(axis=(0,1,2)))
-        padding = .025*size
-        limits = np.column_stack((lower-padding,upper+padding))
-        temperature = result['temperature_c']
-        readings = [result[key] for key,*_ in ALL_END_FACE_READINGS if key in result]
-        minimum = min(float(np.min(temperature)),*readings) if readings else float(np.min(temperature))
-        maximum = max(float(np.max(temperature)),result['peak_temperature_c'],*readings)
-        if math.isclose(minimum,maximum,rel_tol=0.,abs_tol=1.e-9):
-            minimum,maximum = minimum-.5,maximum+.5
-        plots = {
-            temperature_title: (nodes,temperature,colors.Normalize(minimum,maximum),
-                                'turbo','Temperature [°C]'),
-            displacement_title: (moved,result['displacement_um'],
-                                 colors.Normalize(0.,max(result['max_displacement_um'],1.e-12)),
-                                 'viridis','Displacement magnitude |u| [µm]'),
-        }
-        element = result['element']['name']
-        title = (f"{element} · {result.get('material','Si')} · {result['absorbed_W']:.4g} W absorbed · "
-                 f"{result['peak_temperature_c']:.2f} °C peak · max |u| = {result['max_displacement_um']:.3g} µm")
-        figure.suptitle(title,fontsize=13,fontweight='bold',y=.975)
-        summary=f'Modeled optic (width × length × height): {size[0]:g} × {size[1]:g} × {size[2]:g} mm'
-        if overview:
-            summary += ''.join(f' · {label} {result[key]:.2f} °C' for key,label,*_ in ALL_END_FACE_READINGS if key in result)
-        if result.get('extrapolated_intervals_c'):
-            summary += ' · EXTRAPOLATED MATERIAL PROPERTIES'
-        if result['peak_temperature_c']>60.:
-            summary += ' · ABOVE 60 °C OPERATING RANGE'
-        figure.text(.5,.91,summary,ha='center',fontsize=9,
-                    color='#a35a19' if result.get('extrapolated_intervals_c') else '#435468')
-        figure.text(.5,.018,fill(result['model_notes'],175),ha='center',va='bottom',fontsize=7.1,color='#586b82')
+    x,y,z = [np.asarray(result[f'grid_{name}_mm'],dtype=float) for name in ('x','y','z')]
+    zz,yy,xx = np.meshgrid(z,y,x,indexing='ij')
+    nodes = np.stack((xx,yy,zz),axis=-1)
+    size = np.array([np.ptp(x),np.ptp(y),np.ptp(z)])
+    displacement_mm = np.asarray(result['displacement_m'])*1.e3
+    peak_mm = float(np.linalg.norm(displacement_mm,axis=-1).max())
+    magnification = min(3000.,max(1.,.12*float(np.min(size))/peak_mm)) if peak_mm else 1.
+    moved = nodes+displacement_mm*magnification
+    lower = np.minimum(nodes.min(axis=(0,1,2)),moved.min(axis=(0,1,2)))
+    upper = np.maximum(nodes.max(axis=(0,1,2)),moved.max(axis=(0,1,2)))
+    padding = .025*size
+    limits = np.column_stack((lower-padding,upper+padding))
+    temperature = result['temperature_c']
+    readings = [result[key] for key,*_ in ALL_END_FACE_READINGS if key in result]
+    minimum = min(float(np.min(temperature)),*readings) if readings else float(np.min(temperature))
+    maximum = max(float(np.max(temperature)),result['peak_temperature_c'],*readings)
+    if math.isclose(minimum,maximum,rel_tol=0.,abs_tol=1.e-9):
+        minimum,maximum = minimum-.5,maximum+.5
+    plots = {
+        temperature_title: (nodes,temperature,colors.Normalize(minimum,maximum),
+                            'turbo','Temperature [°C]'),
+        displacement_title: (moved,result['displacement_um'],
+                             colors.Normalize(0.,max(result['max_displacement_um'],1.e-12)),
+                             'viridis','Displacement magnitude |u| [µm]'),
+    }
+    element = result['element']['name']
+    title = (f"{element} · {result.get('material','Si')} · {result['absorbed_W']:.4g} W absorbed · "
+             f"{result['peak_temperature_c']:.2f} °C peak · max |u| = {result['max_displacement_um']:.3g} µm")
+    figure.suptitle(title,fontsize=13,fontweight='bold',y=.975)
+    summary=f'Modeled optic (width × length × height): {size[0]:g} × {size[1]:g} × {size[2]:g} mm'
+    if overview:
+        summary += ''.join(f' · {label} {result[key]:.2f} °C' for key,label,*_ in ALL_END_FACE_READINGS if key in result)
+    if result.get('extrapolated_intervals_c'):
+        summary += ' · EXTRAPOLATED MATERIAL PROPERTIES'
+    if result['peak_temperature_c']>60.:
+        summary += ' · ABOVE 60 °C OPERATING RANGE'
+    figure.text(.5,.91,summary,ha='center',fontsize=9,
+                color='#a35a19' if result.get('extrapolated_intervals_c') else '#435468')
+    figure.text(.5,.018,fill(result['model_notes'],175),ha='center',va='bottom',fontsize=7.1,color='#586b82')
 
     for title,position,bar_position in panels:
         axis=figure.add_axes(position,projection='3d')
         axis.set_title(title,pad=10,fontweight='bold')
-        if not result:
-            message = fill(error, 50) if error else 'Select a modeled optic to see its FEM result.'
-            axis.text2D(.5,.52,message,transform=axis.transAxes,ha='center',va='center')
-            axis.set_axis_off()
-            continue
         geometry, field, norm, palette, label = plots[title]
         cmap = colormaps[palette]
         faces = result.get('boundary_faces')

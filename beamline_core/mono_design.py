@@ -4086,6 +4086,7 @@ def _plot_map_on_axis(
     show_angle_limits=True,
     show_angle_legend=False,
     show_critical_distance=False,
+    cmap=None,
 ):
     """
     Gemeinsame Kartenroutine fuer das Dashboard.
@@ -4107,7 +4108,8 @@ def _plot_map_on_axis(
     # This expands colour contrast in the low/mid-value range without
     # changing or smoothing the underlying calculated data.
     gamma = 0.5
-    cmap = plt.get_cmap("turbo")
+    if cmap is None:
+        cmap = plt.get_cmap("turbo")
 
     if discrete_geometry:
         # Geometry remains physically scaled from 0 to 100 %.
@@ -6229,14 +6231,15 @@ class ToolTip:
 
 class ScrollPage(ttk.Frame if ttk is not None else object):
     """A form page whose wheel handling never captures plot navigation."""
-    def __init__(self, parent):
+    def __init__(self, parent, *, compact=False):
         super().__init__(parent, style="Mono.Card.TFrame")
         self.canvas = tk.Canvas(self, background="#ffffff", borderwidth=0, highlightthickness=0)
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.bar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.body = ttk.Frame(self.canvas, padding=(14, 14, 10, 20), style="Mono.Card.TFrame")
+        padding = (12,6,9,10) if compact else (14,14,10,20)
+        self.body = ttk.Frame(self.canvas, padding=padding, style="Mono.Card.TFrame")
         self.window_id = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.window_id, width=e.width))
@@ -6362,11 +6365,11 @@ def _single_plot_views(document=None):
     return result
 
 
-def _map_color_data(values, scale, geometry=False):
+def _map_color_data(values, scale, geometry=False, *, cmap=None):
     """Return a display copy and normalization, never floor zeros to epsilon."""
     values = np.array(values, dtype=float, copy=True)
     vmax = 100.0 if geometry else _actual_percent_max(values)
-    cmap = plt.get_cmap("turbo").copy()
+    cmap = (plt.get_cmap("turbo") if cmap is None else cmap).copy()
     cmap.set_bad("#d6dce3")
     if scale == "log":
         positive = values[np.isfinite(values) & (values > 0)]
@@ -6391,7 +6394,7 @@ def _map_color_data(values, scale, geometry=False):
     return display, norm, cmap, "", True
 
 
-def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, scales, geometry=False):
+def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, scales, geometry=False, *, cmap=None):
     """Apply independent X/Y/Z display scales with unchanged physical arrays."""
     scales = _normalise_plot_scales(scales)
     for scale, axis, name in ((scales["x"], energies, "Energy"), (scales["y"], c_values, "c")):
@@ -6413,7 +6416,7 @@ def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, sca
         ax.yaxis.set_minor_formatter(NullFormatter())
     else:
         _label_log_c_axis(ax,float(c_values[0]),float(c_values[-1]))
-    display, norm, cmap, note, has_positive = _map_color_data(values, scales["z"], geometry)
+    display, norm, cmap, note, has_positive = _map_color_data(values, scales["z"], geometry, cmap=cmap)
     mesh.set_cmap(cmap)
     mesh.set_array(display)
     mesh.set_norm(norm)
@@ -7201,15 +7204,17 @@ class LiveSideViewArtists:
 
 
 class PlotPane(ttk.Frame if ttk is not None else object):
-    def __init__(self, parent, hover_callback=None):
+    def __init__(self, parent, hover_callback=None, *, design_palette=False):
         super().__init__(parent, style="Mono.Card.TFrame")
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
         self.figure = Figure(figsize=(11.2, 7.6), dpi=100, constrained_layout=True)
         self.canvas = FigureCanvasTkAgg(self.figure, master=self)
-        toolbar_frame = ttk.Frame(self, style="Mono.Card.TFrame")
-        toolbar_frame.pack(side="bottom", fill="x")
-        self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame, pack_toolbar=False)
+        self.toolbar_frame = ttk.Frame(self, style="Mono.Card.TFrame")
+        self.design_palette = design_palette
+        if not design_palette:
+            self.toolbar_frame.pack(side="bottom", fill="x")
+        self.toolbar = NavigationToolbar2Tk(self.canvas, self.toolbar_frame, pack_toolbar=False)
         self.toolbar.pack(side="left", fill="x", expand=True)
         self.canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
         self.axes_map = {}
@@ -7402,11 +7407,23 @@ class PlotPane(ttk.Frame if ttk is not None else object):
                 {"blackout_angle_cut": True, "show_critical_distance": True}),
         }
         data, title, bar, options = settings[index]
+        if self.design_palette:
+            from matplotlib.colors import LinearSegmentedColormap
+            options['cmap'] = LinearSegmentedColormap.from_list(
+                'Workbench efficiency', ['#180e32', '#384397', '#0787bb', '#31c8a9', '#f2ed7c'])
         mesh, _cbar = _plot_map_on_axis(self.figure, ax, e, c, data, geom, p, title, bar, **options)
+        if self.design_palette:
+            ax.set_title('')
+            ax.set_xlabel('Photon energy [eV]')
+            ax.spines[:].set_color('#a3b2bf')
+            _cbar.outline.set_edgecolor('#a3b2bf')
         if not self.compact:
             ax.set_ylabel("c")
             self.scale_note = _apply_single_map_scales(
-                ax, mesh, _cbar, data, e, c, self.scales, geometry=(index == 1))
+                ax, mesh, _cbar, data, e, c, self.scales, geometry=(index == 1), cmap=options.get('cmap'))
+            if self.design_palette:
+                ax.grid(False, which='minor')
+                ax.grid(True, which='major', color='white', alpha=.16, linewidth=.55)
         self.map_artists[index] = (ax, mesh, _cbar)
         # Default Matplotlib shows only X/Y; report this panel's Z explicitly.
         # Disable the mesh's extra raw-value suffix, since our value already
@@ -8607,6 +8624,9 @@ class SX700App:
         self._side_fit_mode = "range"
         self._side_notice = ""
         self.single_views = _single_plot_views()
+        if self.embedded:
+            for scales in self.single_views.values():
+                scales['y'] = 'linear'
         self.variables = {key: tk.BooleanVar(value=DEFAULT_PARAMETERS[key])
                           for key in GEOMETRY_AUTO_FIELDS.values()}
         if self.embedded:
@@ -8661,6 +8681,9 @@ class SX700App:
             style.theme_use("clam")
         font = self.workbench.font if self.embedded else ("Segoe UI" if sys.platform == "win32" else "DejaVu Sans")
         self.ui_font = font
+        if self.embedded:
+            style.layout('Design.Plot.TNotebook.Tab', [])
+            style.configure('Design.Plot.TNotebook', background='white', borderwidth=0, tabmargins=0)
         if not self.embedded:
             style.configure(".", font=(font, 10), foreground=self.INK, background=self.BG)
         style.configure("Mono.Card.TFrame", background="white")
@@ -8705,74 +8728,47 @@ class SX700App:
             self._use_pane_styles(widget)
 
     def _build_workbench_layout(self):
-        actions = ttk.Frame(self.root, style='Card.TFrame', padding=(10,0,10,6))
-        actions.pack(fill='x')
-        self.calc_button = ttk.Button(actions,text='Run Design',style='Run.TButton',command=self.start_calculation)
-        self.cancel_button = ttk.Button(actions,text='Stop',style='Stop.TButton',command=self.cancel_calculation,state='disabled')
-        self.open_result_button = ttk.Button(actions,text='Open result…',command=self.open_result)
-        self.save_plot_button = ttk.Button(actions,text='Export figure…',command=self.save_plot,state='disabled')
-        self.export_button = ttk.Button(actions,text='Export data…',command=self.export_data,state='disabled')
-        for button in (self.calc_button,self.cancel_button,self.open_result_button):
-            button.pack(side='left',padx=(0,5))
-        self.check_map_button = ttk.Button(actions, text='Check Map', command=self.check_map, state='disabled')
-        self.check_map_button.pack(side='left', padx=(0,5))
-        ToolTip(self.check_map_button,'Compare grating efficiency and M2 reflectivity with direct calculations. '
-                'Zoom into an E/c map to check just the visible region.')
-        from beamline_core.mono_design_grid import DESIGN_REFINEMENT
+        self.main_paned = ttk.Panedwindow(self.root, orient='horizontal', style='Design.TPanedwindow')
+        self.main_paned.pack(fill='both', expand=True, padx=10, pady=(12,6))
+        self.left = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
+        self.right = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
+        self.main_paned.add(self.left, weight=0)
+        self.main_paned.add(self.right, weight=1)
+        self.main_paned.bind('<Map>', lambda _event: self.root.after_idle(self._size_workbench_form), add='+')
 
-        self.refine_button = ttk.Menubutton(actions,text='Refine map…',state='disabled')
-        levels = tk.Menu(self.refine_button,tearoff=False)
-        for level,budget in DESIGN_REFINEMENT.items():
-            levels.add_command(label=f'{level} · up to {budget} optical points',
-                               command=lambda current=level:self.start_calculation(refine=current))
-        self.refine_button.configure(menu=levels)
-        self.refine_button.pack(side='left',padx=(0,5))
-        ToolTip(self.refine_button,'Refine the flagged E/c regions or zoom to choose an area directly. '
-                'Further passes add samples between the existing optical points in that area.')
-        for button in (self.save_plot_button,self.export_button):
-            button.pack(side='right',padx=(5,0))
+        footer = ttk.Frame(self.left, style='Card.TFrame', padding=(12,5,12,12))
+        footer.pack(side='bottom', fill='x')
+        self.calc_button = ttk.Button(footer, text='Run Design', style='Run.TButton', command=self.start_calculation)
+        self.calc_button.pack(fill='x')
+        self.cancel_button = ttk.Button(footer, text='Stop', style='Stop.TButton',
+                                        command=self.cancel_calculation, state='disabled')
+        self.cancel_button.pack(fill='x', pady=(5,0))
+        self.setup_title = tk.StringVar(value='PGM setup')
+        header = ttk.Frame(self.left, style='Card.TFrame', padding=(12,12,12,3))
+        header.pack(fill='x')
+        ttk.Label(header, textvariable=self.setup_title, style='Mono.Card.TLabel',
+                  font=(self.ui_font,13,'bold')).pack(side='left')
 
-        self.main_paned = ttk.Panedwindow(self.root,orient='horizontal')
-        self.main_paned.pack(fill='both',expand=True,padx=10,pady=(0,6))
-        self.left = ttk.Frame(self.main_paned,style='Card.TFrame')
-        self.right = ttk.Frame(self.main_paned,style='Card.TFrame')
-        self.main_paned.add(self.left,weight=0)
-        self.main_paned.add(self.right,weight=1)
-        self.main_paned.bind('<Map>',lambda _event:self.root.after_idle(self._size_workbench_form),add='+')
-
-        tabs = ttk.Frame(self.left,style='Card.TFrame',padding=(0,0,0,5))
-        tabs.pack(fill='x')
         self.param_view = tk.StringVar(value='Scan settings')
-        self.pages = {}
-        self.param_body = ttk.Frame(self.left,style='Card.TFrame')
-        self.param_body.pack(fill='both',expand=True)
-        for column,category in enumerate(('Scan settings','PGM')):
-            tabs.columnconfigure(column,weight=1,uniform='mono_form')
-            ttk.Radiobutton(tabs,text=category,value=category,variable=self.param_view,
-                style='HeatView.TRadiobutton',command=self._show_parameter_page).grid(
-                    row=0,column=column,sticky='ew',padx=(0,4 if column==0 else 0))
-            self.pages[category] = ScrollPage(self.param_body)
+        self.setup_page_button = ttk.Button(self.left, text='Mechanical settings…', style='Compact.TButton',
+                                             command=self._toggle_design_setup)
+        self.setup_page_button.pack(side='bottom', fill='x', padx=12, pady=(3,2))
+        self.param_body = ttk.Frame(self.left, style='Card.TFrame')
+        self.param_body.pack(fill='both', expand=True)
+        self.pages = {name: ScrollPage(self.param_body, compact=True) for name in ('Scan settings','PGM')}
         scan = self.pages['Scan settings'].body
         pgm = self.pages['PGM'].body
         self.optics_hint = tk.StringVar()
-        self._workbench_form_note(scan,textvariable=self.optics_hint)
-        row = ttk.Frame(scan,style='Card.TFrame')
-        row.pack(fill='x',pady=(8,4))
-        ttk.Label(row,text='Grid detail',style='Section.TLabel').pack(side='left',padx=(0,8))
+        ttk.Label(scan, text='Grid detail', style='Mono.Muted.TLabel').pack(anchor='w')
         self.design_grid_detail = tk.StringVar(value=self.workbench.scan_grid_detail.get())
-        self.grid_detail_editor = ttk.Combobox(row,textvariable=self.design_grid_detail,
-            values=('Quick','Standard','Fine','Precise','Custom'),state='readonly',width=11)
-        self.grid_detail_editor.pack(side='left')
+        self.grid_detail_editor = ttk.Combobox(scan, textvariable=self.design_grid_detail,
+            values=('Quick','Standard','Fine','Precise','Custom'), state='readonly')
+        self.grid_detail_editor.pack(fill='x', pady=(3,7))
         self.grid_detail_editor.bind('<<ComboboxSelected>>',self._grid_detail_changed)
         ToolTip(self.grid_detail_editor,'Quick, Standard and Fine set the shared Energy Maps grid steps. '
                 'Precise calculates both optical components at every MonoDesign grid point. '
                 'Edit the shared E/c range through the Energy Maps link.')
-        self.grid_caption = tk.StringVar()
-        self._workbench_form_note(scan,textvariable=self.grid_caption)
-        self.grid_settings_link = ttk.Button(scan,text='Edit grid in Energy Maps…',style='Nav.TButton',
-                                             command=self.workbench._open_mono_design_grid_settings)
-        self.grid_settings_link.pack(anchor='w',pady=(4,0))
-        ttk.Label(scan,text='Incident beam',style='Section.TLabel').pack(anchor='w',pady=(10,0))
+        ttk.Label(scan, text='Incident beam', style='Mono.Muted.TLabel').pack(anchor='w', pady=(6,0))
         self.beam_selector = ttk.Combobox(scan,textvariable=self.beam_profile_source,state='readonly',
             values=('RML profile','Beam height'))
         self.beam_selector.pack(fill='x',pady=(4,5))
@@ -8782,8 +8778,17 @@ class SX700App:
         self.beam_input = ttk.Frame(scan,style='Card.TFrame')
         self.beam_input.pack(fill='x')
         self._create_editor(self.beam_input,PARAMETER_SPECS['beam_height_mm'])
+        self.au1_design_caption = tk.StringVar()
         if self._incident_aperture_inputs:
             self._build_incident_aperture_inputs(self.beam_input)
+            self._workbench_form_note(scan, textvariable=self.au1_design_caption)
+        self.grid_caption = tk.StringVar()
+        self._workbench_form_note(scan, textvariable=self.grid_caption)
+        self.grid_settings_link = ttk.Button(scan,text='Grid settings…',style='Action.TButton',
+                                             command=self.workbench._open_mono_design_grid_settings)
+        self.grid_settings_link.pack(anchor='w', pady=(5,0))
+        ToolTip(self.grid_settings_link, 'Edit the shared energy and c range in Energy Maps.')
+        self.optics_note = self._workbench_form_note(scan, textvariable=self.optics_hint)
         self.rml_caption = tk.StringVar()
         ttk.Label(pgm,text='Active RML optics',style='Section.TLabel').pack(anchor='w')
         self._workbench_form_note(pgm,textvariable=self.rml_caption)
@@ -8815,10 +8820,18 @@ class SX700App:
     def _size_workbench_form(self):
         width = self.main_paned.winfo_width()
         if width > 1 and not getattr(self,'_form_sized',False):
-            self.main_paned.sashpos(0,min(int(self.root.winfo_fpixels('1i')*4.05),width*2//5))
+            self.main_paned.sashpos(0, min(int(self.root.winfo_fpixels('1i')*2.15), width*3//10))
             self._form_sized = True
 
+    def _toggle_design_setup(self):
+        self.param_view.set('PGM' if self.param_view.get() == 'Scan settings' else 'Scan settings')
+        self._show_parameter_page()
+
     def _show_parameter_page(self):
+        if self.embedded:
+            mechanics = self.param_view.get() == 'PGM'
+            self.setup_title.set('PGM mechanics' if mechanics else 'PGM setup')
+            self.setup_page_button.configure(text='Back to PGM setup' if mechanics else 'Mechanical settings…')
         for name,page in self.pages.items():
             if name == self.param_view.get():
                 page.pack(fill='both',expand=True)
@@ -8830,6 +8843,7 @@ class SX700App:
         note = ttk.Label(parent,style='Muted.TLabel',wraplength=275,justify='left',**content)
         note.pack(fill='x')
         note.bind('<Configure>',lambda event:note.configure(wraplength=max(80,event.width)))
+        return note
 
     def _build_layout(self):
         header = tk.Frame(self.root, bg=self.NAVY, height=68)
@@ -8924,9 +8938,9 @@ class SX700App:
     def _build_incident_aperture_inputs(self, parent):
         row = ttk.Frame(parent,style='Card.TFrame',padding=(0,0,0,6))
         self._incident_aperture_row = row
+        ttk.Label(row,text='Aperture AU1 [mm]',style='Mono.Muted.TLabel').pack(anchor='w')
         dims = ttk.Frame(row,style='Card.TFrame')
         dims.pack(fill='x')
-        ttk.Label(dims,text='AU1 [mm]',style='Card.TLabel').grid(row=0,column=0,rowspan=2,sticky='w',padx=(0,8))
         self._incident_aperture_entries = []
         for column,(title,variable) in enumerate(zip(('Width','Height'),self._incident_aperture_inputs),1):
             dims.columnconfigure(column,weight=1)
@@ -8960,7 +8974,11 @@ class SX700App:
         row = self._incident_aperture_row
         if self.beam_profile_source.get()!='RML profile':
             row.pack_forget()
+            opening = self._effective_aperture or self._incident_aperture
+            self.au1_design_caption.set(
+                f'Aperture AU1  {opening["width_mm"]:g} × {opening["height_mm"]:g} mm' if opening else '')
             return
+        self.au1_design_caption.set('')
         if not row.winfo_manager():
             row.pack(fill='x')
         opening = self._incident_aperture
@@ -9052,9 +9070,13 @@ class SX700App:
             label = {'example_energy_eV':'Profile energy','example_c':'Profile c',
                      'n_energy':'Energy points','n_c':'c points',
                      'crit_distance':'Minimum gap'}.get(key,label)
-        lab = ttk.Label(row,text=label,style="Mono.Card.TLabel",
-                        width=18 if self.embedded else 19,anchor="w")
-        lab.grid(row=0,column=0,sticky="w",padx=(0,5))
+        stacked = self.embedded
+        lab = ttk.Label(row, text=label, style="Mono.Muted.TLabel" if stacked else "Mono.Card.TLabel",
+                        width=0 if stacked else 19, anchor="w")
+        lab.grid(row=0, column=0, columnspan=3 if stacked else 1, sticky="w", padx=(0,5))
+        control_row = 1 if stacked else 0
+        control_column = 0 if stacked else 1
+        control_span = 2 if stacked else 1
         default = DEFAULT_PARAMETERS[key]
         var = tk.BooleanVar(value=default) if kind == "bool" else tk.StringVar(value=self._display_value(key,default))
         self.variables[key]=var
@@ -9075,7 +9097,7 @@ class SX700App:
             if key in GEOMETRY_AUTO_FIELDS:
                 holder = ttk.Frame(row, style="Mono.Card.TFrame")
                 holder.columnconfigure(0, weight=1)
-                holder.grid(row=0,column=1,sticky="ew")
+                holder.grid(row=control_row, column=control_column, columnspan=control_span, sticky="ew")
                 editor=ttk.Entry(holder,textvariable=var,width=9,justify="right")
                 editor.grid(row=0,column=0,sticky="ew")
                 auto_key = GEOMETRY_AUTO_FIELDS[key]
@@ -9089,8 +9111,10 @@ class SX700App:
             else:
                 editor=ttk.Entry(row,textvariable=var,width=14,justify="right" if kind != "path" else "left")
         if key not in GEOMETRY_AUTO_FIELDS:
-            editor.grid(row=0,column=1,sticky="ew")
-        ttk.Label(row,text=unit,style="Mono.Muted.TLabel",width=4 if self.embedded or key in GEOMETRY_AUTO_FIELDS else 6,anchor="w").grid(row=0,column=2,sticky="w",padx=(6,0))
+            editor.grid(row=control_row, column=control_column, columnspan=control_span, sticky="ew")
+        if unit:
+            ttk.Label(row,text=unit,style="Mono.Muted.TLabel",width=4 if stacked or key in GEOMETRY_AUTO_FIELDS else 6,
+                      anchor="w").grid(row=control_row,column=2,sticky="w",padx=(6,0))
         help_text = (f"{label}" + (f" [{unit}]" if unit else "") +
                      f"\n{key}\n\n{tip}\n\nDefault: {self._display_value(key,default)}" +
                      ("\n\nGrey with Auto selected: the displayed value is calculated and USED by both preview and Calc. Turn Auto off for manual input."
@@ -9127,8 +9151,91 @@ class SX700App:
             return f"{value:g}"
         return str(value)
 
+    def _build_messplatz_plot_header(self):
+        header = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(14,12,12,6))
+        header.pack(fill='x')
+        main = ttk.Frame(header, style='Mono.Card.TFrame')
+        main.pack(fill='x')
+        ttk.Label(main, text='MonoDesign', style='Mono.Card.TLabel',
+                  font=(self.ui_font,17,'bold')).pack(side='left')
+        self.design_menu_button = ttk.Menubutton(main, text='Views & tools')
+        self.design_menu_button.pack(side='right')
+        self.refine_button = ttk.Menubutton(main, text='Refine map…', state='disabled')
+        self.refine_button.pack(side='right', padx=(0,5))
+        from beamline_core.mono_design_grid import DESIGN_REFINEMENT
+
+        levels = tk.Menu(self.refine_button, tearoff=False)
+        for level, budget in DESIGN_REFINEMENT.items():
+            levels.add_command(label=f'{level} · up to {budget} optical points',
+                               command=lambda current=level: self.start_calculation(refine=current))
+        self.refine_button.configure(menu=levels)
+        ToolTip(self.refine_button, 'Refine areas flagged by Check Map or zoom into an area to refine it.')
+
+        self.open_result_button = ttk.Button(main, text='Open result…', command=self.open_result)
+        self.check_map_button = ttk.Button(main, text='Check Map', command=self.check_map, state='disabled')
+        self.save_plot_button = ttk.Button(main, text='Export figure…', command=self.save_plot, state='disabled')
+        self.export_button = ttk.Button(main, text='Export data…', command=self.export_data, state='disabled')
+        self.design_plot_caption = tk.StringVar(value='PGM · Geometrical limits and optical efficiency')
+        ttk.Label(header, textvariable=self.design_plot_caption, style='Mono.Muted.TLabel').pack(anchor='w')
+        self.design_result_caption = tk.StringVar(value='Run Design to calculate the E/c maps.')
+        result = ttk.Label(self.right, textvariable=self.design_result_caption, style='Mono.Muted.TLabel',
+                           padding=(14,4,12,6))
+        result.pack(side='bottom', fill='x')
+        self.design_result_tooltip = ToolTip(result, self.design_result_caption.get())
+        self.design_plot_actions = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(14,3,12,7))
+        self.design_plot_actions.pack(fill='x')
+
+    def _build_messplatz_plot_choices(self):
+        self.design_plot_buttons = {}
+        for index, name in ((5,'Combined'), (3,'Grating'), (2,'M2'), (1,'Geometry')):
+            panel = self.panel_names[index]
+            button = ttk.Radiobutton(self.design_plot_actions, text=name, value=panel,
+                variable=self.selected_panel, style='HeatView.TRadiobutton', command=self._select_messplatz_map)
+            button.pack(side='left', padx=(0,5))
+            self.design_plot_buttons[panel] = button
+
+    def _select_messplatz_map(self):
+        self.output_tabs.select(self.single_frame)
+        self._draw_single()
+
+    def _build_messplatz_plot_menu(self):
+        actions = (self.open_result_button, self.check_map_button, self.export_button, self.save_plot_button)
+        menu = tk.Menu(self.design_menu_button, tearoff=False)
+        self.design_menu_button.configure(menu=menu)
+        for name, view in (
+            ('Maps', self.single_frame), ('Side view', self.side_frame), ('Cross section', self.cross_section),
+            ('Incident beam', self.incident_frame), ('Run details', self.details),
+        ):
+            menu.add_command(label=name, command=lambda target=view: self.output_tabs.select(target))
+        menu.add_command(label='Plot controls', command=self._toggle_messplatz_plot_controls)
+        menu.add_separator()
+        action_items = []
+        for button in actions:
+            menu.add_command(label=button.cget('text'), command=button.invoke)
+            action_items.append((menu.index('end'), button))
+        menu.add_separator()
+        menu.add_command(label='DCM design', command=lambda: self.workbench._show_mono_design_kind('dcm'))
+
+        def update_menu():
+            for index, button in action_items:
+                menu.entryconfigure(index, state=button.cget('state'))
+
+        menu.configure(postcommand=update_menu)
+
+    def _toggle_messplatz_plot_controls(self):
+        self.output_tabs.select(self.single_frame)
+        toolbar = self.single_plot.toolbar_frame
+        if self.scales_row.winfo_manager():
+            self.scales_row.pack_forget()
+            toolbar.pack_forget()
+        else:
+            self.scales_row.pack(fill='x', before=self.single_plot)
+            toolbar.pack(side='bottom', fill='x', before=self.single_plot.canvas.get_tk_widget())
+
     def _build_right(self):
-        if not self.embedded:
+        if self.embedded:
+            self._build_messplatz_plot_header()
+        else:
             head=ttk.Frame(self.right,style="Mono.Card.TFrame",padding=(18,13,18,9))
             self.results_head = head
             head.pack(fill="x")
@@ -9161,7 +9268,8 @@ class SX700App:
         self.run_caption=tk.StringVar(value="Run a design to map the reachable energy and c range.")
         self.run_caption_label=ttk.Label(self.right,textvariable=self.run_caption,style="Mono.Muted.TLabel",padding=(19,3,10,9),
                   wraplength=1000)
-        self.run_caption_label.pack(fill="x")
+        if not self.embedded:
+            self.run_caption_label.pack(fill="x")
         if self.embedded:
             self.progress = self.workbench.progress
             self.run_caption_label.bind('<Configure>',lambda event:
@@ -9180,7 +9288,7 @@ class SX700App:
             ttk.Label(line,textvariable=self.status_text,style="Mono.Card.TLabel").pack(side="left")
             ttk.Label(line,textvariable=self.remaining_text,style="Mono.Muted.TLabel").pack(side="right")
             ttk.Label(line,textvariable=self.elapsed_text,style="Mono.Muted.TLabel",padding=(10,0,22,0)).pack(side="right")
-        self.output_tabs=ttk.Notebook(self.right, style="Results.TNotebook")
+        self.output_tabs=ttk.Notebook(self.right, style="Design.Plot.TNotebook" if self.embedded else "Results.TNotebook")
         self.output_tabs.pack(fill="both",expand=True,padx=12)
         if not self.embedded:
             self.dashboard=PlotPane(self.output_tabs,self.hover_text.set)
@@ -9198,22 +9306,25 @@ class SX700App:
             self.output_tabs.select(single_frame)
         else:
             self.output_tabs.add(single_frame,text="Single plots")
-        selector=ttk.Frame(single_frame,style="Mono.Card.TFrame",padding=8)
-        self.map_selector_row = selector
-        selector.pack(fill="x")
-        ttk.Label(selector,text="View",style="Mono.Card.TLabel").pack(side="left",padx=(3,10))
         self.panel_names=["Side view","Geometric throughput","Mirror reflectivity","Grating efficiency",
                           "Mirror x grating","Mirror x grating x geometry"]
         self.selected_panel=tk.StringVar(value=self.panel_names[-1])
         self.single_panel_names = self._design_panel_names() if self.embedded else self.panel_names[1:]
-        select=ttk.Combobox(selector,textvariable=self.selected_panel,values=self.single_panel_names,width=37,state="readonly")
-        self.single_selector = select
-        select.pack(side="left")
-        select.bind("<<ComboboxSelected>>",lambda e:self._draw_single())
+        if self.embedded:
+            self._build_messplatz_plot_choices()
+        else:
+            selector = ttk.Frame(single_frame, style="Mono.Card.TFrame", padding=8)
+            selector.pack(fill="x")
+            ttk.Label(selector,text="View",style="Mono.Card.TLabel").pack(side="left",padx=(3,10))
+            select = ttk.Combobox(selector,textvariable=self.selected_panel,
+                                  values=self.single_panel_names,width=37,state="readonly")
+            select.pack(side="left")
+            select.bind("<<ComboboxSelected>>",lambda e:self._draw_single())
         # Two rows keep the controls legible at the minimum supported width.
         scales_row = ttk.Frame(single_frame, style="Mono.Card.TFrame", padding=(11,0,8,4))
         self.scales_row = scales_row
-        scales_row.pack(fill="x")
+        if not self.embedded:
+            scales_row.pack(fill="x")
         self.scale_variables = {}
         self.scale_editors = {}
         self.scale_labels = {"x": {"linear": "Linear", "log": "Log"},
@@ -9239,7 +9350,7 @@ class SX700App:
                   wraplength=950, padding=(11,0,10,5))
         if not self.embedded:
             self.scale_note_label.pack(fill="x")
-        self.single_plot=PlotPane(single_frame,self.hover_text.set)
+        self.single_plot=PlotPane(single_frame,self.hover_text.set,design_palette=self.embedded)
         self.single_plot.pack(fill="both",expand=True)
         self.cross_section = CrossSectionPane(
             self.output_tabs, self._sync_plot_save_state, self.hover_text.set)
@@ -9305,8 +9416,11 @@ class SX700App:
             self.log.pack(fill="both",expand=True)
             log_bar.configure(command=self.log.yview)
         self.output_tabs.bind("<<NotebookTabChanged>>",self._tab_changed)
-        self.output_tabs.bind("<Configure>", self._fit_result_tabs, add="+")
-        self.root.after_idle(self._fit_result_tabs)
+        if self.embedded:
+            self._build_messplatz_plot_menu()
+        else:
+            self.output_tabs.bind("<Configure>", self._fit_result_tabs, add="+")
+            self.root.after_idle(self._fit_result_tabs)
 
     def _build_side_controls(self, parent):
         self.side_controls = ttk.Frame(parent, style="Mono.Card.TFrame", padding=(11,4,11,5))
@@ -9718,8 +9832,16 @@ class SX700App:
             self.beam_selector.configure(state=controls_state)
             error = '\n'.join(self._optics_unavailable) if self._rml_ready else None
             grid_error = self._update_workbench_grid()
-            self.optics_hint.set((error or 'Maps the PGM geometry and optics without raytracing.')
-                                 if self._rml_ready else self.rml_caption.get())
+            self.optics_hint.set(error or ('' if self._rml_ready else self.rml_caption.get()))
+            if self.optics_hint.get() and not self.optics_note.winfo_manager():
+                self.optics_note.pack(fill='x', pady=(5,0))
+            elif not self.optics_hint.get():
+                self.optics_note.pack_forget()
+            if busy and self.busy:
+                if not self.cancel_button.winfo_manager():
+                    self.cancel_button.pack(fill='x', pady=(5,0))
+            else:
+                self.cancel_button.pack_forget()
             self.calc_button.configure(state='normal' if self._rml_ready and not busy and not error and not grid_error else 'disabled')
             self.trace_profile_button.configure(state=self.calc_button.cget('state'))
             has_design = not busy and self._matching_design_result(refinable=True)
@@ -10185,6 +10307,8 @@ class SX700App:
         self.hint_text.set("Calculation runs in a separate process. You can inspect previous plots or cancel safely.")
         self.calc_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
+        if self.embedded and not self.cancel_button.winfo_manager():
+            self.cancel_button.pack(fill='x', pady=(5,0))
         self._sync_states()
         if not self.embedded:
             self.status_text.set("Starting worker")
@@ -10494,6 +10618,8 @@ class SX700App:
             if grid and not summary.get('incident_profile'):
                 caption += f"  |  Uniform beam height {values['beam_height_mm']:g} mm"
         self.run_caption.set(caption)
+        if self.embedded:
+            self.design_result_tooltip.text = caption
         geometry_only = self.embedded and source == 'Geometry only'
         if not self.embedded:
             self.dashboard.draw_result(result)
@@ -10501,11 +10627,12 @@ class SX700App:
         if self.embedded:
             self._draw_incident_profile(result)
             self.single_panel_names = self.panel_names[1:2] if geometry_only else self._design_panel_names()
-            self.single_selector.configure(values=self.single_panel_names)
-            if geometry_only:
-                self.map_selector_row.pack_forget()
-            elif not self.map_selector_row.winfo_manager():
-                self.map_selector_row.pack(fill='x',before=self.scales_row)
+            for name, button in self.design_plot_buttons.items():
+                button.configure(state='normal' if name in self.single_panel_names else 'disabled')
+            self.design_plot_caption.set(
+                f"PGM · {values['groove_density_l_mm']:g} lines/mm · Order {values['diffraction_order']:+d}")
+            self.design_result_caption.set(
+                f"{grid['level'] if grid else source} result loaded · {len(result['energies'])} × {len(result['c_values'])} grid")
             self._schedule_sideview('beam_height_mm')
         self._single_dirty=True
         if self.output_tabs.select()==str(self.single_frame):self._draw_single()
@@ -10740,6 +10867,8 @@ class SX700App:
         index = self.panel_names.index(self.selected_panel.get())
         if index in MAP_READOUT_FIELDS:
             self.single_views[index] = dict(SINGLE_PLOT_DEFAULT_SCALES)
+            if self.embedded:
+                self.single_views[index]['y'] = 'linear'
         self._draw_single()
 
     def _draw_single(self):
