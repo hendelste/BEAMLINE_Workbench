@@ -11,6 +11,18 @@ DESIGN_REFINEMENT = {'Quick': 24, 'Standard': 48, 'Fine': 96}
 REFINEMENT_GRID_FRACTIONS = {'Quick': .25, 'Standard': .5, 'Fine': 1.}
 
 
+def precise_design_grid(energy, c):
+    """Keep the shared grid bounds and sample at most every 10 eV and 0.01 c."""
+    axes = (energy, c)
+    segments = [np.maximum(1, np.ceil(np.diff(axis) / step - 1.e-10)).astype(int)
+                for axis, step in zip(axes, (10., .01))]
+    if (int(segments[0].sum()) + 1) * (int(segments[1].sum()) + 1) > 3_000_000:
+        raise ValueError('The Precise grid exceeds three million points. Narrow the E/c range in Energy Maps.')
+    return tuple(np.concatenate([*(np.linspace(a, b, n, endpoint=False)
+                                    for a, b, n in zip(axis[:-1], axis[1:], counts)), axis[-1:]])
+                 for axis, counts in zip(axes, segments))
+
+
 def design_check_points(energy, c, maps, *, window=None):
     """Choose off-raster energy cuts through the grating peak and both flanks."""
     if window is not None:
@@ -62,12 +74,49 @@ def checked_refinement_patches(energy, c, flagged, budget, level):
         remaining = remaining[~close]
     if not regions:
         return []
-    per_region = budget // len(regions)
-    n_energy = min(9, int(np.sqrt(per_region)))
-    n_c = per_region // n_energy
-    return [dict(energy_eV=np.linspace(low[0], high[0], n_energy).round(10).tolist(),
-                 c=np.linspace(low[1], high[1], n_c).round(12).tolist())
+    return [window_refinement_patch((low[0], high[0], low[1], high[1]), budget // len(regions))
             for low, high in regions]
+
+
+def window_refinement_patch(window, budget):
+    """Lay out direct optical samples across the requested region."""
+    e_min, e_max, c_min, c_max = window
+    n_energy = min(9, int(np.sqrt(budget)))
+    n_c = budget // n_energy
+    return dict(energy_eV=np.linspace(e_min, e_max, n_energy).tolist(),
+                c=np.linspace(c_min, c_max, n_c).tolist())
+
+
+def extend_refinement_patches(patches, budget):
+    """Bisect gaps in the saved local meshes while bounding additional optical solves."""
+    meshes = [{key: list(patch[key]) for key in ('energy_eV', 'c')} for patch in patches]
+    remaining = budget
+    while True:
+        choices = []
+        for mesh in meshes:
+            for axis, other in (('energy_eV', 'c'), ('c', 'energy_eV')):
+                cost = len(mesh[other])
+                if cost > remaining:
+                    continue
+                knots = np.asarray(mesh[axis])
+                gaps = np.diff(knots)
+                midpoints = knots[:-1] + .5 * gaps
+                valid = (midpoints > knots[:-1]) & (midpoints < knots[1:])
+                if valid.any():
+                    # Spread refinement over both axes. Prefer the largest
+                    # gaps and start in the middle when their widths tie.
+                    largest = np.max(gaps[valid])
+                    ties = np.flatnonzero(valid & np.isclose(gaps, largest, rtol=1.e-10, atol=0.))
+                    centre = .5 * (knots[0] + knots[-1])
+                    index = ties[np.argmin(abs(midpoints[ties] - centre))]
+                    score = largest / ((knots[-1] - knots[0]) * len(knots))
+                    choices.append((score, mesh[axis], int(index), float(midpoints[index]), cost))
+        if not choices:
+            break
+        _, knots, index, value, cost = max(choices, key=lambda entry: entry[0])
+        knots.insert(index + 1, value)
+        remaining -= cost
+    return meshes if remaining < budget else []
 
 
 def patch_grid(energy, c, patches):

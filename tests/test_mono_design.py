@@ -13,18 +13,81 @@ from beamline_core.map_refinement import (
     expand_map_energies, pick_refinement_points, refine_map_axes, refinement_grid, refine_map_values,
 )
 from beamline_core.mono_design import (
-    SX700App, SX700Parameters, _configure_c_axis, geometry_arrays, reachable_energy_intervals, solve_alpha_beta,
+    SX700App, SX700Parameters, _calculate_pgm_design, _configure_c_axis, geometry_arrays,
+    reachable_energy_intervals, solve_alpha_beta,
 )
 from beamline_core.mono_design_grid import (
     apply_checked_refinement, apply_design_refinement, checked_refinement_patches, design_check_points,
-    interpolate_bragg_components, interpolate_components, patch_grid, refine_design_grid,
-    refinement_patch_nodes, select_design_refinement,
+    extend_refinement_patches, interpolate_bragg_components, interpolate_components, patch_grid,
+    precise_design_grid, refine_design_grid,
+    refinement_patch_nodes, select_design_refinement, window_refinement_patch,
 )
 from beamline_core.ml_survey_guide import MLSurveyGuide
 from beamline_core.pgm import grating_grazing_angles
 
 
 class MonoDesignTests(unittest.TestCase):
+    def test_precise_grid_subdivides_both_axes_and_retains_shared_points(self):
+        source_e = np.array([450., 473., 484., 489.])
+        source_c = np.array([1.5, 1.53, 1.546, 1.55])
+        energy, c = precise_design_grid(source_e, source_c)
+        for full, original, step in ((energy, source_e, 10.), (c, source_c, .01)):
+            self.assertTrue(np.isin(original, full).all())
+            np.testing.assert_array_equal(full[[0, -1]], original[[0, -1]])
+            self.assertLessEqual(np.diff(full).max(), step + 1.e-12)
+        with self.assertRaisesRegex(ValueError, 'three million'):
+            precise_design_grid(np.array([10., 50_000.]), np.array([1.1, 15.]))
+
+    def test_precise_design_uses_direct_efficiencies_at_every_grid_point(self):
+        energy, c = np.array([1000., 1010.]), np.array([1.5, 1.51, 1.52])
+        grating = np.array([[13., 15.], [8., 7.5], [0.2, 1.]])
+        mirror = np.ones_like(grating) * 55.
+        request = dict(grid_detail='Precise', scan_grid=dict(energy_eV=energy, c=c))
+        with patch.object(workbench, '_mono_design_component_maps',
+                          return_value=(grating.copy(), mirror.copy())) as solver:
+            _, _, geometry, optics, stats = _calculate_pgm_design(request, SX700Parameters(), Path('.'))
+        self.assertTrue(geometry['optical'].all())
+        self.assertEqual(solver.call_count, 1)
+        self.assertEqual(solver.call_args.kwargs, {})
+        np.testing.assert_array_equal(optics['grating_efficiency'], grating / 100.)
+        np.testing.assert_array_equal(optics['mirror_reflectivity'], mirror / 100.)
+        self.assertTrue(optics['design_support'].all())
+        self.assertTrue(stats['direct_optics'])
+        self.assertEqual(stats['evaluated'], grating.size)
+
+    def test_repeated_local_refinement_adds_energy_and_c_samples_within_budget(self):
+        bounds = (4470., 4990., 5.65, 6.46)
+        patches = [window_refinement_patch(bounds, 96)]
+        for _ in range(3):
+            before, = patches
+            patches = extend_refinement_patches(patches, 96)
+            after, = patches
+            for key, edges in zip(('energy_eV', 'c'), (bounds[:2], bounds[2:])):
+                self.assertEqual((after[key][0], after[key][-1]), edges)
+                self.assertTrue(np.isin(before[key], after[key]).all())
+                self.assertLess(len(before[key]), len(after[key]))
+                self.assertGreaterEqual(max(np.diff(before[key])), max(np.diff(after[key])))
+            planned = len(after['energy_eV'])*len(after['c'])
+            previous = len(before['energy_eV'])*len(before['c'])
+            self.assertLessEqual(planned - previous, 96)
+
+    def test_refine_uses_visible_region_and_continues_saved_mesh(self):
+        source = SimpleNamespace(_map_check_result=None, _map_check_targets=[],
+                                 _map_check_window=lambda result: [4470., 4990., 5.65, 6.46])
+        before = dict(directory=Path('saved-design'), energies=np.linspace(450., 5000., 46),
+                      c_values=np.linspace(1.5, 10., 70), summary={'design_grid': {'level': 'Fine'}})
+        e, c, initial = SX700App._plan_design_refinement(source, before, 'Fine')
+        self.assertEqual(initial['patch_source'], 'zoom')
+        self.assertTrue(np.isin(before['energies'], e).all() and np.isin(before['c_values'], c).all())
+        saved = dict(before, energies=e, c_values=c, summary={'design_grid': {'level': 'Fine',
+                     'checked_refinement': {'patches': initial['checked_patches'], 'source': 'zoom',
+                                            'window': initial['patch_window']}}})
+        source._map_check_window = lambda result: None
+        _, _, continued = SX700App._plan_design_refinement(source, saved, 'Fine')
+        self.assertEqual(continued['patch_window'], initial['patch_window'])
+        self.assertEqual(continued['patch_source'], 'zoom')
+        self.assertGreater(len(continued['checked_patches'][0]['c']), len(initial['checked_patches'][0]['c']))
+
     def test_irregular_optical_interpolation_preserves_gaps_and_domain(self):
         energy = [100., 200., 500.]
         c = [1., 1.5, 3.5]

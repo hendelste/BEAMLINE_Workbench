@@ -5725,6 +5725,22 @@ def _calculate_pgm_design(request, p, run_dir):
     geometry = geometry_arrays(energy,c,p)
     support = np.zeros(geometry['optical'].shape,bool)
     statistics = dict(level=request['grid_detail'], reused=0, evaluated=0)
+    previous = request.get('refinement')
+    if request['grid_detail'] == 'Precise':
+        _emit('stage', name='Precise optics', detail=f'Calculate optics directly on {len(energy):,} × {len(c):,} E/c points')
+        grating, mirror = _mono_design_component_maps(request, energy, c, _CALC_CANCEL_FILE, _emit)
+        mirror[~geometry['optical']] = np.nan
+        grating[~geometry['optical']] = np.nan
+        support = np.isfinite(mirror) & np.isfinite(grating)
+        if not support.any():
+            raise ValueError('The RML optical solver returned no finite efficiencies on the Precise grid.')
+        optics = _reused_optics(geometry, energy, c, mirror / 100., grating / 100.)
+        optics['design_support'] = support
+        statistics.update(evaluated=int(support.sum()), direct_optics=True, grating_sampling='direct E/c grid')
+        if previous:
+            statistics['refined_from'] = previous['directory']
+        return energy,c,geometry,optics,statistics
+
     adaptive_seed = bool((request.get('energy_map') or {}).get('adaptive_grid'))
     grating_scale = HC_EV_NM*1.e-6*p.groove_density_l_mm*p.diffraction_order
     if adaptive_seed or request.get('seed_bragg_resolved'):
@@ -5734,7 +5750,6 @@ def _calculate_pgm_design(request, p, run_dir):
         else:
             statistics['grating_sampling'] = 'reused adaptive MonoDesign'
     _emit('stage',name='PGM design optics',detail='Use stored efficiencies and sample the RML optics where needed')
-    previous = request.get('refinement')
     patches = (previous or {}).get('checked_patches') or []
     if previous and not request.get('rebuild_refinement'):
         saved = read_result(previous['directory'])
@@ -5793,9 +5808,12 @@ def _calculate_pgm_design(request, p, run_dir):
             targets = np.zeros_like(support)
             for rows, cols in refinement_patch_nodes(energy, c, patches):
                 targets[np.ix_(rows, cols)] = True
-            positions = [tuple(node) for node in np.argwhere(targets & geometry['optical'] & ~support)]
-            statistics['checked_refinement'] = dict(regions=len(patches), calculated=0)
-            _emit('stage', name='Refine checked areas',
+            candidates = np.argwhere(targets & geometry['optical'] & ~support)
+            positions = [tuple(node) for node in candidates[:previous['budget']]]
+            statistics['checked_refinement'] = dict(regions=len(patches), calculated=0, patches=patches,
+                                                    source=previous.get('patch_source', 'check'),
+                                                    window=previous.get('patch_window'))
+            _emit('stage', name='Refine optical regions',
                   detail=f'{len(positions)} optical positions in {len(patches)} E/c regions')
         else:
             new_nodes = None
@@ -8709,8 +8727,8 @@ class SX700App:
                                command=lambda current=level:self.start_calculation(refine=current))
         self.refine_button.configure(menu=levels)
         self.refine_button.pack(side='left',padx=(0,5))
-        ToolTip(self.refine_button,'Refine the E/c regions flagged by the latest Check Map for this result. '
-                'Without flagged points, refine near steep gradients.')
+        ToolTip(self.refine_button,'Refine the flagged E/c regions or zoom to choose an area directly. '
+                'Further passes add samples between the existing optical points in that area.')
         for button in (self.save_plot_button,self.export_button):
             button.pack(side='right',padx=(5,0))
 
@@ -8741,12 +8759,14 @@ class SX700App:
         row = ttk.Frame(scan,style='Card.TFrame')
         row.pack(fill='x',pady=(8,4))
         ttk.Label(row,text='Grid detail',style='Section.TLabel').pack(side='left',padx=(0,8))
-        self.grid_detail_editor = ttk.Combobox(row,textvariable=self.workbench.scan_grid_detail,
-            values=('Quick','Standard','Fine','Custom'),state='readonly',width=11)
+        self.design_grid_detail = tk.StringVar(value=self.workbench.scan_grid_detail.get())
+        self.grid_detail_editor = ttk.Combobox(row,textvariable=self.design_grid_detail,
+            values=('Quick','Standard','Fine','Precise','Custom'),state='readonly',width=11)
         self.grid_detail_editor.pack(side='left')
         self.grid_detail_editor.bind('<<ComboboxSelected>>',self._grid_detail_changed)
         ToolTip(self.grid_detail_editor,'Quick, Standard and Fine set the shared Energy Maps grid steps. '
-                'Edit the range or Custom steps through the Energy Maps link.')
+                'Precise calculates both optical components at every MonoDesign grid point. '
+                'Edit the shared E/c range through the Energy Maps link.')
         self.grid_caption = tk.StringVar()
         self._workbench_form_note(scan,textvariable=self.grid_caption)
         self.grid_settings_link = ttk.Button(scan,text='Edit grid in Energy Maps…',style='Nav.TButton',
@@ -8786,7 +8806,10 @@ class SX700App:
         self._build_right()
 
     def _grid_detail_changed(self, event):
-        self.workbench._apply_scan_grid_detail(event)
+        detail = self.design_grid_detail.get()
+        if detail != 'Precise':
+            self.workbench.scan_grid_detail.set(detail)
+            self.workbench._apply_scan_grid_detail(event)
         self._sync_states()
 
     def _size_workbench_form(self):
@@ -9687,6 +9710,10 @@ class SX700App:
             elif not show_profile:
                 profile_settings.pack_forget()
             controls_state = 'disabled' if busy else 'readonly'
+            if self.design_grid_detail.get() != 'Precise':
+                shared_detail = self.workbench.scan_grid_detail.get()
+                if self.design_grid_detail.get() != shared_detail:
+                    self.design_grid_detail.set(shared_detail)
             self.grid_detail_editor.configure(state=controls_state)
             self.beam_selector.configure(state=controls_state)
             error = '\n'.join(self._optics_unavailable) if self._rml_ready else None
@@ -9906,8 +9933,12 @@ class SX700App:
             return None
         return self.result
 
-    def _workbench_grid_data(self):
+    def _workbench_grid_data(self, *, precise=False):
         energies,cs = self.workbench._mono_design_scan_grid()
+        if precise:
+            from beamline_core.mono_design_grid import precise_design_grid
+
+            return precise_design_grid(energies, cs)
         adaptive = self.workbench._mono_design_adaptive_map()
         step = self.workbench._mono_design_adaptive_step()
         if step is not None:
@@ -9941,7 +9972,8 @@ class SX700App:
             summary = result['summary']
             grid = summary.get('design_grid') or {}
             resolved = bool(grid.get('grating_sampling') or (summary.get('energy_map') or {}).get('adaptive_grid'))
-            if multilayer and (not resolved or DESIGN_SUPPORT.get(grid.get('level'),(0,0))[0]<DESIGN_SUPPORT[level][0]):
+            enough = grid.get('direct_optics') or DESIGN_SUPPORT.get(grid.get('level'),(0,0))[0]>=DESIGN_SUPPORT[level][0]
+            if multilayer and (not resolved or not enough):
                 return None,None,False
             mirror,grating = (result['optics'][name] for name in ('mirror_reflectivity','grating_efficiency'))
             if not np.isfinite(mirror).any() or not np.isfinite(grating).any():
@@ -9961,11 +9993,14 @@ class SX700App:
 
     def _update_workbench_grid(self):
         try:
-            energies,cs = self._workbench_grid_data()
+            precise = self.design_grid_detail.get() == 'Precise'
+            energies,cs = self._workbench_grid_data(precise=precise)
             parameters = self._grid_settings(energies,cs)
             caption = (f'{energies[0]:g}–{energies[-1]:g} eV · c {cs[0]:g}–{cs[-1]:g}\n'
                        f'{len(energies):,} energy × {len(cs):,} c points · '
                        f'ΔE {self._grid_step(energies)} eV · Δc {self._grid_step(cs)}')
+            if precise:
+                caption += f'\n{len(energies)*len(cs):,} direct optical positions · large ranges can take hours'
         except ValueError as error:
             parameters = None
             caption = str(error)
@@ -10015,6 +10050,55 @@ class SX700App:
             return visible.ravel().tolist()
         return None
 
+    def _plan_design_refinement(self, previous, level):
+        from beamline_core.mono_design_grid import (
+            DESIGN_REFINEMENT, checked_refinement_patches, extend_refinement_patches, patch_grid,
+            refine_design_grid, refinement_priorities, window_refinement_patch,
+        )
+
+        energy, c = previous['energies'], previous['c_values']
+        directory = previous['directory']
+        budget = DESIGN_REFINEMENT[level]
+        plan = dict(directory=str(directory), budget=budget)
+        grid = previous['summary']['design_grid']
+        window = self._map_check_window(previous)
+        flagged = self._map_check_targets if self._map_check_result is previous else ()
+        if window is not None:
+            e_min, e_max, c_min, c_max = window
+            flagged = [point for point in flagged if e_min <= point['energy_eV'] <= e_max
+                       and c_min <= point['c'] <= c_max]
+        if flagged:
+            patches = checked_refinement_patches(energy, c, flagged, budget,
+                                                 'Fine' if grid.get('direct_optics') else grid['level'])
+            source = 'check'
+        else:
+            record = grid.get('checked_refinement') or {}
+            patches = record.get('patches')
+            old_window = record.get('window')
+            if record and not patches:
+                # The 0.700 release kept the local meshes in the worker request.
+                try:
+                    saved_request = json.loads((directory / 'request.json').read_text(encoding='utf-8-sig'))
+                    patches = (saved_request.get('refinement') or {}).get('checked_patches')
+                except (OSError, ValueError, AttributeError):
+                    pass
+            if patches and (window is None or (old_window is not None and np.allclose(window, old_window))):
+                patches = extend_refinement_patches(patches, budget)
+                if not patches:
+                    raise ValueError('This refinement level cannot add another row or column in the saved regions. '
+                                     'Choose a finer level or zoom into a smaller area.')
+                source, window = record.get('source', 'check'), old_window
+            elif window is not None:
+                patches = [window_refinement_patch(window, budget)]
+                source = 'zoom'
+        if patches:
+            energy,c = patch_grid(energy, c, patches)
+            plan.update(checked_patches=patches, patch_source=source, patch_window=window)
+        else:
+            priorities = refinement_priorities(previous['optics']['total_efficiency'])
+            energy,c = refine_design_grid(energy, c, level=level, priorities=priorities)
+        return energy,c,plan
+
     def start_calculation(self, *, refine=None, trace_incident=False):
         if self._controls_busy() or self._closing:return
         try:
@@ -10035,27 +10119,13 @@ class SX700App:
             rebuild_refinement = False
             if self.embedded:
                 config = self.workbench._mono_design_worker_config(context)
-                grid_detail = self.workbench.scan_grid_detail.get()
+                grid_detail = self.design_grid_detail.get()
                 previous = self._matching_design_result(refinable=bool(refine))
                 if refine:
-                    from beamline_core.mono_design_grid import (
-                        DESIGN_REFINEMENT, checked_refinement_patches, patch_grid, refine_design_grid,
-                        refinement_priorities,
-                    )
-
                     if previous is None:
                         raise ValueError('Run a design for the active RML before refining its map.')
                     grid_detail = previous['summary']['design_grid']['level']
-                    refinement = dict(directory=str(previous['directory']),budget=DESIGN_REFINEMENT[refine])
-                    old_e, old_c = previous['energies'], previous['c_values']
-                    if self._map_check_result is previous and self._map_check_targets:
-                        patches = checked_refinement_patches(
-                            old_e, old_c, self._map_check_targets, refinement['budget'], grid_detail)
-                        energies,c = patch_grid(old_e, old_c, patches)
-                        refinement['checked_patches'] = patches
-                    else:
-                        priorities = refinement_priorities(previous['optics']['total_efficiency'])
-                        energies,c = refine_design_grid(old_e, old_c, level=refine, priorities=priorities)
+                    energies,c,refinement = self._plan_design_refinement(previous, refine)
                     values = dict(previous['parameters'],**self._grid_settings(energies,c))
                     energy_map = previous['summary'].get('energy_map')
                     rebuild_refinement = self.workbench._mono_design_is_multilayer() and not (
@@ -10065,9 +10135,11 @@ class SX700App:
                         grid_detail = 'Fine'
                         seed,energy_map,seed_bragg_resolved = self._workbench_optics_seed(grid_detail)
                 else:
-                    energies,c = self._workbench_grid_data()
+                    precise = grid_detail == 'Precise'
+                    energies,c = self._workbench_grid_data(precise=precise)
                     values = self.collect_parameters(self._grid_settings(energies,c))
-                    seed,energy_map,seed_bragg_resolved = self._workbench_optics_seed(grid_detail)
+                    if not precise:
+                        seed,energy_map,seed_bragg_resolved = self._workbench_optics_seed(grid_detail)
                     if self.beam_profile_source.get()=='RML profile':
                         profile_request = self.beam_profile_request()
                         if previous is not None:
@@ -10397,7 +10469,11 @@ class SX700App:
         if grid:
             optics_caption += f" · {grid['level']}"
             if grid.get('refined_from'):
-                optics_caption += ' · refined from Check Map' if grid.get('checked_refinement') else ' · refined'
+                local = grid.get('checked_refinement')
+                if local:
+                    optics_caption += ' · refined from Check Map' if local.get('source') != 'zoom' else ' · locally refined'
+                else:
+                    optics_caption += ' · refined'
         if (summary.get('energy_map') or {}).get('adaptive_grid'):
             optics_caption += ' · adaptive grid'
         saved_rml = (summary.get('rml') or summary.get('energy_map') or {})
@@ -10474,13 +10550,17 @@ class SX700App:
         if not summary.get("convergence"):details.append("Disabled for this run.")
         if grid:
             details += ["", "OPTICAL GRID", f"Detail: {grid['level']}",
-                        f"Grid points covered by stored efficiencies: {grid['reused']:,}",
-                        f"New optical evaluations: {grid['evaluated']:,}",
-                        "Efficiencies between computed points are interpolated."]
+                        f"Grid points covered by stored efficiencies: {grid['reused']:,}"]
+            if grid.get('direct_optics'):
+                details.append(f"Direct optical positions, including cached values: {grid['evaluated']:,}")
+            else:
+                details += [f"New optical evaluations: {grid['evaluated']:,}",
+                            "Efficiencies between computed points are interpolated."]
             if grid.get('additional_bragg_evaluations'):
                 details.append(f"Additional grating evaluations near Bragg: {grid['additional_bragg_evaluations']:,}")
             if checked := grid.get('checked_refinement'):
-                details.append(f"Check Map refinement: {checked['calculated']} optical positions "
+                label = 'Visible area' if checked.get('source') == 'zoom' else 'Check Map'
+                details.append(f"{label} refinement: {checked['calculated']} optical positions "
                                f"in {checked['regions']} E/c regions.")
             if grid.get('refined_from'):
                 details.append(f"Refined from: {grid['refined_from']}")
