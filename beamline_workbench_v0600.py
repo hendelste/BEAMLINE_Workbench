@@ -16452,6 +16452,12 @@ def _dashboard_symbol(parent, key, ink, paper):
         stroke(3,21,10,21,19,10,27,10)
         stroke(6,23,14,17)
         stroke(15,13,23,7)
+    elif key=='monodesign':
+        stroke(4,17,10,17,15,12,22,12,27,8)
+        stroke(8,21,15,14)
+        stroke(18,16,24,10)
+        for x,y in ((19,13),(21,15),(23,17)):
+            stroke(x,y,x+2,y-2)
     elif key=='2d':
         stroke(5,5,5,24,26,24)
         stroke(7,21,11,19,15,8,18,10,21,17,25,20)
@@ -26604,7 +26610,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     }
     TAB_HELP = {
         'dashboard': ('Choose a saved beamline and variant, or use Choose RML to open a file.',
-                      'Use the cards to go to a calculation, a plot or run diagnostics.'),
+                      'Select a task and open its tab. More tools links to the source, schematic and diagnostics.'),
         'rml': ('Use New entry to remember a single RML or group several complete RMLs. '
                 'Choose a saved beamline and variant to change the active input.',
                 'In Schematic, select an element to see its RML parameters. '
@@ -30221,25 +30227,27 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             path = self.variables['rml_path'].get().strip()
             self._dash_file.set('Select a beamline' if not path else 'Input RML unavailable')
             self._dash_path.set(path)
-            self._dash_details.grid_remove()
+            self._dash_file_tip.text = path
+            self._home_has_beamline = False
+            self._layout_home_context()
+            self._set_home_pgm_available(True)
             return
         summary = document['summary']
         self._dash_file.set(summary['filename'])
-        self._dash_path.set(str(Path(summary['path']).parent))
+        self._dash_file_tip.text = summary['path']
         components = document['components']
         source = _sr_source_name(document['source']) or summary.get('source')
-        mono = summary.get('monochromator_type')
-        if mono == 'PGM' and summary.get('line_density_l_mm'):
-            mono += f' · {summary["line_density_l_mm"]} lines/mm'
+        mono = self._mono_model_label(document).removeprefix('Mono detected: ')
+        specs = [source, mono, f'{len(components)} elements']
+        if mono in ('PGM', 'ML-PGM') and summary.get('line_density_l_mm'):
+            specs.append(f'{summary["line_density_l_mm"]} lines/mm')
         slit = summary.get('exit_slit_height_mm')
-        values = (source, mono, str(len(components)), f'{1000.*slit:g} µm' if slit is not None else None)
-        for (frame, label), value in zip(self._dash_facts, values):
-            if value:
-                label.configure(text=value)
-                frame.grid()
-            else:
-                frame.grid_remove()
-        self._dash_details.grid()
+        if slit is not None:
+            specs.append(f'RML slit {1000.*slit:g} µm')
+        self._dash_path.set(' · '.join(spec for spec in specs if spec))
+        self._home_has_beamline = True
+        self._layout_home_context()
+        self._set_home_pgm_available(mono in ('PGM', 'ML-PGM'))
         key = (summary['path'],document.get('rml_sha256'))
         if key != self._dash_route_key:
             self._dash_route_key = key
@@ -30283,137 +30291,184 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 width = float(str(canvas.cget('scrollregion')).split()[2])
                 canvas.xview_moveto(max(0,(bounds[0]-20)/width))
 
+    def _set_home_pgm_available(self, available):
+        button = self._home_tasks['monodesign'][1]
+        button.configure(state='normal' if available else 'disabled')
+        description = self._home_tasks['monodesign'][2]
+        description.configure(text=(
+            'Check operating range and clearance in MonoDesign.' if available else
+            'MonoDesign currently supports PGM beamlines.'
+        ))
+        if not available and self._home_task == 'monodesign':
+            self._select_home_task('2d')
+
+    def _select_home_task(self, key):
+        if self._home_tasks[key][1].cget('state') == 'disabled':
+            return
+        self._home_task = key
+        for task, (frame, title, description, marker, tint, accent) in self._home_tasks.items():
+            active = task == key
+            fill = tint if active else '#ffffff'
+            frame.configure(bg=fill, highlightbackground=accent if active else '#cdded8')
+            title.configure(bg=fill, highlightbackground=fill, activebackground=tint)
+            description.configure(bg=fill)
+            marker.configure(bg=fill, text='●' if active else '○')
+        destination = {'monodesign':'MonoDesign', '2d':'Energy Plots', 'heatload':'Heatload'}[key]
+        self._home_open_task.configure(text=f'Open {destination}  →')
+
+    def _layout_home_context(self):
+        if self._home_show_route or not self._home_has_beamline:
+            self._dash_file_label.grid()
+        else:
+            self._dash_file_label.grid_remove()
+        if self._home_show_route and self._home_has_beamline:
+            self._dash_details.grid()
+        else:
+            self._dash_details.grid_remove()
+
     def _build_dashboard_tab(self):
-        form = _WorkbenchScrollForm(self.tabs['dashboard'], auto_hide_scrollbar=True)
-        form.frame.pack(fill='both',expand=True)
+        tab = self.tabs['dashboard']
+        actions = ttk.Frame(tab, style='Card.TFrame', padding=(15,5,13,9))
+        actions.pack(side='bottom', fill='x')
+        form = _WorkbenchScrollForm(tab, auto_hide_scrollbar=True)
+        form.frame.pack(fill='both', expand=True)
         body = form.body
-        body.columnconfigure(0,weight=1)
-        navy, muted, panel = '#f2faf8', '#b9d1d1', '#173c43'
-        self._dash_file = tk.StringVar(value='Select a beamline')
+        body.columnconfigure(0, weight=1)
+        panel, ink, muted = '#dcefe7', '#163c33', '#40635a'
+        style = ttk.Style(body)
+        style.configure('HomeSelect.TLabel', background=panel, foreground=ink)
+
+        header = tk.Frame(body, bg=panel, padx=16, pady=12)
+        header.grid(row=0, column=0, sticky='ew')
+        header.columnconfigure(0, weight=1)
+        tk.Label(header, text='Choose your beamline', bg=panel, fg=ink,
+                 font=(self.font,17,'bold'), anchor='w').grid(row=0, column=0, sticky='ew')
+        selectors = tk.Frame(header, bg=panel)
+        selectors.grid(row=1, column=0, sticky='ew', pady=(6,0))
+        self._home_beamline_group_choice, self._home_beamline_variant_choice = (
+            self._build_beamline_selectors(selectors, 'Beamline', label_style='HomeSelect.TLabel'))
+        for widget in (self._home_beamline_group_choice, self._home_beamline_variant_choice):
+            form.bind_combobox(widget)
+        self._home_rml_button = ttk.Button(selectors, text='Choose RML…', style='Compact.TButton',
+                                           command=lambda: self._browse('rml_path'))
+        controls = selectors.winfo_children()
+        for control in controls:
+            control.pack_forget()
+        selectors.bind('<Configure>', lambda _event: _flow_workbench_buttons(selectors, controls))
+        hint_row = tk.Frame(header, bg=panel)
+        hint_row.grid(row=2, column=0, sticky='ew')
+        self._home_library_hint = ttk.Label(hint_row,
+            text='Save a beamline in the Beamline tab to select it here.', style='HomeSelect.TLabel')
+
+        self._dash_file = tk.StringVar(value='No beamline loaded')
         self._dash_path = tk.StringVar()
         self._dash_route_key = None
         self._dash_route_buttons = []
-        header = tk.Frame(body,bg=panel,padx=18,pady=15)
-        header.grid(row=0,column=0,sticky='ew',pady=(0,5))
-        header.columnconfigure(1,weight=1)
-        icon = _dashboard_symbol(header,'rml','#dcf5ed','#28635f')
-        icon.grid(row=0,column=0,rowspan=2,sticky='nw',padx=(0,12),pady=(4,0))
-        tk.Label(header,text='Active beamline',bg=panel,fg='#a0e5ca',font=(self.font,10,'bold')).grid(row=0,column=1,sticky='w')
-        name = tk.Label(header,textvariable=self._dash_file,bg=panel,fg=navy,font=(self.font,21,'bold'),
-                        justify='left',anchor='w')
-        name.grid(row=1,column=1,sticky='ew')
-        location = tk.Label(header,textvariable=self._dash_path,bg=panel,fg=muted,font=(self.font,9),justify='left',anchor='w')
-        location.grid(row=2,column=1,sticky='ew')
-        actions = tk.Frame(header,bg=panel)
-        actions.grid(row=0,column=2,rowspan=3,sticky='ne',padx=(15,0))
-        opened = ttk.Button(actions,text='Open saved result…',style='Compact.TButton',command=self.open_result)
-        opened.pack(fill='x')
-        self._home_plan_button=ttk.Button(actions,text='Preview workload…',style='Compact.TButton',
-                                          command=self._show_scan_plan,state='disabled')
-        self._home_plan_button.pack(fill='x',pady=(4,0))
-        self.config_buttons.append(opened)
-        selection = ttk.Frame(header, style='Card.TFrame', padding=(10,7))
-        selection.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(10,0))
-        selectors = ttk.Frame(selection, style='Card.TFrame')
-        selectors.pack(fill='x')
-        self._home_beamline_group_choice, self._home_beamline_variant_choice = (
-            self._build_beamline_selectors(selectors, 'Choose beamline'))
-        for widget in (self._home_beamline_group_choice,self._home_beamline_variant_choice):
-            form.bind_combobox(widget)
-        self._home_rml_button = ttk.Button(selectors, text='Choose RML…', style='Primary.TButton',
-                                           command=lambda: self._browse('rml_path'))
-        self._home_rml_button.pack(side='left')
-        self._home_library_hint = ttk.Label(selection, text='Save a beamline in the Beamline tab to select it here.',
-                                             style='Muted.TLabel')
-        self._dash_details = tk.Frame(header,bg=panel)
-        self._dash_details.grid(row=4,column=0,columnspan=3,sticky='ew',pady=(10,0))
-        facts = tk.Frame(self._dash_details,bg=panel)
-        facts.pack(fill='x')
-        self._dash_facts = []
-        for col, title in enumerate(('Source','Monochromator','Elements','RML exit slit')):
-            field = tk.Frame(facts,bg='#224c52',padx=11,pady=5)
-            field.grid(row=0,column=col,sticky='nsew',padx=(0,7))
-            tk.Label(field,text=title,bg='#224c52',fg=muted,font=(self.font,8),anchor='w').pack(fill='x')
-            value = tk.Label(field,bg='#224c52',fg=navy,font=(self.font,11,'bold'),anchor='w',justify='left')
-            value.pack(fill='x')
-            self._dash_facts.append((field,value))
-        route = tk.Frame(self._dash_details,bg='#f2f7f6',padx=10,pady=6)
-        route.pack(fill='x',pady=(8,0))
-        tk.Label(route,text='Beam path  ·  Select an optic to see its settings',bg='#f2f7f6',
-                 fg='#224c52',font=(self.font,9,'bold'),anchor='w').pack(fill='x',pady=(0,4))
-        self._dash_route = tk.Frame(route,bg='#f2f7f6')
+        self._home_has_beamline = False
+        self._home_show_route = True
+        filename = tk.Label(header, textvariable=self._dash_file, bg=panel, fg=ink,
+                            font=(self.font,10,'bold'), justify='left', anchor='w')
+        filename.grid(row=3, column=0, sticky='ew', pady=(8,0))
+        self._dash_file_label = filename
+        self._dash_file_tip = _WorkbenchTooltip(filename, '')
+        details = tk.Label(header, textvariable=self._dash_path, bg=panel, fg=muted,
+                           font=(self.font,9), justify='left', anchor='w')
+        details.grid(row=4, column=0, sticky='ew', pady=(4,0))
+        self._dash_details = tk.Frame(header, bg=panel)
+        self._dash_details.grid(row=5, column=0, sticky='ew', pady=(6,0))
+        self._dash_route = tk.Frame(self._dash_details, bg=panel)
         self._dash_route.pack(fill='x')
         self._dash_route.bind('<Configure>', self._layout_home_route)
-        def wrap_header(event):
-            narrow = max(140,event.width-actions.winfo_reqwidth()-108)
-            name.configure(wraplength=narrow)
-            location.configure(wraplength=narrow)
-            for _, value in self._dash_facts:
-                value.configure(wraplength=max(100,event.width//4-30))
-        header.bind('<Configure>',wrap_header)
         self._dash_details.grid_remove()
+        header.bind('<Configure>', lambda event: (
+            filename.configure(wraplength=max(100,event.width-32)),
+            details.configure(wraplength=max(100,event.width-32)),
+        ))
 
-        palettes = {'teal':('#087060','#e3f3ed'), 'blue':('#28568b','#e8f0fa'),
-                    'plum':('#5b4180','#f0eafa'), 'amber':('#925021','#fbefdf'),
-                    'tool':('#405c73','#f2f6f7')}
-        groups = (
-            ('Start a calculation',(
-                ('2d','Energy curves','See how flux and resolution change with photon energy.','blue'),
-                ('map','Energy maps','Compare monochromator settings across energy and c.','plum'),
-                ('source','Source radiation','See the source spectrum, harmonics and beam divergence.','teal'),
-                ('heatload','Heatload','Find where power is absorbed and how heating changes the beam.','amber'))),
-            ('Inspect or configure',(
-                ('rml','Beamline data','Inspect the optical elements and their RML settings.','tool'),
-                ('sideview','Side view','View the beam path and distances along the beamline.','tool'),
-                ('broadband','Broadband','Inspect spectra and footprints by diffraction order.','tool'),
-                ('setup','Advanced scan settings','Set the tracer, sampling and worker allocation.','tool'))),
-            ('Saved work and diagnostics',(
-                ('history','History','Find a previous calculation and reopen its result.','tool'),
-                ('statistics','Statistics','Check sampled points, ray counts and uncertainty.','tool'),
-                ('cpu','CPU & memory','Watch worker, processor and memory use.','tool'),
-                ('log','Run log','Read progress, calculation notes and errors.','tool'),
-                ('ai_tools','AI tools','Ask about results or set a beam optimization target.','tool'))))
-        for section,(heading,items) in enumerate(groups):
-            tk.Label(body,text=heading,bg='white',fg=self.NAVY,anchor='w',font=(self.font,14,'bold')).grid(
-                row=1+section*2,column=0,sticky='ew',pady=(14,4))
-            grid = tk.Frame(body,bg='white')
-            grid.grid(row=2+section*2,column=0,sticky='ew')
-            cards = []
-            for key,title,detail,category in items:
-                accent,tint = palettes[category]
-                card = tk.Frame(grid,bg=tint,bd=0,highlightthickness=1,
-                                highlightbackground='#d7e2e4',cursor='hand2',padx=10,pady=(10 if section==0 else 6))
-                card.bind('<Enter>',lambda e,w=card,c=accent:w.configure(highlightbackground=c))
-                card.bind('<Leave>',lambda e,w=card:w.configure(highlightbackground='#d7e2e4'))
-                cards.append(card)
-                card.columnconfigure(1,weight=1)
-                icon = _dashboard_symbol(card,key,accent,tint)
-                icon.grid(row=0,column=0,sticky='w',padx=(0,7))
-                open_tab = lambda k=key:self._dashboard_link(k)
-                link = tk.Button(card,text=title,command=open_tab,anchor='w',font=(self.font,11,'bold'),
-                                 bg=tint,fg=accent,activebackground='white',activeforeground=accent,
-                                 relief='flat',bd=0,padx=2,pady=1,highlightthickness=1,
-                                 highlightbackground=tint,highlightcolor=accent,cursor='hand2',takefocus=True)
-                link.grid(row=0,column=1,sticky='w')
-                desc = tk.Label(card,text=detail,bg=tint,fg='#354e62',anchor='w',justify='left',
-                                font=(self.font,9),wraplength=260)
-                desc.grid(row=1,column=0,columnspan=3,sticky='ew',pady=(5,0))
-                card.bind('<Configure>',lambda e,w=desc:w.configure(wraplength=max(150,e.width-24)))
-                for widget in [card, *(c for c in card.winfo_children() if c is not link)]:
-                    widget.bind('<Button-1>',lambda e,go=open_tab:go())
-                link.bind('<Return>',lambda e,go=open_tab:(go(),'break')[1])
-            def reflow(width, container=grid, tiles=cards, primary=section==0):
-                width /= self._ui_scale
-                cols = 4 if primary and width>=1200 else 3 if not primary and width>=970 else 2 if width>=615 else 1
-                if getattr(container,'_dash_columns',None)==cols:
-                    return
-                container._dash_columns=cols
-                for col in range(4):
-                    container.columnconfigure(col,weight=int(col<cols),uniform='cards' if col<cols else '')
-                for i,tile in enumerate(tiles):
-                    tile.grid(row=i//cols,column=i%cols,sticky='nsew',padx=(0,6 if i%cols<cols-1 else 0),pady=(2,4))
-            grid.bind('<Configure>',lambda event,arrange=reflow:arrange(event.width))
-            reflow(self.root.winfo_width())
+        tk.Label(body, text='What would you like to calculate?', bg='white', fg=self.NAVY,
+                 font=(self.font,14,'bold'), anchor='w').grid(row=1, column=0, sticky='ew', pady=(13,5))
+        tasks = (
+            ('monodesign', 'Design the monochromator', 'Check operating range and clearance in MonoDesign.',
+             '#086759', '#e3f3ed'),
+            ('2d', 'Calculate beam performance', 'Plot photon flux and resolution in Energy Plots.',
+             '#28568b', '#e8f0fa'),
+            ('heatload', 'Check heatload and cooling', 'Map absorbed power and model thermal deformation.',
+             '#86491f', '#fbefdf'),
+        )
+        self._home_tasks = {}
+        task_list = tk.Frame(body, bg='white')
+        task_list.grid(row=2, column=0, sticky='ew')
+        for key, title, description, accent, tint in tasks:
+            card = tk.Frame(task_list, bg='white', highlightthickness=1,
+                            highlightbackground='#cdded8', padx=9, pady=4)
+            card.columnconfigure(1, weight=1)
+            select = lambda task=key: self._select_home_task(task)
+            icon = _dashboard_symbol(card, key, accent, tint)
+            icon.grid(row=0, column=0, rowspan=2, padx=(0,8))
+            link = tk.Button(card, text=title, command=select, font=(self.font,11,'bold'),
+                             anchor='w', justify='left', bg='white', fg=self.NAVY, activeforeground=accent,
+                             relief='flat', bd=0, padx=2, pady=1, highlightthickness=1,
+                             highlightcolor=accent, cursor='hand2', takefocus=True)
+            link.grid(row=0, column=1, sticky='ew')
+            desc = tk.Label(card, text=description, bg='white', fg='#405a60',
+                            anchor='w', justify='left', font=(self.font,9))
+            desc.grid(row=1, column=1, sticky='ew', padx=3)
+            marker = tk.Label(card, bg='white', fg=accent, padx=7)
+            marker.grid(row=0, column=2, rowspan=2)
+            def wrap_task(event, heading=link, description=desc):
+                width = max(100,event.width-94)
+                heading.configure(wraplength=width)
+                description.configure(wraplength=width)
+            card.bind('<Configure>', wrap_task)
+            for widget in (card, icon, desc, marker):
+                widget.bind('<Button-1>', lambda _event, go=select: go())
+            link.bind('<Return>', lambda _event, go=select: (go(),'break')[1])
+            self._home_tasks[key] = (card, link, desc, marker, tint, accent)
+
+        def reflow_tasks(event=None):
+            scale = self._ui_scale
+            wide = form.canvas.winfo_width() >= 1030*scale
+            height = form.canvas.winfo_height()
+            short = height < 590*scale
+            show_route = height >= 520*scale
+            if show_route != self._home_show_route:
+                self._home_show_route = show_route
+                self._layout_home_context()
+            columns = 3 if wide and short else 1
+            if getattr(task_list, '_columns', None) == columns:
+                return
+            task_list._columns = columns
+            for col in range(3):
+                task_list.columnconfigure(col, weight=int(col<columns), uniform='tasks' if col<columns else '')
+            for index, (card, *_rest) in enumerate(self._home_tasks.values()):
+                card.grid(row=index//columns, column=index%columns, sticky='nsew',
+                          padx=(0,5 if index%columns<columns-1 else 0), pady=(0,5))
+        form.canvas.bind('<Configure>', reflow_tasks, add='+')
+        reflow_tasks()
+
+        results = ttk.Button(actions, text='Open saved result…', style='Compact.TButton', command=self.open_result)
+        results.pack(side='left', padx=(0,5))
+        self.config_buttons.append(results)
+        self._home_plan_button = ttk.Button(actions, text='Preview workload…', style='Compact.TButton',
+            command=self._show_scan_plan, state='disabled')
+        self._home_plan_button.pack(side='left', padx=(0,5))
+        self._home_open_task = ttk.Button(actions, style='Primary.TButton',
+            command=lambda: self._dashboard_link(self._home_task))
+        self._home_open_task.pack(side='right')
+        self._select_home_task('monodesign')
+
+        more_tools = ttk.Menubutton(actions, text='More tools')
+        more_tools.pack(side='left', padx=(3,5))
+        menu = tk.Menu(more_tools, tearoff=False)
+        more_tools.configure(menu=menu)
+        destinations = (
+            ('2d','Energy curves'), ('map','Energy maps'), ('source','Source radiation'),
+            ('rml','Beamline data'), ('sideview','Side view'), ('broadband','Broadband'),
+            ('setup','Advanced scan settings'), ('history','History'), ('statistics','Statistics'),
+            ('cpu','CPU & memory'), ('log','Run log'), ('ai_tools','AI tools'),
+        )
+        for key, label in destinations:
+            menu.add_command(label=label, command=lambda target=key: self._dashboard_link(target))
 
     def _build_execution_preset(self,parent,index):
         frame=ttk.Frame(parent,style='Card.TFrame')
@@ -32317,12 +32372,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         tree.xview_moveto(0)
         self._beamline_element_table.pack(fill='both', expand=True)
 
-    def _build_beamline_selectors(self, parent, group_label):
-        ttk.Label(parent, text=group_label, style='Card.TLabel').pack(side='left', padx=(0,6))
+    def _build_beamline_selectors(self, parent, group_label, *, label_style='Card.TLabel'):
+        ttk.Label(parent, text=group_label, style=label_style).pack(side='left', padx=(0,6))
         group = ttk.Combobox(parent, textvariable=self._beamline_group, width=23, state='readonly')
         group.pack(side='left', padx=(0,12))
         group.bind('<<ComboboxSelected>>', self._beamline_group_changed)
-        ttk.Label(parent, text='Variant', style='Card.TLabel').pack(side='left', padx=(0,6))
+        ttk.Label(parent, text='Variant', style=label_style).pack(side='left', padx=(0,6))
         variant = ttk.Combobox(parent, textvariable=self._beamline_variant, width=23, state='readonly')
         variant.pack(side='left', padx=(0,12))
         variant.bind('<<ComboboxSelected>>', self._beamline_variant_changed)
