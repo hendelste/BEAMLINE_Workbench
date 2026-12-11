@@ -26605,7 +26605,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     BG, INK, NAVY, BLUE = '#f2f1e9', '#24362d', '#213e30', '#246243'
     TEAL, CORAL, AMBER = '#177268', '#b94860', '#a16b20'
     WORKSPACE_TABS = ('dashboard', 'rml', 'sideview', 'source', 'energy', 'monodesign',
-                      'heatload', 'broadband', 'history')
+                      'heatload', 'broadband', 'history', 'setup', 'statistics', 'cpu', 'log',
+                      'ai_tools')
     EVENT_PREFIX = '@@BEAMLINE_EVENT@@'
     RML_CONTROL_FIELDS = ('grating_line_density_l_mm', 'exit_slit_height_mm')
     SIDEVIEW_SOURCES = ('Current input RML', 'Displayed result RML')
@@ -26621,7 +26622,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     }
     TAB_HELP = {
         'dashboard': ('Choose a saved beamline and variant, or use Choose RML to open a file.',
-                      'Select a task and open its tab. Tools gives access to settings and diagnostics.'),
+                      'Click a card to open its workspace. Settings and diagnostics are also in the main navigation.'),
         'rml': ('Use New entry to remember a single RML or group several complete RMLs. '
                 'Choose a saved beamline and variant to change the active input.',
                 'In Schematic, select an element to see its RML parameters. '
@@ -26750,7 +26751,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.ray_latest_change=tk.StringVar(value='Ray-budget change: none reported yet.')
         self.sideview_source = tk.StringVar(value='Current input RML')
         self.sideview_scope = tk.StringVar(value='Whole beamline')
-        self.sideview_beam_mode = tk.StringVar(value='RML geometry')
+        self.sideview_beam_mode = tk.StringVar(value='Schematic')
         self.sideview_trace_energy = tk.StringVar(value='500')
         self.sideview_trace_c = tk.StringVar(value='2.25')
         self.sideview_trace_rays = tk.StringVar(value='100000')
@@ -26835,10 +26836,12 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                   background=[('selected','#e0ecfc'),('active','#f0f5fc')],
                   foreground=[('selected',self.NAVY)],
                   bordercolor=[('focus',self.BLUE),('selected','#95b3e8')])
-        style.configure('TButton', background='#ffffff', bordercolor='#d5dfe8',
-                        lightcolor='#d5dfe8', darkcolor='#d5dfe8', relief='flat')
-        style.map('TButton', background=[('active','#edf3fb')], foreground=[('disabled','#728295')],
-                  bordercolor=[('focus',self.BLUE)])
+        style.configure('TButton', background='#f3f6f1', bordercolor='#c4d2c6',
+                        lightcolor='#c4d2c6', darkcolor='#c4d2c6', relief='solid', borderwidth=1)
+        style.map('TButton', background=[('disabled','#f5f6f4'),('active','#e4eee3')],
+                  foreground=[('disabled','#728075')], bordercolor=[('focus',self.BLUE)])
+        style.configure('TMenubutton', background='#f3f6f1', bordercolor='#c4d2c6',
+                        lightcolor='#c4d2c6', darkcolor='#c4d2c6', relief='solid', borderwidth=1)
         style.configure('Calc.TButton', background=self.TEAL, foreground='white', bordercolor=self.TEAL,
                         font=(self.font,11,'bold'))
         style.map('Calc.TButton', background=[('active','#008d8a'),('disabled','#b8cadb')], foreground=[('disabled','white')])
@@ -27183,26 +27186,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         nav = self._workspace_nav = tk.Frame(self.root, background='white')
         nav.pack(fill='x', before=self.right_tabs.master)
         self._workspace_nav_items = {}
-        for key in (*self.WORKSPACE_TABS, 'tools'):
-            item = tk.Frame(nav, background='white', padx=2)
-            if key == 'tools':
-                button = tk.Menubutton(item, text='Tools  ▾', background='white', foreground=self.INK,
-                    activebackground='#e7efe7', activeforeground=self.BLUE, relief='flat',
-                    borderwidth=0, padx=5, pady=6, takefocus=True)
-                menu = tk.Menu(button, tearoff=False)
-                button.configure(menu=menu)
-                for destination, tab in self.tabs.items():
-                    if destination not in self.WORKSPACE_TABS:
-                        menu.add_command(label=self.right_tabs.tab(tab,'text'),
-                                         command=lambda current=tab: self.right_tabs.select(current))
-            else:
-                button = tk.Button(item, text=self.right_tabs.tab(self.tabs[key],'text'),
-                    command=lambda current=key: self.right_tabs.select(self.tabs[current]),
-                    background='white', foreground=self.INK, activebackground='#e7efe7',
-                    activeforeground=self.BLUE, relief='flat', borderwidth=0, padx=5, pady=6,
-                    highlightthickness=1, highlightbackground='white', highlightcolor=self.BLUE,
-                    takefocus=True)
-                button.bind('<Return>', lambda _event, control=button: control.invoke())
+        for key in self.WORKSPACE_TABS:
+            item = tk.Frame(nav, background='white', padx=1)
+            button = tk.Button(item, text=self.right_tabs.tab(self.tabs[key],'text'),
+                command=lambda current=key: self.right_tabs.select(self.tabs[current]),
+                background='white', foreground=self.INK, activebackground='#e7efe7',
+                activeforeground=self.BLUE, relief='flat', borderwidth=0, padx=3, pady=4,
+                highlightthickness=1, highlightbackground='white', highlightcolor=self.BLUE,
+                takefocus=True)
+            button.bind('<Return>', lambda _event, control=button: control.invoke())
             button.pack(fill='x')
             accent = tk.Frame(item, background='white', height=3)
             accent.pack(fill='x')
@@ -27220,10 +27212,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         selected = self.right_tabs.select()
         if selected == getattr(self, '_workspace_selected', None):
             return
-        primary = next((key for key in self.WORKSPACE_TABS if str(self.tabs[key]) == selected), 'tools')
-        tools = self._workspace_nav_items['tools'][1]
-        caption = self.right_tabs.tab(selected, 'text') if primary == 'tools' and selected else 'Tools'
-        tools.configure(text=f'{caption}  ▾')
+        primary = next((key for key in self.WORKSPACE_TABS if str(self.tabs[key]) == selected), None)
         for key, (_item, button, accent) in self._workspace_nav_items.items():
             active = key == primary
             button.configure(foreground=self.NAVY if active else '#4c6154',
@@ -27394,6 +27383,29 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         except Exception as exc:
             messagebox.showerror('Export statistics',str(exc),parent=self.root)
 
+    def _build_input_toggle(self, split, inputs, toolbar):
+        toggle = ttk.Button(toolbar, text='Hide inputs', style='Compact.TButton')
+        toggle.pack(side='right', padx=(5,0))
+        _WorkbenchTooltip(toggle, 'Hide or restore the complete input panel.')
+        sash = None
+
+        def shown():
+            return str(inputs) in split.panes()
+
+        def set_visible(visible):
+            nonlocal sash
+            if visible and not shown():
+                split.insert(0, inputs, weight=0)
+                if sash is not None:
+                    split.sashpos(0, min(sash, split.winfo_width() * 45 // 100))
+            elif not visible and shown():
+                sash = split.sashpos(0)
+                split.forget(inputs)
+            toggle.configure(text='Hide inputs' if visible else 'Show inputs')
+
+        toggle.configure(command=lambda: set_visible(not shown()))
+        return toggle, set_visible
+
     def _position_control_sash(self, split):
         def place(event):
             if event.width > 600:
@@ -27421,7 +27433,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         split.add(plots, weight=1)
 
         self._position_control_sash(split)
-        self._build_scan_actions(inputs, plots)
+        self._build_scan_actions(inputs, plots, split)
 
         row = ttk.Frame(plots, style='Card.TFrame', padding=(12,4,12,4))
         row.pack(fill='x')
@@ -27910,6 +27922,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self.source_ray_count_editor.bind('<FocusOut>',lambda e:self._source_tuning_changed())
         options = ttk.Frame(result,style='Card.TFrame',padding=(10,8,10,3))
         options.pack(fill='x')
+        self._source_inputs_toggle, _ = self._build_input_toggle(split, setup, options)
         caption=ttk.Label(options,text='Colour',style='Card.TLabel')
         caption.pack(side='left')
         colour=ttk.Combobox(options,textvariable=self.source_scale,values=('linear','log'),state='readonly',width=6)
@@ -28511,6 +28524,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._bb_notes.pack(fill='x',pady=(4,0))
         result_actions = ttk.Frame(result,style='Card.TFrame',padding=(8,5))
         result_actions.pack(fill='x')
+        self._bb_inputs_toggle, _ = self._build_input_toggle(split, setup, result_actions)
         self._bb_export = ttk.Button(result_actions, text='Export figure…', style='Compact.TButton', command=self._export_broadband_figure)
         self._bb_export.pack(side='right')
         display=ttk.Frame(form.body,style='Card.TFrame',padding=(10,5,10,3))
@@ -28719,9 +28733,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._heat_notes_button = ttk.Button(secondary,text='Model / balance…',
             command=self._show_heatload_notes,style='Compact.TButton')
         self._heat_notes_button.pack(side='left')
-        self._heat_settings_toggle = ttk.Button(secondary,text='Hide inputs',style='Compact.TButton',
-            command=lambda:self._show_heatload_inputs(not self._heat_form.frame.winfo_manager()))
-        self._heat_settings_toggle.pack(side='right')
+        self._heat_inputs_visible = True
         self._heat_settings = ttk.Frame(self._heat_form.body,style='Card.TFrame')
         self._heat_settings.pack(fill='x')
         widgets = self._build_transport_controls(self._heat_settings,compact=True,vertical=True)
@@ -28755,6 +28767,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._position_control_sash(work_area)
         selectors = self._heat_element_group = bar(output,(8,4,8,2))
         optic_row = bar(selectors,(0,0))
+        self._heat_settings_toggle, self._set_heat_panel_visible = self._build_input_toggle(
+            work_area, inputs, optic_row)
+        self._heat_settings_toggle.configure(command=lambda: self._show_heatload_inputs(not self._heat_inputs_visible))
         field(optic_row,'element','Element',30,(),callback=self._heatload_element_changed)
         self._heat_view_separator = ttk.Separator(output)
         self._heat_view_separator.pack(fill='x',padx=8,pady=(2,2))
@@ -28823,30 +28838,20 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._sync_heatload_controls()
 
     def _show_heatload_inputs(self, show):
-        if show:
-            self._heat_form.frame.pack(fill='both',expand=True)
-        else:
-            self._heat_form.frame.pack_forget()
-        self._heat_settings_toggle.configure(text='Hide inputs' if show else 'Show inputs')
+        self._heat_inputs_visible = show
+        self._set_heat_panel_visible(show)
 
     def _show_heatload_view(self):
         active = self._heat_result_view.get()
         self._heat_view_hint.set(self.HEAT_VIEWS[active][1])
-        split = self._heat_work_area
-        setup = self._heat_input_panel
-        has_setup = any(str(pane) == str(setup) for pane in split.panes())
-        if active=='thermal_compare':
-            if has_setup:
-                self._heat_setup_width = split.sashpos(0)
-                split.forget(setup)
+        comparison_active = active == 'thermal_compare'
+        self._set_heat_panel_visible(not comparison_active and self._heat_inputs_visible)
+        if comparison_active:
             self._heat_element_group.pack_forget()
             self._heat_view_separator.pack_forget()
-        elif not has_setup:
-            split.insert(0,setup,weight=0)
-            width = getattr(self,'_heat_setup_width',0)
-            if width > 1:
-                split.sashpos(0,width)
-            self._heat_view_separator.pack(fill='x',padx=8,pady=(2,2),before=self._heat_result_sections[active].master)
+        else:
+            results = self._heat_result_sections[active].master
+            self._heat_view_separator.pack(fill='x',padx=8,pady=(2,2),before=results)
             self._heat_element_group.pack(fill='x',before=self._heat_view_separator)
         if active=='cooling' and self._cooling_optic_index() is None:
             label = next((name for name, optic in self._heat_elements.items()
@@ -28959,6 +28964,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             command=self._choose_thermal_elements,style='Compact.TButton')
         self.thermal_elements_button.pack(fill='x',pady=(3,0))
 
+        panel_toolbar = ttk.Frame(results, style='Card.TFrame', padding=(8,4,8,2))
+        panel_toolbar.pack(fill='x')
+        self._thermal_inputs_toggle, _ = self._build_input_toggle(split, setup, panel_toolbar)
         geometry_row=ttk.Frame(results,style='Card.TFrame',padding=(10,0))
         geometry_row.pack(fill='x')
         geometry_row.columnconfigure(0,weight=1)
@@ -30313,7 +30321,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.start_calculation()
             return 'break'
 
-    def _build_scan_actions(self, parent, result_parent):
+    def _build_scan_actions(self, parent, result_parent, split):
         specs={spec['key']:spec for spec in PARAMETER_SCHEMA}
         row=ttk.Frame(parent,style='Card.TFrame',padding=(12,5,12,4))
         row.pack(side='bottom', fill='x')
@@ -30367,19 +30375,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         navigation=ttk.Frame(row,style='Card.TFrame')
         navigation.pack(fill='x')
 
-        def set_inputs_visible(visible):
-            if visible:
-                form.frame.pack(fill='both',expand=True)
-                toggle.configure(text='Hide inputs')
-            else:
-                form.frame.pack_forget()
-                toggle.configure(text='Show inputs')
-
-        self._set_scan_inputs_visible = set_inputs_visible
-        toggle=ttk.Button(navigation,text='Hide inputs',style='Compact.TButton',
-                          command=lambda:set_inputs_visible(not form.frame.winfo_manager()))
-        toggle.pack(side='right')
-        _WorkbenchTooltip(toggle,'Collapse or show the scan and single-point settings.')
+        self._scan_inputs_toggle, self._set_scan_inputs_visible = self._build_input_toggle(
+            split, parent, result_bar)
         sampling_help=(f"Standard starts with {_SCAN_SAMPLING_PRESETS['Standard']:,} source rays or samples per point. "
                        f"Fine starts with {_SCAN_SAMPLING_PRESETS['Fine']:,} for better sampling statistics. "
                        "With Adaptive enabled, the limits expand if needed to include this starting count. "
@@ -30587,25 +30584,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         button.configure(state='normal' if available else 'disabled')
         description = self._home_tasks['monodesign'][2]
         description.configure(text=(
-            'Check operating range and clearance in MonoDesign.' if available else
+            'Energy range and clearance.' if available else
             'MonoDesign currently supports PGM beamlines.'
         ))
-        if not available and self._home_task == 'monodesign':
-            self._select_home_task('2d')
-
-    def _select_home_task(self, key):
-        if self._home_tasks[key][1].cget('state') == 'disabled':
-            return
-        self._home_task = key
-        for task, (frame, title, description, marker, tint, accent) in self._home_tasks.items():
-            active = task == key
-            fill = tint if active else '#ffffff'
-            frame.configure(bg=fill, highlightbackground=accent if active else '#cdded8')
-            title.configure(bg=fill, highlightbackground=fill, activebackground=tint)
-            description.configure(bg=fill)
-            marker.configure(bg=fill, text='●' if active else '○')
-        destination = {'monodesign':'MonoDesign', '2d':'Energy Plots', 'heatload':'Heatload'}[key]
-        self._home_open_task.configure(text=f'Open {destination}  →')
 
     def _layout_home_context(self):
         if self._home_show_route or not self._home_has_beamline:
@@ -30621,15 +30602,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         tab = self.tabs['dashboard']
         actions = ttk.Frame(tab, style='Card.TFrame', padding=(15,5,13,9))
         actions.pack(side='bottom', fill='x')
-        form = _WorkbenchScrollForm(tab, auto_hide_scrollbar=True)
+        form = _WorkbenchScrollForm(tab)
         form.frame.pack(fill='both', expand=True)
         body = form.body
         body.columnconfigure(0, weight=1)
-        panel, ink, muted = '#e5eef9', '#14314c', '#4b657b'
+        panel, ink, muted = '#e6eee6', self.NAVY, '#4b6255'
         style = ttk.Style(body)
         style.configure('HomeSelect.TLabel', background=panel, foreground=ink)
 
-        header = tk.Frame(body, bg=panel, padx=16, pady=12)
+        header = tk.Frame(body, bg=panel, padx=16, pady=9)
         header.grid(row=0, column=0, sticky='ew')
         header.columnconfigure(0, weight=1)
         tk.Label(header, text='Choose your beamline', bg=panel, fg=ink,
@@ -30676,64 +30657,70 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             details.configure(wraplength=max(100,event.width-32)),
         ))
 
-        tk.Label(body, text='What would you like to calculate?', bg='white', fg=self.NAVY,
-                 font=(self.font,14,'bold'), anchor='w').grid(row=1, column=0, sticky='ew', pady=(13,5))
+        tk.Label(body, text='What would you like to do?', bg='white', fg=self.NAVY,
+                 font=(self.font,14,'bold'), anchor='w').grid(row=1, column=0, sticky='ew', pady=(13,7))
         tasks = (
-            ('monodesign', 'Design the monochromator', 'Check operating range and clearance in MonoDesign.',
-             '#086759', '#e3f3ed'),
-            ('2d', 'Calculate beam performance', 'Plot photon flux and resolution in Energy Plots.',
-             '#28568b', '#e8f0fa'),
-            ('heatload', 'Check heatload and cooling', 'Map absorbed power and model thermal deformation.',
-             '#86491f', '#fbefdf'),
+            ('rml', 'Beamline', 'RMLs, variants and optics.', '#355971', '#edf4f8'),
+            ('sideview', 'Side View', 'Beam path and projections.', '#355971', '#edf4f8'),
+            ('source', 'Source View', 'Radiation and harmonics.', '#355971', '#edf4f8'),
+            ('energy', 'Energy Plots', 'Flux and energy resolution.', '#28568b', '#eaf2fc'),
+            ('monodesign', 'MonoDesign', 'Energy range and clearance.', '#216448', '#e8f3e9'),
+            ('heatload', 'Heatload', 'Power maps and deformation.', '#82491f', '#fbf0e2'),
+            ('broadband', 'Broadband Calculation', 'Spectra and footprints.', '#82491f', '#fbf0e2'),
+            ('history', 'History', 'Reopen saved calculations.', '#59604d', '#eff1e7'),
+            ('setup', 'Settings', 'Tracers, sampling and workers.', '#59604d', '#eff1e7'),
+            ('statistics', 'Statistics', 'Sampling and uncertainty.', '#59604d', '#eff1e7'),
+            ('cpu', 'Resources', 'Monitor CPU and memory.', '#59604d', '#eff1e7'),
+            ('log', 'Run log', 'Progress and messages.', '#59604d', '#eff1e7'),
+            ('ai_tools', 'AI tools', 'Result analysis and tuning.', '#5e497f', '#f1ecf8'),
         )
         self._home_tasks = {}
         task_list = tk.Frame(body, bg='white')
         task_list.grid(row=2, column=0, sticky='ew')
         for key, title, description, accent, tint in tasks:
-            card = tk.Frame(task_list, bg='white', highlightthickness=1,
-                            highlightbackground='#cdded8', padx=9, pady=4)
+            card = tk.Frame(task_list, bg=tint, highlightthickness=1,
+                            highlightbackground='#cddbd1', padx=9, pady=7)
+            card.grid_propagate(False)
             card.columnconfigure(1, weight=1)
-            select = lambda task=key: self._select_home_task(task)
-            icon = _dashboard_symbol(card, key, accent, tint)
+            icon = _dashboard_symbol(card, '2d' if key == 'energy' else key, accent, tint)
             icon.grid(row=0, column=0, rowspan=2, padx=(0,8))
-            link = tk.Button(card, text=title, command=select, font=(self.font,11,'bold'),
-                             anchor='w', justify='left', bg='white', fg=self.NAVY, activeforeground=accent,
-                             relief='flat', bd=0, padx=2, pady=1, highlightthickness=1,
-                             highlightcolor=accent, cursor='hand2', takefocus=True)
+            link = tk.Button(card, text=title, command=lambda task=key: self._dashboard_link(task),
+                font=(self.font,10,'bold'), anchor='w', justify='left', bg=tint, fg=accent,
+                activebackground='white', activeforeground=accent, disabledforeground='#6c786e',
+                relief='flat', bd=0, padx=2, pady=1, highlightthickness=1,
+                highlightbackground=tint, highlightcolor=accent, cursor='hand2', takefocus=True)
             link.grid(row=0, column=1, sticky='ew')
-            desc = tk.Label(card, text=description, bg='white', fg='#405a60',
-                            anchor='w', justify='left', font=(self.font,9))
+            desc = tk.Label(card, text=description, bg=tint, fg='#45594e',
+                            anchor='w', justify='left', font=(self.font,8))
             desc.grid(row=1, column=1, sticky='ew', padx=3)
-            marker = tk.Label(card, bg='white', fg=accent, padx=7)
-            marker.grid(row=0, column=2, rowspan=2)
-            def wrap_task(event, heading=link, description=desc):
-                width = max(100,event.width-94)
-                heading.configure(wraplength=width)
-                description.configure(wraplength=width)
-            card.bind('<Configure>', wrap_task)
-            for widget in (card, icon, desc, marker):
-                widget.bind('<Button-1>', lambda _event, go=select: go())
-            link.bind('<Return>', lambda _event, go=select: (go(),'break')[1])
-            self._home_tasks[key] = (card, link, desc, marker, tint, accent)
+            card.bind('<Configure>', lambda event, heading=link, detail=desc: (
+                heading.configure(wraplength=max(100,event.width-68)),
+                detail.configure(wraplength=max(100,event.width-68)),
+            ))
+            for widget in (card, icon, desc):
+                widget.bind('<Button-1>', lambda _event, button=link: button.invoke())
+                widget.configure(cursor='hand2')
+            link.bind('<Return>', lambda _event, button=link: (button.invoke(),'break')[1])
+            self._home_tasks[key] = (card, link, desc)
 
         def reflow_tasks(event=None):
             scale = self._ui_scale
-            wide = form.canvas.winfo_width() >= 1030*scale
-            height = form.canvas.winfo_height()
-            short = height < 590*scale
-            show_route = height >= 520*scale
+            width = form.canvas.winfo_width() / scale
+            show_route = form.canvas.winfo_height() >= 520*scale
             if show_route != self._home_show_route:
                 self._home_show_route = show_route
                 self._layout_home_context()
-            columns = 3 if wide and short else 1
-            if getattr(task_list, '_columns', None) == columns:
+            columns = 4 if width >= 1030 else 3 if width >= 775 else 2 if width >= 465 else 1
+            layout = (columns, round((120 if scale > 1.15 else 92)*scale))
+            if getattr(task_list, '_home_layout', None) == layout:
                 return
-            task_list._columns = columns
-            for col in range(3):
+            task_list._home_layout = layout
+            for col in range(4):
                 task_list.columnconfigure(col, weight=int(col<columns), uniform='tasks' if col<columns else '')
             for index, (card, *_rest) in enumerate(self._home_tasks.values()):
+                card.configure(height=layout[1])
                 card.grid(row=index//columns, column=index%columns, sticky='nsew',
-                          padx=(0,5 if index%columns<columns-1 else 0), pady=(0,5))
+                          padx=(0,8 if index%columns<columns-1 else 0), pady=(0,8))
         form.canvas.bind('<Configure>', reflow_tasks, add='+')
         reflow_tasks()
 
@@ -30743,23 +30730,6 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._home_plan_button = ttk.Button(actions, text='Preview workload…', style='Compact.TButton',
             command=self._show_scan_plan, state='disabled')
         self._home_plan_button.pack(side='left', padx=(0,5))
-        self._home_open_task = ttk.Button(actions, style='Primary.TButton',
-            command=lambda: self._dashboard_link(self._home_task))
-        self._home_open_task.pack(side='right')
-        self._select_home_task('monodesign')
-
-        more_tools = ttk.Menubutton(actions, text='More tools')
-        more_tools.pack(side='left', padx=(3,5))
-        menu = tk.Menu(more_tools, tearoff=False)
-        more_tools.configure(menu=menu)
-        destinations = (
-            ('2d','Energy curves'), ('map','Energy maps'), ('source','Source radiation'),
-            ('rml','Beamline data'), ('sideview','Side view'), ('broadband','Broadband'),
-            ('setup','Advanced scan settings'), ('history','History'), ('statistics','Statistics'),
-            ('cpu','CPU & memory'), ('log','Run log'), ('ai_tools','AI tools'),
-        )
-        for key, label in destinations:
-            menu.add_command(label=label, command=lambda target=key: self._dashboard_link(target))
 
     def _build_execution_preset(self,parent,index):
         frame=ttk.Frame(parent,style='Card.TFrame')
@@ -32441,13 +32411,13 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         selection.pack(fill='x')
         self._beamline_group_choice, self._beamline_variant_choice = (
             self._build_beamline_selectors(selection, 'Saved beamline'))
-        self._beamline_new = ttk.Button(selection, text='New entry…', command=lambda: self._edit_beamline_entry())
+        self._beamline_new = ttk.Button(selection, text='New entry…', style='Primary.TButton', command=lambda: self._edit_beamline_entry())
         self._beamline_new.pack(side='left', padx=(0,6))
         _WorkbenchTooltip(self._beamline_new, 'Remember the active RML or group several RML files under one name.')
-        self._beamline_edit = ttk.Button(selection, text='Edit entry…', command=lambda:
+        self._beamline_edit = ttk.Button(selection, text='Edit entry…', style='Compact.TButton', command=lambda:
             self._edit_beamline_entry(self._beamline_group.get()))
         self._beamline_edit.pack(side='left', padx=(0,6))
-        self._beamline_open = ttk.Button(selection, text='Open RML…', command=lambda: self._browse('rml_path'))
+        self._beamline_open = ttk.Button(selection, text='Open RML…', style='Compact.TButton', command=lambda: self._browse('rml_path'))
         self._beamline_open.pack(side='left')
 
         optics = ttk.Frame(tab, style='Card.TFrame', padding=(12,4,12,7))
@@ -34426,7 +34396,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self._sideview_trace_data = self._sideview_archive_path = None
             self._sideview_trace_finished = False
             self.sideview_trace_status.set('No trace loaded')
-            self.sideview_beam_mode.set('RML geometry')
+            self.sideview_beam_mode.set('Schematic')
             self._invalidate_sideview()
             clear.append('sideview')
         self._source_cache = {key: value for key, value in self._source_cache.items()

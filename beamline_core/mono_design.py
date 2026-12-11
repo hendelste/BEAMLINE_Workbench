@@ -8749,11 +8749,6 @@ class SX700App:
         heading.pack(fill='x')
         ttk.Label(heading, text='MonoDesign', style='OpticPath.TLabel',
                   font=(self.ui_font,17,'bold')).pack(side='left')
-        self.calc_button = ttk.Button(heading, text='Run Design', style='Run.TButton',
-                                      command=self.start_calculation)
-        self.calc_button.pack(side='right')
-        self.cancel_button = ttk.Button(heading, text='Stop', style='Stop.TButton',
-                                        command=self.cancel_calculation, state='disabled')
         self.design_plot_caption = tk.StringVar(value='PGM · Geometrical limits and optical efficiency')
         ttk.Label(workspace, textvariable=self.design_plot_caption,
                   style='OpticPath.Caption.TLabel').pack(fill='x')
@@ -8766,8 +8761,8 @@ class SX700App:
         self.main_paned.pack(fill='both', expand=True)
         self.right = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
         self.inspector = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
-        self.main_paned.add(self.right, weight=1)
         self.main_paned.add(self.inspector, weight=0)
+        self.main_paned.add(self.right, weight=1)
         self.main_paned.bind('<Map>', lambda _event: self.root.after_idle(self._size_workbench_form), add='+')
         self._build_optics_inspector()
         self.param_view = tk.StringVar(value='')
@@ -8839,10 +8834,17 @@ class SX700App:
         width = self.main_paned.winfo_width()
         if width > 1 and not getattr(self,'_form_sized',False):
             inspector_width = min(round(self.root.winfo_fpixels('1i') * 2.15), width * 3 // 10)
-            self.main_paned.sashpos(0, width - inspector_width)
+            self.main_paned.sashpos(0, inspector_width)
             self._form_sized = True
 
     def _build_optics_inspector(self):
+        actions = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,4,9,7))
+        actions.pack(side='bottom', fill='x')
+        self.calc_button = ttk.Button(actions, text='Run Design', style='Run.TButton',
+                                      command=self.start_calculation)
+        self.calc_button.pack(fill='x')
+        self.cancel_button = ttk.Button(actions, text='Stop', style='Stop.TButton',
+                                        command=self.cancel_calculation, state='disabled')
         header = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,7,9,3))
         header.pack(fill='x')
         ttk.Label(header, text='Inspector', style='Section.TLabel').pack(anchor='w')
@@ -8882,7 +8884,7 @@ class SX700App:
             button.configure(text=('▾  ' if name == current else '▸  ') + title)
 
     def _sync_optics_inspector(self, index):
-        titles = {1:'Incident beam', 2:'Premirror M2', 3:'Grating', 5:'Combined'}
+        titles = {0:'Side view', 1:'Geometry & losses', 2:'Premirror M2', 3:'Grating', 5:'Combined'}
         self.inspector_title.set(titles[index])
         self.design_map_title.set(self.panel_names[index])
         result = self.result
@@ -8902,7 +8904,9 @@ class SX700App:
             self.inspect_beam_button.pack(fill='x', pady=(5,0))
         else:
             self.inspect_beam_button.pack_forget()
-            if index == 2:
+            if index == 0:
+                readout = 'Live PGM geometry'
+            elif index == 2:
                 readout = f"Optic length · {display('mirror_length_mm')} mm\nM2 reflectivity"
             elif index == 3:
                 readout = (f"Line density · {display('groove_density_l_mm')} lines/mm\n"
@@ -9230,6 +9234,8 @@ class SX700App:
         self.design_map_title = tk.StringVar(value='Mirror x grating x geometry')
         ttk.Label(main, textvariable=self.design_map_title, style='Mono.Card.TLabel',
                   font=(self.ui_font,11,'bold')).pack(side='left')
+        self.inspector_toggle, _ = self.workbench._build_input_toggle(
+            self.main_paned, self.inspector, main)
         self.design_menu_button = ttk.Menubutton(main, text='Views & tools')
         self.design_menu_button.pack(side='right')
         self.refine_button = ttk.Menubutton(main, text='Refine map…', state='disabled')
@@ -9255,17 +9261,27 @@ class SX700App:
 
     def _build_optic_path(self):
         self.design_plot_buttons = {}
+        self.optic_path_selection = tk.StringVar(value=self.selected_panel.get())
         for column, (index, name) in enumerate((
-                (1,'Incident beam'), (2,'Premirror M2'), (3,'Grating'), (5,'Combined'))):
+                (0,'Side view'), (1,'Geometry & losses'), (2,'Premirror M2'),
+                (3,'Grating'), (5,'Combined'))):
             panel = self.panel_names[index]
             self.design_plot_actions.columnconfigure(column,weight=1,uniform='optic')
             button = ttk.Radiobutton(self.design_plot_actions, text=name, value=panel,
-                variable=self.selected_panel, style='OpticPath.TRadiobutton', command=self._select_optic_map)
+                variable=self.optic_path_selection, style='OpticPath.TRadiobutton',
+                command=lambda selected=index: self._select_optic_view(selected))
             button.grid(row=0,column=column,sticky='ew',padx=(0,12 if index != 5 else 0))
             ToolTip(button, panel)
-            self.design_plot_buttons[panel] = button
+            if index:
+                self.design_plot_buttons[panel] = button
+            else:
+                self.design_side_button = button
 
-    def _select_optic_map(self):
+    def _select_optic_view(self, index):
+        if index == 0:
+            self.output_tabs.select(self.side_frame)
+            return
+        self.selected_panel.set(self.panel_names[index])
         self.output_tabs.select(self.single_frame)
         self._draw_single()
 
@@ -9911,7 +9927,7 @@ class SX700App:
                 self.optics_note.pack_forget()
             if busy and self.busy:
                 if not self.cancel_button.winfo_manager():
-                    self.cancel_button.pack(side='right', padx=(0,5))
+                    self.cancel_button.pack(fill='x', pady=(4,0))
             else:
                 self.cancel_button.pack_forget()
             self.calc_button.configure(state='normal' if self._rml_ready and not busy and not error and not grid_error else 'disabled')
@@ -10863,6 +10879,16 @@ class SX700App:
 
     def _tab_changed(self, _event=None):
         self._sync_preview_chrome()
+        if self.embedded and (tab := self.output_tabs.select()):
+            if self._sideview_is_visible():
+                self.optic_path_selection.set(self.panel_names[0])
+                self._sync_optics_inspector(0)
+            elif tab == str(self.single_frame):
+                self.optic_path_selection.set(self.selected_panel.get())
+                self._sync_optics_inspector(self.panel_names.index(self.selected_panel.get()))
+            else:
+                self.optic_path_selection.set('')
+                self.design_map_title.set(self.output_tabs.tab(tab,'text'))
         if self._sideview_is_visible():
             self._refresh_sideview()
         elif self._cross_is_visible():
@@ -10948,6 +10974,7 @@ class SX700App:
         index = self.panel_names.index(self.selected_panel.get())
         self._sync_single_scale_controls(index)
         if self.embedded:
+            self.optic_path_selection.set(self.selected_panel.get())
             self._sync_optics_inspector(index)
         if self.result is None:
             self.single_plot.placeholder()

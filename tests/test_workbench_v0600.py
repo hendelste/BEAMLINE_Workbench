@@ -1603,6 +1603,40 @@ class WorkbenchTests(unittest.TestCase):
                            lines(opposite,'schematic-beam')[0].get_zorder())
         self.assertLess(display_offset(opposite_top,lines(opposite_top,'schematic-symbol-')[components['Toroid']])[1],0.)
 
+    def test_pgm_detail_envelopes_stay_on_reflecting_side(self):
+        from beamline_core.schematic import _schematic_stations
+
+        document = workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        layout = workbench.build_beamline_layout(document,schematic=True)
+        bounds = layout['range_hints_m']['pgm']
+        stations = _schematic_stations(layout,bounds)
+        axis = workbench.build_schematic_figure(layout,longitudinal_range=bounds).axes[1]
+        symbols = [line for line in axis.lines if (line.get_gid() or '').startswith('schematic-symbol-')]
+        beams = [line for line in axis.lines if line.get_gid()=='schematic-beam']
+        bands = [band for band in axis.collections if band.get_gid()=='schematic-envelope']
+        self.assertEqual(len(bands),len(beams))
+        checked = []
+        for i, station in enumerate(stations[1:-1],1):
+            name = station['component']['name']
+            if name not in ('Premirror M2','PG'):
+                continue
+            hit = symbols[i].get_xydata()[0]
+            np.testing.assert_allclose(beams[i-1].get_xydata()[-1],hit)
+            np.testing.assert_allclose(beams[i].get_xydata()[0],hit)
+            marker = symbols[i]._marker
+            edge = marker.get_transform().transform(marker.get_path().vertices[:2])
+            scaled = axis.transData.inverted().transform(edge)
+            dx,dy = scaled[1]-scaled[0]
+            side = np.copysign(1., beams[i-1].get_ydata()[0]-hit[1]
+                                 -dy/dx*(beams[i-1].get_xdata()[0]-hit[0]))
+            for band in bands[i-1:i+1]:
+                vertices = band.get_paths()[0].vertices
+                distances = side * (vertices[:,1]-hit[1] - dy/dx*(vertices[:,0]-hit[0]))
+                self.assertGreaterEqual(float(distances.min()),-1.e-10,name)
+                self.assertLess(float(np.abs(distances).min()),1.e-10,name)
+            checked.append(name)
+        self.assertEqual(checked,['Premirror M2','PG'])
+
     def test_internal_sideview_uses_weighted_rays_and_needs_no_rayui(self):
         rml = ROOT/'files'/'ENERGIZE_SH.rml'
         with tempfile.TemporaryDirectory() as directory:
