@@ -8728,34 +8728,52 @@ class SX700App:
             self._use_pane_styles(widget)
 
     def _build_workbench_layout(self):
-        self.main_paned = ttk.Panedwindow(self.root, orient='horizontal', style='Design.TPanedwindow')
-        self.main_paned.pack(fill='both', expand=True, padx=10, pady=(12,6))
-        self.left = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
-        self.right = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
-        self.main_paned.add(self.left, weight=0)
-        self.main_paned.add(self.right, weight=1)
-        self.main_paned.bind('<Map>', lambda _event: self.root.after_idle(self._size_workbench_form), add='+')
-
-        footer = ttk.Frame(self.left, style='Card.TFrame', padding=(12,5,12,12))
-        footer.pack(side='bottom', fill='x')
-        self.calc_button = ttk.Button(footer, text='Run Design', style='Run.TButton', command=self.start_calculation)
-        self.calc_button.pack(fill='x')
-        self.cancel_button = ttk.Button(footer, text='Stop', style='Stop.TButton',
+        style = ttk.Style(self.root)
+        style.layout('OpticPath.TRadiobutton', style.layout('Toolbutton'))
+        style.configure('OpticPath.TRadiobutton', background='white', foreground='#24362d',
+                        borderwidth=1, bordercolor='#d9e3d8', lightcolor='#d9e3d8',
+                        darkcolor='#d9e3d8', padding=(8,7), anchor='center',
+                        font=(self.ui_font,10,'bold'))
+        style.map('OpticPath.TRadiobutton',
+                  background=[('selected','#dfebdf'),('active','#edf3ec')],
+                  foreground=[('disabled','#809485'),('selected','#21563b')],
+                  bordercolor=[('focus','#246243'),('selected','#8aac95')])
+        style.configure('OpticPath.TLabel', background=self.workbench.BG)
+        style.configure('OpticPath.Caption.TLabel', background=self.workbench.BG,
+                        foreground='#4c6154', font=(self.ui_font,9))
+        style.configure('Inspector.Compact.TButton', anchor='w', font=(self.ui_font,9),
+                        padding=(5,4))
+        workspace = ttk.Frame(self.root, style='Design.Surface.TFrame', padding=(14,9,14,7))
+        workspace.pack(fill='both', expand=True)
+        heading = ttk.Frame(workspace, style='Design.Surface.TFrame')
+        heading.pack(fill='x')
+        ttk.Label(heading, text='MonoDesign', style='OpticPath.TLabel',
+                  font=(self.ui_font,17,'bold')).pack(side='left')
+        self.calc_button = ttk.Button(heading, text='Run Design', style='Run.TButton',
+                                      command=self.start_calculation)
+        self.calc_button.pack(side='right')
+        self.cancel_button = ttk.Button(heading, text='Stop', style='Stop.TButton',
                                         command=self.cancel_calculation, state='disabled')
-        self.cancel_button.pack(fill='x', pady=(5,0))
-        self.setup_title = tk.StringVar(value='PGM setup')
-        header = ttk.Frame(self.left, style='Card.TFrame', padding=(12,12,12,3))
-        header.pack(fill='x')
-        ttk.Label(header, textvariable=self.setup_title, style='Mono.Card.TLabel',
-                  font=(self.ui_font,13,'bold')).pack(side='left')
+        self.design_plot_caption = tk.StringVar(value='PGM · Geometrical limits and optical efficiency')
+        ttk.Label(workspace, textvariable=self.design_plot_caption,
+                  style='OpticPath.Caption.TLabel').pack(fill='x')
+        self.design_plot_actions = tk.Frame(workspace, background=self.workbench.BG)
+        self.design_plot_actions.pack(fill='x', pady=(8,8))
+        connector = tk.Frame(self.design_plot_actions, background='#adc5b1', height=1)
+        connector.place(relx=.02, rely=.5, relwidth=.96)
 
-        self.param_view = tk.StringVar(value='Scan settings')
-        self.setup_page_button = ttk.Button(self.left, text='Mechanical settings…', style='Compact.TButton',
-                                             command=self._toggle_design_setup)
-        self.setup_page_button.pack(side='bottom', fill='x', padx=12, pady=(3,2))
-        self.param_body = ttk.Frame(self.left, style='Card.TFrame')
-        self.param_body.pack(fill='both', expand=True)
-        self.pages = {name: ScrollPage(self.param_body, compact=True) for name in ('Scan settings','PGM')}
+        self.main_paned = ttk.Panedwindow(workspace, orient='horizontal', style='Design.TPanedwindow')
+        self.main_paned.pack(fill='both', expand=True)
+        self.right = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
+        self.inspector = ttk.Frame(self.main_paned, style='Design.Card.TFrame')
+        self.main_paned.add(self.right, weight=1)
+        self.main_paned.add(self.inspector, weight=0)
+        self.main_paned.bind('<Map>', lambda _event: self.root.after_idle(self._size_workbench_form), add='+')
+        self._build_optics_inspector()
+        self.param_view = tk.StringVar(value='')
+        self.param_body = ttk.Frame(self.inspector, style='Card.TFrame')
+        self.pages = {name: ScrollPage(self.param_body, compact=True)
+                      for name in ('Scan settings','PGM','Profile')}
         scan = self.pages['Scan settings'].body
         pgm = self.pages['PGM'].body
         self.optics_hint = tk.StringVar()
@@ -8820,23 +8838,78 @@ class SX700App:
     def _size_workbench_form(self):
         width = self.main_paned.winfo_width()
         if width > 1 and not getattr(self,'_form_sized',False):
-            self.main_paned.sashpos(0, min(int(self.root.winfo_fpixels('1i')*2.15), width*3//10))
+            inspector_width = min(round(self.root.winfo_fpixels('1i') * 2.15), width * 3 // 10)
+            self.main_paned.sashpos(0, width - inspector_width)
             self._form_sized = True
 
-    def _toggle_design_setup(self):
-        self.param_view.set('PGM' if self.param_view.get() == 'Scan settings' else 'Scan settings')
+    def _build_optics_inspector(self):
+        header = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,7,9,3))
+        header.pack(fill='x')
+        ttk.Label(header, text='Inspector', style='Section.TLabel').pack(anchor='w')
+        self.inspector_title = tk.StringVar(value='Combined')
+        ttk.Label(header, textvariable=self.inspector_title, style='Mono.Card.TLabel',
+                  font=(self.ui_font,13,'bold')).pack(fill='x', pady=(3,0))
+        self.inspector_readout = tk.StringVar()
+        self._workbench_form_note(header,textvariable=self.inspector_readout)
+        self.inspect_beam_button = ttk.Button(header, text='View incident beam',
+            command=lambda: self.output_tabs.select(self.incident_frame))
+        settings = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,4,9,5))
+        settings.pack(fill='x')
+        self.setup_page_buttons = {}
+        for key, title in (('Scan settings','Scan settings'), ('PGM','Mechanical settings'),
+                           ('Profile','RML profile settings')):
+            button = ttk.Button(settings, style='Inspector.Compact.TButton',
+                                command=lambda page=key: self._toggle_design_setup(page))
+            button.pack(fill='x', pady=(0,3))
+            self.setup_page_buttons[key] = (title,button)
+
+    def _toggle_design_setup(self, page):
+        self.param_view.set('' if self.param_view.get() == page else page)
         self._show_parameter_page()
 
     def _show_parameter_page(self):
-        if self.embedded:
-            mechanics = self.param_view.get() == 'PGM'
-            self.setup_title.set('PGM mechanics' if mechanics else 'PGM setup')
-            self.setup_page_button.configure(text='Back to PGM setup' if mechanics else 'Mechanical settings…')
+        current = self.param_view.get()
         for name,page in self.pages.items():
-            if name == self.param_view.get():
+            if name == current:
                 page.pack(fill='both',expand=True)
             else:
                 page.pack_forget()
+        if not current:
+            self.param_body.pack_forget()
+        elif not self.param_body.winfo_manager():
+            self.param_body.pack(fill='both',expand=True)
+        for name, (title,button) in self.setup_page_buttons.items():
+            button.configure(text=('▾  ' if name == current else '▸  ') + title)
+
+    def _sync_optics_inspector(self, index):
+        titles = {1:'Incident beam', 2:'Premirror M2', 3:'Grating', 5:'Combined'}
+        self.inspector_title.set(titles[index])
+        self.design_map_title.set(self.panel_names[index])
+        result = self.result
+        values = result['parameters'] if result else {}
+
+        def display(key):
+            value = values.get(key)
+            if value is not None:
+                return f'{value:g}'
+            variable = self.variables.get(key)
+            return (variable.get().strip() if variable else '') or '—'
+
+        if index == 1:
+            profile = (result['summary'].get('incident_profile') or {}) if result else {}
+            beam = ('Saved RML profile' if profile else f"Uniform beam · {display('beam_height_mm')} mm") if result else self.beam_profile_source.get()
+            readout = beam + '\nGeometrical transmission'
+            self.inspect_beam_button.pack(fill='x', pady=(5,0))
+        else:
+            self.inspect_beam_button.pack_forget()
+            if index == 2:
+                readout = f"Optic length · {display('mirror_length_mm')} mm\nM2 reflectivity"
+            elif index == 3:
+                readout = (f"Line density · {display('groove_density_l_mm')} lines/mm\n"
+                           f"Diffraction order · {display('diffraction_order')}")
+            else:
+                readout = 'Geometry × M2 × Grating'
+        self.inspector_readout.set(readout)
 
     @staticmethod
     def _workbench_form_note(parent, **content):
@@ -9151,13 +9224,12 @@ class SX700App:
             return f"{value:g}"
         return str(value)
 
-    def _build_messplatz_plot_header(self):
-        header = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(14,12,12,6))
-        header.pack(fill='x')
-        main = ttk.Frame(header, style='Mono.Card.TFrame')
+    def _build_optic_plot_header(self):
+        main = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(12,5,8,7))
         main.pack(fill='x')
-        ttk.Label(main, text='MonoDesign', style='Mono.Card.TLabel',
-                  font=(self.ui_font,17,'bold')).pack(side='left')
+        self.design_map_title = tk.StringVar(value='Mirror x grating x geometry')
+        ttk.Label(main, textvariable=self.design_map_title, style='Mono.Card.TLabel',
+                  font=(self.ui_font,11,'bold')).pack(side='left')
         self.design_menu_button = ttk.Menubutton(main, text='Views & tools')
         self.design_menu_button.pack(side='right')
         self.refine_button = ttk.Menubutton(main, text='Refine map…', state='disabled')
@@ -9175,30 +9247,29 @@ class SX700App:
         self.check_map_button = ttk.Button(main, text='Check Map', command=self.check_map, state='disabled')
         self.save_plot_button = ttk.Button(main, text='Export figure…', command=self.save_plot, state='disabled')
         self.export_button = ttk.Button(main, text='Export data…', command=self.export_data, state='disabled')
-        self.design_plot_caption = tk.StringVar(value='PGM · Geometrical limits and optical efficiency')
-        ttk.Label(header, textvariable=self.design_plot_caption, style='Mono.Muted.TLabel').pack(anchor='w')
         self.design_result_caption = tk.StringVar(value='Run Design to calculate the E/c maps.')
         result = ttk.Label(self.right, textvariable=self.design_result_caption, style='Mono.Muted.TLabel',
                            padding=(14,4,12,6))
         result.pack(side='bottom', fill='x')
         self.design_result_tooltip = ToolTip(result, self.design_result_caption.get())
-        self.design_plot_actions = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(14,3,12,7))
-        self.design_plot_actions.pack(fill='x')
 
-    def _build_messplatz_plot_choices(self):
+    def _build_optic_path(self):
         self.design_plot_buttons = {}
-        for index, name in ((5,'Combined'), (3,'Grating'), (2,'M2'), (1,'Geometry')):
+        for column, (index, name) in enumerate((
+                (1,'Incident beam'), (2,'Premirror M2'), (3,'Grating'), (5,'Combined'))):
             panel = self.panel_names[index]
+            self.design_plot_actions.columnconfigure(column,weight=1,uniform='optic')
             button = ttk.Radiobutton(self.design_plot_actions, text=name, value=panel,
-                variable=self.selected_panel, style='HeatView.TRadiobutton', command=self._select_messplatz_map)
-            button.pack(side='left', padx=(0,5))
+                variable=self.selected_panel, style='OpticPath.TRadiobutton', command=self._select_optic_map)
+            button.grid(row=0,column=column,sticky='ew',padx=(0,12 if index != 5 else 0))
+            ToolTip(button, panel)
             self.design_plot_buttons[panel] = button
 
-    def _select_messplatz_map(self):
+    def _select_optic_map(self):
         self.output_tabs.select(self.single_frame)
         self._draw_single()
 
-    def _build_messplatz_plot_menu(self):
+    def _build_optic_plot_menu(self):
         actions = (self.open_result_button, self.check_map_button, self.export_button, self.save_plot_button)
         menu = tk.Menu(self.design_menu_button, tearoff=False)
         self.design_menu_button.configure(menu=menu)
@@ -9207,7 +9278,7 @@ class SX700App:
             ('Incident beam', self.incident_frame), ('Run details', self.details),
         ):
             menu.add_command(label=name, command=lambda target=view: self.output_tabs.select(target))
-        menu.add_command(label='Plot controls', command=self._toggle_messplatz_plot_controls)
+        menu.add_command(label='Plot controls', command=self._toggle_optic_plot_controls)
         menu.add_separator()
         action_items = []
         for button in actions:
@@ -9222,7 +9293,7 @@ class SX700App:
 
         menu.configure(postcommand=update_menu)
 
-    def _toggle_messplatz_plot_controls(self):
+    def _toggle_optic_plot_controls(self):
         self.output_tabs.select(self.single_frame)
         toolbar = self.single_plot.toolbar_frame
         if self.scales_row.winfo_manager():
@@ -9234,7 +9305,7 @@ class SX700App:
 
     def _build_right(self):
         if self.embedded:
-            self._build_messplatz_plot_header()
+            self._build_optic_plot_header()
         else:
             head=ttk.Frame(self.right,style="Mono.Card.TFrame",padding=(18,13,18,9))
             self.results_head = head
@@ -9311,7 +9382,7 @@ class SX700App:
         self.selected_panel=tk.StringVar(value=self.panel_names[-1])
         self.single_panel_names = self._design_panel_names() if self.embedded else self.panel_names[1:]
         if self.embedded:
-            self._build_messplatz_plot_choices()
+            self._build_optic_path()
         else:
             selector = ttk.Frame(single_frame, style="Mono.Card.TFrame", padding=8)
             selector.pack(fill="x")
@@ -9365,17 +9436,16 @@ class SX700App:
 
             self.incident_frame = ttk.Frame(self.output_tabs,style='Mono.Card.TFrame')
             self.output_tabs.add(self.incident_frame,text='Incident beam')
-            self.incident_profile_settings = ttk.Frame(self.incident_frame,style='Mono.Card.TFrame',padding=(10,4))
-            ttk.Label(self.incident_profile_settings,text='Saved profile settings',style='Section.TLabel').pack(anchor='w')
+            profile_page = self.pages['Profile'].body
             for key in ('example_energy_eV','example_c'):
-                self._create_editor(self.incident_profile_settings,PARAMETER_SPECS[key])
-            self._workbench_form_note(self.incident_profile_settings,
-                text='The selected beam profile determines geometric clipping across the map. '
-                     'Use the button below if this RML setting has no saved profile.')
-            self.trace_profile_button = ttk.Button(self.incident_profile_settings,
-                text='Trace RML profile and update design',style='Run.TButton',
+                self._create_editor(profile_page,PARAMETER_SPECS[key])
+            self.trace_profile_button = ttk.Button(profile_page,
+                text='Trace RML profile',style='Run.TButton',
                 command=lambda:self.start_calculation(trace_incident=True))
-            self.trace_profile_button.pack(anchor='w',pady=(4,0))
+            self.trace_profile_button.pack(fill='x',pady=(5,0))
+            ToolTip(self.trace_profile_button,'Trace the incident beam at this reference point and update the design.')
+            self._workbench_form_note(profile_page,
+                text='The reference profile determines geometric clipping across the map.')
             self.incident_figure = Figure(figsize=(7,4.2),layout='constrained')
             self.incident_figure.get_layout_engine().set(rect=(.02,.01,.92,.98))
             self.incident_canvas = WorkbenchFigureCanvasTkAgg(self.incident_figure,master=self.incident_frame)
@@ -9417,7 +9487,7 @@ class SX700App:
             log_bar.configure(command=self.log.yview)
         self.output_tabs.bind("<<NotebookTabChanged>>",self._tab_changed)
         if self.embedded:
-            self._build_messplatz_plot_menu()
+            self._build_optic_plot_menu()
         else:
             self.output_tabs.bind("<Configure>", self._fit_result_tabs, add="+")
             self.root.after_idle(self._fit_result_tabs)
@@ -9818,11 +9888,13 @@ class SX700App:
         if self.embedded:
             self._sync_incident_aperture_widgets()
             show_profile = self.beam_profile_source.get() == 'RML profile'
-            profile_settings = self.incident_profile_settings
-            if show_profile and not profile_settings.winfo_manager():
-                profile_settings.pack(fill='x',before=self.incident_canvas.get_tk_widget())
+            profile_button = self.setup_page_buttons['Profile'][1]
+            if show_profile and not profile_button.winfo_manager():
+                profile_button.pack(fill='x', pady=(0,3))
             elif not show_profile:
-                profile_settings.pack_forget()
+                profile_button.pack_forget()
+                if self.param_view.get() == 'Profile':
+                    self._toggle_design_setup('Profile')
             controls_state = 'disabled' if busy else 'readonly'
             if self.design_grid_detail.get() != 'Precise':
                 shared_detail = self.workbench.scan_grid_detail.get()
@@ -9839,7 +9911,7 @@ class SX700App:
                 self.optics_note.pack_forget()
             if busy and self.busy:
                 if not self.cancel_button.winfo_manager():
-                    self.cancel_button.pack(fill='x', pady=(5,0))
+                    self.cancel_button.pack(side='right', padx=(0,5))
             else:
                 self.cancel_button.pack_forget()
             self.calc_button.configure(state='normal' if self._rml_ready and not busy and not error and not grid_error else 'disabled')
@@ -10307,8 +10379,6 @@ class SX700App:
         self.hint_text.set("Calculation runs in a separate process. You can inspect previous plots or cancel safely.")
         self.calc_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
-        if self.embedded and not self.cancel_button.winfo_manager():
-            self.cancel_button.pack(fill='x', pady=(5,0))
         self._sync_states()
         if not self.embedded:
             self.status_text.set("Starting worker")
@@ -10877,6 +10947,8 @@ class SX700App:
             self.selected_panel.set(self.single_panel_names[-1])
         index = self.panel_names.index(self.selected_panel.get())
         self._sync_single_scale_controls(index)
+        if self.embedded:
+            self._sync_optics_inspector(index)
         if self.result is None:
             self.single_plot.placeholder()
             self._sync_plot_save_state()

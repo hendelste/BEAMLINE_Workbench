@@ -26602,9 +26602,10 @@ def export_heatload_csv(result, item, quantity, resolution, path, *, profile=Non
 
 class BeamlineWorkbench(_WorkbenchAIMixin):
     """Responsive desktop controller with a private, cancellable scan subprocess."""
-    BG, INK, NAVY, BLUE = '#edf2f7', '#213548', '#14314c', '#2453c6'
+    BG, INK, NAVY, BLUE = '#f2f1e9', '#24362d', '#213e30', '#246243'
     TEAL, CORAL, AMBER = '#177268', '#b94860', '#a16b20'
-    WORKSPACE_TABS = ('dashboard', 'rml', 'source', 'energy', 'monodesign', 'heatload', 'history')
+    WORKSPACE_TABS = ('dashboard', 'rml', 'sideview', 'source', 'energy', 'monodesign',
+                      'heatload', 'broadband', 'history')
     EVENT_PREFIX = '@@BEAMLINE_EVENT@@'
     RML_CONTROL_FIELDS = ('grating_line_density_l_mm', 'exit_slit_height_mm')
     SIDEVIEW_SOURCES = ('Current input RML', 'Displayed result RML')
@@ -26620,7 +26621,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     }
     TAB_HELP = {
         'dashboard': ('Choose a saved beamline and variant, or use Choose RML to open a file.',
-                      'Select a task and open its tab. More tools links to the source, schematic and diagnostics.'),
+                      'Select a task and open its tab. Tools gives access to settings and diagnostics.'),
         'rml': ('Use New entry to remember a single RML or group several complete RMLs. '
                 'Choose a saved beamline and variant to change the active input.',
                 'In Schematic, select an element to see its RML parameters. '
@@ -26843,9 +26844,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         style.map('Calc.TButton', background=[('active','#008d8a'),('disabled','#b8cadb')], foreground=[('disabled','white')])
         style.configure('Run.TButton',background=self.BLUE,foreground='white',bordercolor=self.BLUE,
                         lightcolor=self.BLUE,darkcolor=self.BLUE,font=(self.font,10,'bold'),borderwidth=1)
-        style.map('Run.TButton',background=[('disabled','#dce3ed'),('pressed','#0b2c66'),('active','#12387e')],
-                  foreground=[('disabled','#52617a')],
-                  bordercolor=[('disabled','#dce3ed'),('focus','#557bd0')])
+        style.map('Run.TButton',background=[('disabled','#e4e9e3'),('pressed','#163c2a'),('active','#1a4c33')],
+                  foreground=[('disabled','#52665a')],
+                  bordercolor=[('disabled','#e4e9e3'),('focus','#528469')])
         style.configure('Primary.TButton',background=self.BLUE,foreground='white',
                         font=(self.font,10,'bold'),borderwidth=0)
         style.map('Primary.TButton',background=[('disabled','#bcc9d5'),('active','#193e9c')],
@@ -27162,9 +27163,9 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             activity.pack(fill='x', pady=(0,3), before=self._workspace_status_row)
 
     def _build_workspace_header(self):
-        header = tk.Frame(self.root, background=self.NAVY, padx=22, pady=10)
+        header = tk.Frame(self.root, background='white', padx=22, pady=10)
         header.pack(fill='x')
-        tk.Label(header, text='Beamline Workbench', background=self.NAVY, foreground='white',
+        tk.Label(header, text='Beamline Workbench', background='white', foreground=self.NAVY,
                  font=(self.font,13,'bold')).pack(side='left')
         ttk.Button(header, text='Help · F1', command=self._show_tab_help,
                    style='Compact.TButton').pack(side='right', padx=(10,0))
@@ -27174,7 +27175,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._workspace_beamline.set('No beamline selected')
         self._workspace_beamline.bind('<<ComboboxSelected>>', self._workspace_beamline_changed)
         self._workspace_beamline_tip = _WorkbenchTooltip(self._workspace_beamline, 'Choose a saved beamline variant.')
-        tk.Label(header, text='Beamline', background=self.NAVY, foreground='white').pack(
+        tk.Label(header, text='Beamline', background='white', foreground=self.NAVY).pack(
             side='right', padx=(0,8))
         self._workspace_beamline_choices = []
 
@@ -27183,11 +27184,11 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         nav.pack(fill='x', before=self.right_tabs.master)
         self._workspace_nav_items = {}
         for key in (*self.WORKSPACE_TABS, 'tools'):
-            item = tk.Frame(nav, background='white', padx=4)
+            item = tk.Frame(nav, background='white', padx=2)
             if key == 'tools':
                 button = tk.Menubutton(item, text='Tools  ▾', background='white', foreground=self.INK,
-                    activebackground='#eef4fc', activeforeground=self.BLUE, relief='flat',
-                    borderwidth=0, padx=8, pady=7, takefocus=True)
+                    activebackground='#e7efe7', activeforeground=self.BLUE, relief='flat',
+                    borderwidth=0, padx=5, pady=6, takefocus=True)
                 menu = tk.Menu(button, tearoff=False)
                 button.configure(menu=menu)
                 for destination, tab in self.tabs.items():
@@ -27197,8 +27198,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             else:
                 button = tk.Button(item, text=self.right_tabs.tab(self.tabs[key],'text'),
                     command=lambda current=key: self.right_tabs.select(self.tabs[current]),
-                    background='white', foreground=self.INK, activebackground='#eef4fc',
-                    activeforeground=self.BLUE, relief='flat', borderwidth=0, padx=8, pady=7,
+                    background='white', foreground=self.INK, activebackground='#e7efe7',
+                    activeforeground=self.BLUE, relief='flat', borderwidth=0, padx=5, pady=6,
                     highlightthickness=1, highlightbackground='white', highlightcolor=self.BLUE,
                     takefocus=True)
                 button.bind('<Return>', lambda _event, control=button: control.invoke())
@@ -27225,7 +27226,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         tools.configure(text=f'{caption}  ▾')
         for key, (_item, button, accent) in self._workspace_nav_items.items():
             active = key == primary
-            button.configure(foreground=self.NAVY if active else '#4c6073',
+            button.configure(foreground=self.NAVY if active else '#4c6154',
                              font=(self.font,10,'bold' if active else 'normal'))
             accent.configure(background=self.BLUE if active else 'white')
         self._workspace_selected = selected
@@ -27963,11 +27964,18 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         _parameter_help(spectrum_range, 'Show the full spectrum or zoom around the selected harmonic. The dashed line marks its on-axis energy.', caption)
         spectrum_range.bind('<<ComboboxSelected>>',lambda e:self._draw_source())
         for variable in (self.source_caption,self.source_status):
-            label=ttk.Label(result,textvariable=variable,style='Muted.TLabel',wraplength=1000,padding=(11,0,11,3));label.pack(fill='x')
+            # Wrapping follows the available pane width without changing its requested width.
+            label=ttk.Label(result,textvariable=variable,style='Muted.TLabel',width=1,
+                            wraplength=1000,padding=(11,0,11,3));label.pack(fill='x')
             label.bind('<Configure>',lambda event,w=label:w.configure(wraplength=max(200,event.width-24)))
         split=ttk.Panedwindow(result,orient='horizontal',style='Design.TPanedwindow')
         split.pack(fill='both',expand=True)
-        plot=ttk.Frame(split);table=ttk.Frame(split);split.add(plot,weight=3);split.add(table,weight=2)
+        plot = ttk.Frame(split, width=400)
+        table = ttk.Frame(split, width=280)
+        # A rewrapped placeholder or a resized canvas must not move this sash again.
+        for pane, weight in ((plot, 3), (table, 2)):
+            pane.pack_propagate(False)
+            split.add(pane, weight=weight)
         self._source_sash_set=False
         def initial_sash(event):
             if event.width>600 and not self._source_sash_set:
@@ -27984,7 +27992,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         sy=ttk.Scrollbar(body,orient='vertical',command=self.source_table.yview);sx=ttk.Scrollbar(body,orient='horizontal',command=self.source_table.xview)
         self.source_table.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
         self.source_table.grid(row=0,column=0,sticky='nsew');sy.grid(row=0,column=1,sticky='ns');sx.grid(row=1,column=0,sticky='ew')
-        detail=ttk.Label(table,textvariable=self.source_parameter_detail,style='Muted.TLabel',wraplength=340,padding=(8,5),justify='left');detail.pack(fill='x')
+        detail=ttk.Label(table,textvariable=self.source_parameter_detail,style='Muted.TLabel',width=1,
+                         wraplength=340,padding=(8,5),justify='left');detail.pack(fill='x')
         detail.bind('<Configure>',lambda event:detail.configure(wraplength=max(180,event.width-16)))
         def selected(_event):
             keys=self.source_table.selection()
