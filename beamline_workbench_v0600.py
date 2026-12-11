@@ -51,6 +51,7 @@ from beamline_core.thermal_scan import (BRAGG_LOAD_VIEW, POWER_FOOTPRINTS_VIEW, 
                                        create_transient_preview_figure, full_scan_snapshots, prehold_duration, scan_energies,
                                        scan_grid, TProfileThermalHistory, transient_preview_views, transient_stages,
                                        transient_views)
+from beamline_core.beam_guide import clip_envelope_to_surface
 from beamline_core.beam_guide import guide_profile as _layout_guide_profile
 from beamline_core.file_dialogs import ask_directory, ask_open_file, ask_save_file
 from beamline_core.history import (HistorySize, delete_history_result, format_history_size, history_result_sizes,
@@ -11933,7 +11934,81 @@ def _layout_projection(points, transverse):
     return p[:,2]/1000.,p[:,transverse]
 
 
-def _layout_draw_guide(axis,layout,transverse,scope):
+def _layout_pgm_projection_faces(layout, scope):
+    pgm = layout['range_hints_m'].get('pgm')
+    if pgm is None or tuple(scope) != tuple(pgm):
+        return {}
+    components = layout['components']
+    grating_index = next((i for i, optic in enumerate(components) if optic['kind']=='grating'),None)
+    if grating_index is None:
+        return {}
+    return {optic['name']: optic for optic in components[max(0,grating_index-1):grating_index+1]
+            if optic['kind'] in ('mirror','grating') and optic.get('hit_mm') and optic.get('basis')}
+
+
+def _layout_projection_contact(optic, step, transverse, *, at_start):
+    normal = np.asarray(optic['basis']['y'])
+    projected_normal = normal[transverse]
+    incidence = float(normal @ step)
+    if (abs(projected_normal) < max(1.e-9,abs(normal[1-transverse])) or
+            abs(incidence) < 1.e-9 or abs(step[2]) < 1.e-12):
+        return None
+    hit = optic['hit_mm']
+    slope = (step[transverse]-incidence/projected_normal)*1000./step[2]
+    beam_side = math.copysign(1.,incidence/projected_normal * (1 if at_start else -1))
+    return (hit[2]/1000.,hit[transverse]),slope,beam_side,abs(projected_normal/incidence)
+
+
+def _layout_metric_envelope(segment, transverse, scope, faces):
+    """Project the unamplified paraxial width through the reflecting planes."""
+    start = np.asarray(segment['start_mm'])
+    end = np.asarray(segment['end_mm'])
+    length = float(segment['beam_guide']['length_mm'])
+    if length <= 0. or abs(end[2]-start[2]) < 1.e-12:
+        return None
+    step = (end-start)/length
+    limits = sorted((1000.*np.asarray(scope)-start[2])/step[2])
+    extension = [0.,length]
+    planes = []
+    for i, name in enumerate((segment['from'],segment['to'])):
+        if name not in faces:
+            continue
+        contact = _layout_projection_contact(faces[name],step,transverse,at_start=i==0)
+        if contact is not None:
+            station,slope,beam_side,footprint_factor = contact
+            planes.append((station,slope,beam_side))
+            # Extend to the projected ±RMS footprint, then intersect with the face.
+            width = _layout_guide_profile(segment,transverse,[0.,length])['sigma_mm'][i]
+            extension[i] += (1 if i else -1)*float(width)*footprint_factor*(1.+1.e-9)
+    lo, hi = max(limits[0],extension[0]), min(limits[1],extension[1])
+    if hi <= lo:
+        return None
+    middle = np.linspace(max(lo,0.), min(hi,length), 33) if max(lo,0.) < min(hi,length) else []
+    distances = np.unique(np.r_[lo,middle,hi])
+    widths = _layout_guide_profile(segment,transverse,np.clip(distances,0.,length))['sigma_mm']
+    xx, yy = _layout_projection(start+distances[:,None]*step,transverse)
+    vertices = np.column_stack((np.r_[xx,xx[::-1]],np.r_[yy-widths,(yy+widths)[::-1]]))
+    for station, slope, beam_side in planes:
+        vertices = clip_envelope_to_surface(vertices,station,slope,beam_side)
+    return vertices if len(vertices)>=3 else None
+
+
+def _layout_draw_guide(axis,layout,transverse,scope,*,metric_faces=None):
+    if metric_faces:
+        for segment in layout['segments']:
+            if not segment.get('beam_guide'):
+                continue
+            vertices = _layout_metric_envelope(segment,transverse,scope,metric_faces)
+            if vertices is None:
+                continue
+            band = _LayoutPolygon(vertices,closed=True,facecolor='#b4dce9',edgecolor='#2987b8',
+                                  alpha=.75,linewidth=.7,zorder=1.4)
+            band.set_gid('metric-beam-envelope-'+segment['from']+'-'+segment['to'])
+            axis.add_patch(band)
+        if any((patch.get_gid() or '').startswith('metric-beam-envelope-') for patch in axis.patches):
+            axis.text(.01,.025,'RMS guide · true width',transform=axis.transAxes,ha='left',va='bottom',
+                      fontsize=6,color='#397b99',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+        return
     """A continuous-domain fan guide, with optical width changes preserved."""
     profiles=[]
     for segment in layout['segments']:
@@ -12064,16 +12139,37 @@ def _layout_prepare_traced_data(traced_data):
                 notes.append(f'{name}: only {float(effective):.3g} effective weighted rays; RMS diagnostics have low statistics.')
         except (KeyError,TypeError,ValueError,OverflowError):
             notes.append(f'{name}: exported-ray envelope unavailable or insufficient statistics; no replacement guide is drawn.')
-    maximum=max((float(s['density'][key]['values'].max()) for s in prepared['segments']
-                 if s.get('density') is not None for key in ('x','y')),default=0.)
-    if maximum>0:
+    positive_peaks = [float(segment['density'][axis]['values'].max())
+                      for segment in prepared['segments'] if segment.get('density') is not None
+                      for axis in ('x','y')]
+    positive_peaks = [peak for peak in positive_peaks if peak > 0.]
+    if positive_peaks:
         from matplotlib.colors import LogNorm
         from matplotlib import colormaps
-        prepared['_density_norm']=LogNorm(maximum*1.e-5,maximum)
-        cmap=colormaps['turbo'].copy();cmap.set_bad((0,0,0,0));cmap.set_under((0,0,0,0))
-        prepared['_density_cmap']=cmap
+        maximum = max(positive_peaks)
+        # Keep a common absolute scale, including the weakest stored drift.
+        minimum = min(maximum*1.e-5, min(positive_peaks)*.1)
+        prepared['_density_norm'] = LogNorm(minimum,maximum)
+        cmap = colormaps['turbo'].copy()
+        cmap.set_bad((0,0,0,0))
+        cmap.set_under(cmap(0.))
+        prepared['_density_cmap'] = cmap
     else:
         notes.append('This snapshot contains RMS moments only. Select Trace beam again to capture projected intensity histograms.')
+    layout = traced_data.get('layout') or {}
+    pgm = (layout.get('range_hints_m') or {}).get('pgm')
+    if pgm:
+        faces = _layout_pgm_projection_faces(layout,pgm)
+        segments = prepared['segments']
+        for incoming,outgoing in zip(segments,segments[1:]):
+            optic = incoming['to']
+            if optic not in faces or outgoing['from']!=optic:
+                continue
+            before = float(incoming.get('sum_weights') or 0.)
+            after = float(outgoing.get('sum_weights') or 0.)
+            if before>0.:
+                notes.append(f'{optic}: {100.*after/before:.3g}% of incoming weighted flux '
+                             f'continues on the next drift · {before:.3g} → {after:.3g} {weight_unit}.')
     prepared['notes']=list(dict.fromkeys(notes))
     return prepared
 
@@ -12168,7 +12264,7 @@ def _layout_traced_coordinate_formatter(profiles,transverse,gain=1.):
 
 def _layout_draw_density(axis,profile,transverse,gain,norm,cmap,index):
     density=profile['segment'].get('density')
-    if density is None or norm is None:return False
+    if density is None or norm is None:return None
     key='x' if transverse==0 else 'y'
     z=density['z_mm'];ze=density['z_edges_mm'];bounds=density[key]['bin_edges_mm']
     # Interpolate histogram support to mesh vertices only. Each cell colour is
@@ -12185,10 +12281,33 @@ def _layout_draw_density(axis,profile,transverse,gain,norm,cmap,index):
     mesh=axis.pcolormesh(xx,vertices,values,cmap=cmap,norm=norm,shading='flat',
                          edgecolors='none',antialiased=False,zorder=1.4,rasterized=True)
     mesh.set_gid(f'traced-intensity-{index}')
-    return True
+    return mesh
 
 
-def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_reference=True):
+def _layout_traced_surface_clip(axis,segment,faces,transverse):
+    """Clip the display of common-Z bins against the applicable reflecting surfaces."""
+    first,last = np.asarray(segment['centers_mm'])[[0,-1]]
+    drift = last-first
+    distance = float(np.linalg.norm(drift))
+    if distance <= 1.e-12:
+        return None
+    step = drift/distance
+    contacts = [_layout_projection_contact(faces[name],step,transverse,at_start=i==0)
+                for i,name in enumerate((segment['from'],segment['to'])) if name in faces]
+    contacts = [contact for contact in contacts if contact is not None]
+    if not contacts:
+        return None
+    left,right = axis.get_xlim()
+    bottom,top = axis.get_ylim()
+    vertices = np.asarray([(left,bottom),(right,bottom),(right,top),(left,top)])
+    for station,slope,beam_side,_ in contacts:
+        vertices = clip_envelope_to_surface(vertices,station,slope,beam_side)
+    if len(vertices)<3:
+        return None
+    return _LayoutPolygon(vertices,closed=True,transform=axis.transData)
+
+
+def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_reference=True,*,faces=None):
     """Draw measured centroids and a labelled, magnified ±2 RMS envelope."""
     profiles=_layout_traced_profiles(traced_data,transverse,scope)
     width_points=axis.get_position().width*axis.figure.get_figwidth()*72.
@@ -12201,7 +12320,7 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         return
     maximum=max(float(np.max(profile['sigma_mm'])) for profile in profiles)
     span=axis.get_ylim()[1]-axis.get_ylim()[0]
-    gain=max(1.,span*.065/(2.*maximum)) if maximum>1e-15 else 1.
+    gain=max(1.,span*.065/(2.*maximum)) if not faces and maximum>1e-15 else 1.
     axis.format_coord=_layout_traced_coordinate_formatter(profiles,transverse,gain)
     coloured=traced_data.get('_density_norm') is not None
     minima=[]
@@ -12209,17 +12328,25 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         segment=profile['segment'];points=profile['centers_mm']
         xx,yy=_layout_projection(points,transverse)
         half=2.*profile['sigma_mm']*gain
-        density_drawn=_layout_draw_density(axis,profile,transverse,gain,
+        surface = _layout_traced_surface_clip(axis,segment,faces,transverse) if faces else None
+        band = _layout_draw_density(axis,profile,transverse,gain,
             traced_data.get('_density_norm'),traced_data.get('_density_cmap'),index)
+        density_drawn = band is not None
         if not density_drawn:
             band=axis.fill_between(xx,yy-half,yy+half,color='#3297c5',alpha=.20,zorder=1.4)
             band.set_gid(f'traced-rms-band-{index}')
+        if surface is not None:
+            band.set_clip_path(surface)
         for sign in (-1.,1.):
             line,=axis.plot(xx,yy+sign*half,color='#217aa9',alpha=.25 if density_drawn else .85,linewidth=.65,zorder=1.5)
             line.set_gid(f'traced-rms-boundary-{index}')
+            if surface is not None:
+                line.set_clip_path(surface)
         line,=axis.plot(xx,yy,color='#f8fafc' if density_drawn else '#e15385',
                        alpha=.4 if density_drawn else 1.,linewidth=.5 if density_drawn else 1.15,zorder=3.4)
         line.set_gid(f'traced-centroid-{index}')
+        if surface is not None:
+            line.set_clip_path(surface)
         best=int(np.argmin(profile['sigma_mm']))
         minima.append(dict(sigma_mm=float(profile['sigma_mm'][best]),
                            point_mm=points[best],segment=segment,waist=False))
@@ -12293,19 +12420,21 @@ class _LayoutSlitSymbol(_LayoutLine):
         super().draw(renderer)
 
 
-def _layout_draw_optic_symbol(axis,component,transverse,color):
+def _layout_draw_optic_symbol(axis,component,transverse,color,*,outline_only=False):
     """Metric projected active surface, with no screen-space length inflation."""
     outline=component.get('outline_mm') or []
     if not outline:return
     xx,yy=_layout_projection(outline,transverse)
     coordinates=np.column_stack([xx,yy])
-    patch=_LayoutPolygon(coordinates,closed=True,facecolor=color,edgecolor=color,
-                         alpha=.65,linewidth=1.4,zorder=4.2)
+    patch=_LayoutPolygon(coordinates,closed=True,facecolor='none' if outline_only else color,
+                         edgecolor=color,alpha=.82 if outline_only else .65,
+                         linewidth=1.1 if outline_only else 1.4,zorder=4.2)
     patch.set_gid('metric-optic-surface-'+component['name'])
     axis.add_patch(patch)
 
 
-def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,traced_data=None):
+def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,traced_data=None,*,
+                            contact_optic=None):
     colors={'source':'#8b5cf6','mirror':'#4263eb','grating':'#a855b5','crystal':'#b86b18','foil':'#a68a64','slit':'#d99321','aperture':'#64748b','unknown':'#c02626'}
     axis.set_title(title,loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
     axis.set_facecolor('#fbfdff')
@@ -12353,13 +12482,19 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
     span=max(ymax-ymin,.05)
     axis.set_ylim(ymin-span*.30,ymax+span*.36)
     axis.set_xlim(*scope)
-    if traced_data is None:_layout_draw_guide(axis,layout,transverse,scope)
+    metric_faces = _layout_pgm_projection_faces(layout,scope)
+    if (contact_optic is not None and contact_optic['kind'] in ('mirror','grating','crystal')
+            and contact_optic.get('hit_mm') and contact_optic.get('basis')):
+        metric_faces[contact_optic['name']] = contact_optic
+    if traced_data is None:_layout_draw_guide(axis,layout,transverse,scope,metric_faces=metric_faces)
     else:_layout_draw_traced(axis,traced_data,transverse,scope,
             show_legend=not (getattr(axis.figure,'_beamline_compact_layout',False)
-                             and (detail or transverse==0)),show_reference=show_reference)
+                             and (detail or transverse==0)),show_reference=show_reference,faces=metric_faces)
     for c in layout['components']:
         if c['kind'] in ('mirror','grating','crystal'):
-            _layout_draw_optic_symbol(axis,c,transverse,colors[c['kind']])
+            outline_only = (c['name'] in metric_faces and
+                            abs(c['basis']['y'][transverse])<abs(c['basis']['y'][1-transverse]))
+            _layout_draw_optic_symbol(axis,c,transverse,colors[c['kind']],outline_only=outline_only)
         elif c['kind']=='slit' and c.get('position_mm') is not None:
             hit=c.get('hit_mm') or c['position_mm']
             direction=(c.get('incident_direction') or c.get('exit_direction') or
@@ -12380,7 +12515,11 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
         else:row=0
         previous_x=x
         text=c['name'] if detail else str(c['index'])
-        axis.plot([x],[y],marker='o',markersize=3.3,color=colors[c['kind']],zorder=6)
+        contact = c['name'] in metric_faces
+        marker, = axis.plot([x],[y],marker='o',markersize=3.7 if contact else 3.3,
+                           color=colors[c['kind']],markerfacecolor='white' if contact else colors[c['kind']],zorder=6)
+        if contact:
+            marker.set_gid('metric-reflection-point-'+c['name'])
         right_align=detail and x>scope[0]+(scope[1]-scope[0])*.55
         axis.annotate(text,xy=(x,y),xytext=(-4 if right_align else 4,12+row*11),textcoords='offset points',
             fontsize=7 if not detail else 7.5,color='#10233f',ha='right' if right_align else 'left',va='bottom',
@@ -12399,6 +12538,110 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
     else:
         axis.text(.99,.025,f'Transverse scale ×{amplification:.1f}',transform=axis.transAxes,
                   ha='right',va='bottom',fontsize=6.5,color='#64748b',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+
+
+def _layout_align_pgm_top_view(axis,layout,scope,faces):
+    """Rotate the whole projection, including the saved intensity cells."""
+    from matplotlib.transforms import Affine2D
+
+    reference = next(iter(faces.values()))
+    x0, _, z0 = reference['hit_mm']
+    across = np.asarray(reference['basis']['x'])[[0,2]]
+    length = float(np.linalg.norm(across))
+    if length <= 1.e-9:
+        return
+    cosine, minus_sine = across/length
+    if cosine < 0.:
+        cosine, minus_sine = -cosine,-minus_sine
+    if cosine < .1:
+        return
+    sine = -minus_sine
+    frame = Affine2D.from_values(cosine,-1000.*sine,sine/1000.,cosine,
+                                 -cosine*z0/1000.-sine*x0/1000.,sine*z0-cosine*x0)
+    world_format = axis.format_coord
+    inverse = frame.inverted()
+    axis.format_coord = lambda s,x: world_format(*inverse.transform((s,x)))
+    for artist in (*axis.lines,*axis.collections,*axis.patches):
+        if artist.get_transform() == axis.transData:
+            artist.set_transform(frame+axis.transData)
+    for annotation in axis.texts:
+        if getattr(annotation,'xycoords',None)=='data':
+            annotation.xy = tuple(frame.transform(annotation.xy))
+    left,right = (np.asarray(scope)-z0/1000.)/cosine
+    axis.set_xlim(left,right)
+    outlines = [point for optic in faces.values() for point in (optic.get('outline_mm') or [optic['hit_mm']])]
+    zz,xx = _layout_projection(outlines,0)
+    across_mm = frame.transform(np.column_stack((zz,xx)))[:,1]
+    ymin,ymax = float(across_mm.min()),float(across_mm.max())
+    span = max(ymax-ymin,.1)
+    axis.set_ylim(ymin-.23*span,ymax+.33*span)
+    axis.set_title('Top view · PGM coordinates',loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
+    axis.set_xlabel(f'Along PGM from {reference["name"]} [m]',fontsize=8,color='#52657c')
+    axis.set_ylabel('Across PGM [mm]',fontsize=8,color='#52657c')
+    for annotation in axis.texts:
+        if annotation.get_text().startswith('Transverse scale ×'):
+            box=axis.get_position()
+            aspect=box.height*axis.figure.get_figheight()/(box.width*axis.figure.get_figwidth())
+            annotation.set_text(f'Transverse scale ×{1000.*(right-left)*aspect/np.ptp(axis.get_ylim()):.1f}')
+
+
+def _layout_element_scope(component):
+    position = component.get('position_mm')
+    if position is None:
+        return None
+    extent = [point[2]/1000. for point in (component.get('outline_mm') or [position])]
+    low, high = min(extent), max(extent)
+    hit = component.get('hit_mm')
+    if hit is not None:
+        low, high = min(low,hit[2]/1000.),max(high,hit[2]/1000.)
+    pad = max(.035,(high-low)*.25)
+    return low-pad,high+pad
+
+
+def _layout_detail_elements(layout):
+    return {f'{optic["index"]} · {optic["name"]}': optic for optic in layout['components']
+            if optic['kind']!='source' and _layout_element_scope(optic) is not None}
+
+
+def _layout_draw_element_face(axis,optic):
+    dimensions = optic['dimensions']
+    reflecting = optic['kind'] in ('mirror','grating','crystal')
+    aperture = optic['kind'] in ('slit','aperture')
+    width_key = 'opening_width_mm' if optic['kind']=='slit' else 'width_mm'
+    other_key = ('length_mm' if reflecting else
+                 'opening_height_mm' if optic['kind']=='slit' else 'height_mm')
+    width,height = dimensions.get(width_key),dimensions.get(other_key)
+    readout = 'Clear opening' if aperture else 'Active surface'
+    axis.set_title(f'{optic["name"]} · {readout}',loc='left',
+                   fontsize=10,fontweight='bold',color='#10233f',pad=8)
+    if width is None or height is None:
+        axis.set_axis_off()
+        axis.text(.5,.53,'Local dimensions unavailable',transform=axis.transAxes,
+                  ha='center',va='center',color='#52657c')
+        return
+    outline_supported = optic.get('opening_supported' if aperture else 'outline_supported',True)
+    surface = _LayoutRectangle((-width/2.,-height/2.),width,height,facecolor='#e5eef5',
+                               edgecolor='#416888',linestyle='-' if outline_supported else '--')
+    surface.set_gid('local-optic-extent')
+    axis.add_patch(surface)
+    hit = optic.get('local_hit_mm')
+    yy = 2 if reflecting else 1
+    if hit is not None:
+        marker, = axis.plot(hit[0],hit[yy],marker='o',ms=4,color='#008b82',zorder=4)
+        marker.set_gid('local-optic-hit')
+    axis.set_xlim(-max(width*.65,.05,abs(hit[0])*1.15 if hit else 0.),
+                   max(width*.65,.05,abs(hit[0])*1.15 if hit else 0.))
+    axis.set_ylim(-max(height*.65,.02,abs(hit[yy])*1.15 if hit else 0.),
+                   max(height*.65,.02,abs(hit[yy])*1.15 if hit else 0.))
+    axis.set_xlabel('Local X [mm]',fontsize=8,color='#52657c',labelpad=3)
+    axis.set_ylabel('Local Z [mm]' if reflecting else 'Local Y [mm]',fontsize=8,color='#52657c',labelpad=3)
+    axis.tick_params(labelsize=7,colors='#52657c',pad=2)
+    axis.grid(True,color='#dbe5ef',lw=.6)
+    label = f'{width:g} × {height:g} mm'
+    if not outline_supported:
+        label += ' · bounding extents'
+    axis.text(.98,.04,label,transform=axis.transAxes,ha='right',va='bottom',
+              fontsize=6.5,color='#52657c',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
 
 
 def _layout_draw_slit(axis,layout):
@@ -12457,7 +12700,7 @@ def _layout_component_key_lines(layout):
     return lines
 
 
-def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data=None):
+def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data=None,*,detail_element=None):
     """Side/top metric projections, PGM/DCM detail, and the exit-slit gap."""
     figure=Figure(figsize=(10.8,7.8),dpi=100) if figure is None else figure
     figure.clear();figure.set_facecolor('#f4f8fc')
@@ -12481,10 +12724,10 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         tracer='Internal' if trace.get('engine')=='internal' else 'RayUI'
         details=[f'{tracer} · '+(f'projected {unit}/mm' if intensity else 'weighted RMS diagnostics')+
                  ' · '+str(trace.get('optics_mode','')).upper()]
-        for field,label,unit in (('energy_ev','E',' eV'),('cff','c',''),('number_rays','N',' rays')):
+        for field,label,suffix in (('energy_ev','E',' eV'),('cff','c',''),('number_rays','N',' rays')):
             try:
                 value=float(trace[field])
-                if math.isfinite(value):details.append(f'{label} = {value:g}{unit}')
+                if math.isfinite(value):details.append(f'{label} = {value:g}{suffix}')
             except (KeyError,ValueError,TypeError,OverflowError):pass
         caption=' · '.join(details)
     figure.text(.37 if intensity else .5,1.-(30. if compact else 34.)/height_px,caption,ha='center',va='top',
@@ -12503,11 +12746,12 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
     if len(notice_lines)>5:
         notice_lines=notice_lines[:4]+['More geometry notes are available through Geometry notes.']
     generic=('Metric chief axis and active optic surfaces at stored RML centres; short slit line symbols. '
-             'Fan: magnified paraxial guide, not traced spot widths. Longitudinal / transverse scales differ.')
+             'Fan: paraxial RMS guide. Width is true-scale in optic details and labelled where magnified. '+
+             'Longitudinal / transverse scales differ.')
     if trace is not None:
         generic=((f'Colours show projected {unit}/mm, integrated over the other transverse coordinate. '
                  'One common logarithmic scale; display magnification never changes intensity values. '
-                 'Widths magnified as labelled; no Gaussian distribution is assumed. '
+                 'Widths as labelled; bins at reflecting faces are clipped for display. '
                  if intensity else
                  'Traced centroids are metric. Bands show weighted ±2 RMS widths, magnified as labelled. ')+
                  'diamonds: interior free-drift RMS waists. No Gaussian, FWHM or wave-optics assumption. '
@@ -12521,6 +12765,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         generic+=' Beam guide unavailable. '+guide.get('reason','')
     footer_lines=_layout_textwrap.wrap(generic,width=footer_width)+notice_lines
     key_lines=_layout_component_key_lines(layout)
+    bar_space = 25. if intensity else 0.
     if compact:
         # A real GUI canvas can be only 350 px high after controls/toolbars.
         # Keep the scientific projections usable; the full component ledger
@@ -12530,19 +12775,19 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         footer_lines=[('Traced centroids · ±2σ widths as labelled · Diamonds: RMS waists · Statistics: hover · '
                        'Full key: Geometry notes') if trace is not None else
                       ('RML reference · Dipole fan to first element · Trace beam for downstream widths' if dipole_guide else
-                       'RML reference · Magnified paraxial guide · Independent scales · Key/notes: Geometry notes' if guide.get('available') else
+                       'RML reference · RMS guide width is labelled · Independent scales · Key/notes: Geometry notes' if guide.get('available') else
                        'RML reference · Chief axis only · Key/notes: Geometry notes')]
         if intensity:
             footer_lines=[f'Projected {unit}/mm · Common log colour scale · Widths magnified as labelled · Diamonds: RMS waists · Intensity/statistics: hover']
         footer_font=5.5
         grid=figure.add_gridspec(2,2,width_ratios=[2.75,1.22],
-                               left=.075,right=.975,top=1.-62./height_px,bottom=47./height_px,
+                               left=.075,right=.975,top=1.-(62.+bar_space)/height_px,bottom=54./height_px,
                                hspace=.65,wspace=.40)
     else:
         footer_height=(len(footer_lines)+1)*footer_font*figure.dpi/72*1.18
         bottom=max(.09,(footer_height+9)/height_px)
         grid=figure.add_gridspec(3,2,width_ratios=[2.75,1.22],height_ratios=[1.,1.,.72 if height_px<620 else .47],
-                               left=.075,right=.975,top=1.-75./height_px,bottom=bottom,
+                               left=.075,right=.975,top=1.-(75.+bar_space)/height_px,bottom=bottom,
                                hspace=.80 if height_px<620 else .53,wspace=.40)
     side=figure.add_subplot(grid[0,0]);top=figure.add_subplot(grid[1,0])
     pgm=figure.add_subplot(grid[0,1]);slit=figure.add_subplot(grid[1,1])
@@ -12550,10 +12795,21 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
     scope=layout['range_hints_m']['full'] if longitudinal_range is None else longitudinal_range
     if len(scope)!=2 or not all(math.isfinite(float(v)) for v in scope) or scope[1]<=scope[0]:
         raise ValueError('SideView longitudinal range must contain two increasing finite world Z coordinates in metres.')
-    _layout_draw_projection(side,layout,1,scope,'Side view · Z / Y',traced_data=trace)
-    _layout_draw_projection(top,layout,0,scope,'Top view · Z / X',traced_data=trace)
+    _layout_draw_projection(side,layout,1,scope,'Side view · Z / Y',traced_data=trace,
+                            contact_optic=detail_element)
+    _layout_draw_projection(top,layout,0,scope,'Top view · Z / X',traced_data=trace,
+                            contact_optic=detail_element)
     detail=layout['range_hints_m'].get('mono') or layout['range_hints_m'].get('pgm') or layout['range_hints_m'].get('dcm')
-    if detail:
+    if (faces := _layout_pgm_projection_faces(layout,scope)):
+        _layout_align_pgm_top_view(top,layout,scope,faces)
+    if detail_element is not None:
+        incident = detail_element.get('incident_direction')
+        outgoing = detail_element.get('exit_direction')
+        turn = np.asarray(outgoing)-np.asarray(incident) if incident is not None and outgoing is not None else (0.,0.)
+        transverse = int(abs(turn[1])>=abs(turn[0]))
+        _layout_draw_projection(pgm,layout,transverse,scope,f'{detail_element["name"]} · detail',
+                                detail=True,traced_data=trace,contact_optic=detail_element)
+    elif detail:
         mono_type=reference.get('monochromator_type') or ('DCM' if layout['range_hints_m'].get('dcm') else 'PGM')
         detail_transverse=1
         crystal_pair=[c for c in layout['components'] if c['kind']=='crystal' and c.get('position_mm') is not None][:2]
@@ -12585,7 +12841,10 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
                 bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
     else:
         pgm.axis('off');pgm.text(.5,.5,'No PGM / DCM identified in this RML',ha='center',va='center',transform=pgm.transAxes,color='#64748b')
-    _layout_draw_slit(slit,layout)
+    if detail_element is None:
+        _layout_draw_slit(slit,layout)
+    else:
+        _layout_draw_element_face(slit,detail_element)
     if key is not None:
         key.axis('off')
         key.text(0,1.05,'Component key · physical active dimensions · preceding beam distance Δs',fontsize=7.3 if width_px<900 else 8,color='#10233f',weight='bold',transform=key.transAxes)
@@ -12598,7 +12857,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         from matplotlib.cm import ScalarMappable
         cax=figure.add_axes((.77,1.-25./height_px,.19,5./height_px))
         bar=figure.colorbar(ScalarMappable(norm=trace['_density_norm'],cmap=trace['_density_cmap']),
-                           cax=cax,orientation='horizontal')
+                           cax=cax,orientation='horizontal',extend='min')
         bar.set_label(f'Projected {unit}/mm · common log scale',fontsize=5.5,labelpad=2)
         cax.xaxis.set_label_position('top');cax.tick_params(labelsize=5.2,length=2,pad=1)
         cax.set_gid('traced-intensity-colourbar')
@@ -32336,23 +32595,26 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 layout = build_beamline_layout(document,effective_controls=controls,schematic=beam_mode=='Schematic')
                 self._prefill_sideview_trace_inputs(layout)
             ranges = layout.get('range_hints_m') or {}
-            supported = [name for name,key in self.SIDEVIEW_SCOPES.items()
-                         if key=='full' or ranges.get(key) is not None]
+            views = {name:ranges.get(key) for name,key in self.SIDEVIEW_SCOPES.items()
+                     if key=='full' or ranges.get(key) is not None}
+            elements = _layout_detail_elements(layout)
+            views.update((name,_layout_element_scope(optic)) for name,optic in elements.items())
             selected = self.sideview_scope.get()
-            if selected not in supported:
+            if selected not in views:
                 selected = 'Whole beamline'
                 self.sideview_scope.set(selected)
             editor = getattr(self,'sideview_scope_editor',None)
             if editor is not None:
-                editor.configure(values=supported,state='readonly' if len(supported)>1 else 'disabled')
-            view_range = ranges.get(self.SIDEVIEW_SCOPES[selected]) if selected!='Whole beamline' else None
+                editor.configure(values=tuple(views),state='readonly' if len(views)>1 else 'disabled')
+            view_range = views[selected] if selected!='Whole beamline' else None
             canvas=self._sideview_figure()
             if beam_mode=='Schematic':
                 export=dict(layout=layout,longitudinal_range=view_range,view_label=selected if view_range else None)
                 figure=build_schematic_figure(figure=canvas,**export)
                 self._sideview_schematic_export=export
             else:
-                figure=build_sideview_figure(layout,figure=canvas,longitudinal_range=view_range,traced_data=traced_data)
+                figure=build_sideview_figure(layout,figure=canvas,longitudinal_range=view_range,
+                                             traced_data=traced_data,detail_element=elements.get(selected))
             filename = (document.get('summary') or {}).get('filename') or 'RML beamline'
             caption = f'{source} · {filename}'
             if beam_mode=='Schematic':caption += ' · Schematic'

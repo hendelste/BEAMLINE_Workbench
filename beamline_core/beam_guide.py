@@ -33,3 +33,17 @@ def guide_profile(segment, transverse, distances):
     else:
         state = 'diverging'
     return dict(sigma_mm=np.sqrt(variance), waist_mm=waist, state=state)
+
+
+def clip_envelope_to_surface(vertices, station, slope, beam_side):
+    """Clip an envelope polygon to the illuminated half-plane in its projection."""
+    distances = beam_side * (vertices[:,1] - station[1] - slope * (vertices[:,0] - station[0]))
+    result = []
+    for i, current in enumerate(distances):
+        previous = distances[i-1]
+        if (previous < 0.) != (current < 0.):
+            part = previous / (previous-current)
+            result.append(vertices[i-1] + part * (vertices[i]-vertices[i-1]))
+        if current >= 0.:
+            result.append(vertices[i])
+    return np.asarray(result).reshape(-1,2)

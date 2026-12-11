@@ -13,7 +13,7 @@ from matplotlib.path import Path as MarkerPath
 from matplotlib.textpath import TextPath
 from matplotlib.transforms import ScaledTranslation
 
-from .beam_guide import guide_profile
+from .beam_guide import clip_envelope_to_surface, guide_profile
 
 
 _INK = '#142f43'
@@ -225,19 +225,6 @@ def _schematic_surface_angle(component, transverse, before, after, turn):
     return before + (after-before) * (fraction if 0. < fraction < 1. else 0.5)
 
 
-def _clip_envelope_to_surface(vertices, station, slope, beam_side):
-    distances = beam_side * (vertices[:,1] - station[1] - slope * (vertices[:,0] - station[0]))
-    result = []
-    for i, current in enumerate(distances):
-        previous = distances[i-1]
-        if (previous < 0.) != (current < 0.):
-            part = previous / (previous-current)
-            result.append(vertices[i-1] + part * (vertices[i]-vertices[i-1]))
-        if current >= 0.:
-            result.append(vertices[i])
-    return np.asarray(result).reshape(-1,2)
-
-
 def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=False,
                      source_axis=None, dimension_end=False, variable_angles=(), physical_faces=False):
     points = np.asarray([station['point'] for station in stations])
@@ -312,7 +299,7 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
             for end in (i,i+1):
                 if end in faces:
                     _, slope, beam_side = faces[end]
-                    vertices = _clip_envelope_to_surface(vertices,(x[end],y[end]),slope,beam_side)
+                    vertices = clip_envelope_to_surface(vertices,(x[end],y[end]),slope,beam_side)
             if len(vertices) >= 3:
                 band = PolyCollection([vertices],facecolor=_ENVELOPE,edgecolor=_ENVELOPE,
                                       linewidth=.45,alpha=.30,zorder=1.7)
