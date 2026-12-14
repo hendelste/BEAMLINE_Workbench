@@ -316,15 +316,15 @@
     <z>0.9977063076140408</z>
    </param>
    <param id="slopeError" comment="Yes" enabled="T">0</param>
-   <param id="profileKind" comment="Profile-File" enabled="T">0</param>
-   <param id="profileFile" absolute="D:/Nextcloud/Projekte/SoTeXs/Raytrace/Verformung M2/sim_01.txt_rayansys_zx" enabled="T">D:/Nextcloud/Projekte/SoTeXs/Raytrace/Verformung M2/sim_01.txt_rayansys_zx</param>
-   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="T">0</param>
+   <param id="profileKind" comment="no Profile" enabled="T">2</param>
+   <param id="profileFile" absolute="D:/Nextcloud/Projekte/SoTeXs/Raytrace/Verformung M2/sim_01.txt_rayansys_zx" enabled="F">D:/Nextcloud/Projekte/SoTeXs/Raytrace/Verformung M2/sim_01.txt_rayansys_zx</param>
+   <param id="surfaceErrorTreatment" comment="geometric (local slope)" enabled="F">0</param>
    <param id="edgeDiffraction" comment="off" enabled="T">0</param>
-   <param id="slopeErrorSag" unit="sec" enabled="F">0.5</param>
-   <param id="slopeErrorMer" unit="sec" enabled="F">0.05</param>
-   <param id="thermalDistortionAmp" unit="um" enabled="F">0</param>
-   <param id="thermalDistortionSigmaX" unit="um" enabled="F">0</param>
-   <param id="thermalDistortionSigmaZ" unit="um" enabled="F">0</param>
+   <param id="slopeErrorSag" unit="sec" enabled="T">0.5</param>
+   <param id="slopeErrorMer" unit="sec" enabled="T">0.05</param>
+   <param id="thermalDistortionAmp" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaX" unit="um" enabled="T">0</param>
+   <param id="thermalDistortionSigmaZ" unit="um" enabled="T">0</param>
    <param id="cylindricalBowingAmp" unit="um" enabled="F">0</param>
    <param id="cylindricalBowingRadius" unit="km" enabled="F">0</param>
   </object>

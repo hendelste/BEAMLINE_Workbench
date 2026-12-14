@@ -568,15 +568,21 @@ def wavelength_mm(energy_eV):
     return (HC_EV_NM / energy_eV) * 1e-6
 
 
-def solve_alpha_beta(energy_eV, c, p: SX700Parameters):
+def solve_alpha_beta(energy_eV, c, p: SX700Parameters, *, zero_order_theta=None):
     """Return the design convention alpha > 0, beta < 0 (normal angles)."""
     from beamline_core.pgm import grating_grazing_angles
 
     energy = np.asarray(energy_eV,dtype=float)
     with np.errstate(divide='ignore',invalid='ignore'):
         term = np.where(energy>0,p.diffraction_order*wavelength_mm(energy)*p.groove_density_l_mm,np.nan)
-    alpha,beta = grating_grazing_angles(term,c)
-    return np.pi/2.-alpha,beta-np.pi/2.
+    grazing_in,grazing_out = grating_grazing_angles(term,c)
+    alpha,beta = np.pi/2.-grazing_in,grazing_out-np.pi/2.
+    if zero_order_theta is not None:
+        # Parallel reflecting surfaces preserve the horizontal output for m = 0.
+        at_zero_order = np.asarray(c)==1.
+        alpha = np.where(at_zero_order,zero_order_theta,alpha)
+        beta = np.where(at_zero_order,-zero_order_theta,beta)
+    return alpha,beta
 
 
 def _cross2(ax, ay, bx, by):
@@ -770,13 +776,13 @@ def calculate_touch_diff_deg(p: SX700Parameters):
     return calculate_touch_diff_details(p)["value_deg"]
 
 
-def geometry_arrays(energies, c_values, p: SX700Parameters):
+def geometry_arrays(energies, c_values, p: SX700Parameters, *, zero_order_theta=None):
     """
     Vollständig vektorisierte Berechnung des E-c-Arbeitsbereichs.
     """
     E, C = np.meshgrid(energies, c_values)
 
-    alpha, beta = solve_alpha_beta(E, C, p)
+    alpha, beta = solve_alpha_beta(E, C, p, zero_order_theta=zero_order_theta)
     optical = np.isfinite(alpha) & np.isfinite(beta)
 
     theta = 0.5 * (alpha - beta)
@@ -3623,11 +3629,12 @@ def optical_for_state(energy_eV, c, p: SX700Parameters, *, mirror_tables=None, g
 
 
 
-def geometry_for_state(energy_eV, c, p: SX700Parameters):
+def geometry_for_state(energy_eV, c, p: SX700Parameters, *, zero_order_theta=None):
     data = geometry_arrays(
         np.array([float(energy_eV)]),
         np.array([float(c)]),
         p,
+        zero_order_theta=zero_order_theta,
     )
 
     if not data["optical"][0, 0]:
@@ -5119,7 +5126,7 @@ PARAMETER_GROUPS = {
         ("c_min", "c minimum", "float", "", "SX700 branch requires c > 1."),
         ("c_max", "c maximum", "float", "", "Upper end of the c scan."),
         ("n_c", "c plot points", "int", "", "Final vertical output grid, not RCWA nodes."),
-        ("example_energy_eV", "Side-view energy", "float", "eV", "Start value for Side view tab. The live preview uses the Energy/c scan limits and needs no Calc. Also used for the saved dashboard example."),
+        ("example_energy_eV", "Side-view energy", "float", "eV", "Start value for Side view. The live preview covers energies from 30 eV to the scan maximum and needs no Calc. Also used for the saved dashboard example."),
         ("example_c", "Side-view c", "float", "", "Start value for Side view tab. The live preview uses the Energy/c scan limits and needs no Calc. Also used for the saved dashboard example."),
     ],
     "PGM": [
@@ -6455,6 +6462,7 @@ def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, sca
 # The established geometry_arrays/geometry_for_state functions are unchanged.
 # =====================================================================
 SIDEVIEW_GEOMETRY_KEYS = tuple(spec[0] for spec in PARAMETER_GROUPS["PGM"]) + tuple(GEOMETRY_AUTO_FIELDS.values())
+SIDEVIEW_MIN_ENERGY_EV = 30.
 SIDEVIEW_INPUT_KEYS = SIDEVIEW_GEOMETRY_KEYS + (
     "energy_min_eV", "energy_max_eV", "c_min", "c_max",
     "example_energy_eV", "example_c",
@@ -6543,7 +6551,7 @@ def _sideview_ray_class(sm, t, sg, p):
     return "pass"
 
 
-def live_sideview_state(energy_eV, c, p):
+def live_sideview_state(energy_eV, c, p, *, zero_order_theta=None):
     """Exact uniform-beam clipping partition and clearance, independent of RCWA.
 
     The aperture partition is analytic: break the incident height interval at
@@ -6553,10 +6561,12 @@ def live_sideview_state(energy_eV, c, p):
     """
     E, cv = float(energy_eV), float(c)
     base = {"energy_eV": E, "c": cv, "physical": False,
-            "collision": False, "angle_warnings": [], "partitions": []}
-    if not np.isfinite(E) or not np.isfinite(cv) or E <= 0 or cv <= 1:
-        return {**base, "message": "No physical solution: require E > 0 and c > 1."}
-    g = geometry_for_state(E, cv, p)
+            "zero_order": cv == 1., "collision": False, "angle_warnings": [], "partitions": []}
+    if not np.isfinite(E) or not np.isfinite(cv) or E <= 0 or cv < 1:
+        return {**base, "message": "Enter E > 0 and c ≥ 1."}
+    if base["zero_order"] and (zero_order_theta is None or not 0 < zero_order_theta < np.pi/2):
+        return {**base, "message": "Zero order needs a physical reference point to set the premirror angle."}
+    g = geometry_for_state(E, cv, p, zero_order_theta=zero_order_theta)
     if g is None:
         return {**base, "message": "No physical solution of the grating equation."}
     theta, beta = np.deg2rad([g["theta_deg"], g["beta_deg"]])
@@ -6678,11 +6688,11 @@ def _sideview_bounds(points, beam_offset, beam_height):
             (float(low[1]-.16*height),float(high[1]+.28*height)))
 
 
-def sideview_range_limits(p):
-    """Fixed overview of the chosen E/c domain; calculated only on input change."""
+def sideview_range_limits(p, *, zero_order_theta=None):
+    """Fixed overview of the preview's E/c domain."""
     E,C = np.meshgrid(np.geomspace(p.energy_min_eV,p.energy_max_eV,21),
                      np.linspace(p.c_min,p.c_max,21))
-    alpha,beta = solve_alpha_beta(E,C,p)
+    alpha,beta = solve_alpha_beta(E,C,p,zero_order_theta=zero_order_theta)
     theta = (alpha-beta)/2
     dx,dy,ux,uy = _mirror_geometry_from_theta(theta,p)
     gx,gy = -np.sin(beta),np.cos(beta)
@@ -7153,6 +7163,8 @@ class LiveSideViewArtists:
         self._drawing = True
         try:
             self.state = state
+            self.title.set_text("Live side view | Order 0 (specular)" if state["zero_order"]
+                                else "Live side view | Geometry preview")
             self.valid_display = bool(state.get('physical'))
             self._apply_layout()
             if not self.valid_display:
@@ -7331,12 +7343,12 @@ class PlotPane(ttk.Frame if ttk is not None else object):
         self._sync_canvas_pixels()
         return True
 
-    def draw_live_sideview(self, p, energy_eV, c, fit_mode=None):
+    def draw_live_sideview(self, p, energy_eV, c, fit_mode=None, *, zero_order_theta=None):
         new=self._ensure_live_sideview()
-        state=live_sideview_state(energy_eV,c,p)
+        state=live_sideview_state(energy_eV,c,p,zero_order_theta=zero_order_theta)
         ax=self.live_sideview.ax
         if new or fit_mode=="range":
-            xlim,ylim=sideview_range_limits(p)
+            xlim,ylim=sideview_range_limits(p,zero_order_theta=zero_order_theta)
             ax.set_xlim(xlim);ax.set_ylim(ylim);self.toolbar.update()
         elif fit_mode=="current" and state["physical"]:
             points=np.vstack((state["mirror_segment"],state["grating_segment"],
@@ -9531,12 +9543,14 @@ class SX700App:
             ttk.Label(self.side_controls,text=unit,style="Mono.Muted.TLabel",width=3).grid(row=row,column=5,sticky="w")
             question=ttk.Button(self.side_controls,text="?",style="Mono.Help.TButton",width=2)
             question.grid(row=row,column=6,padx=(3,0))
+            limits_help = {
+                "energy": f"The live preview covers {SIDEVIEW_MIN_ENERGY_EV:g} eV to the scan maximum. ",
+                "c": "At c = 1 the grating reflects in order 0. The premirror angle comes from the reference Energy and c. ",
+                "height": "The height slider changes the preview. Calculations use the selected incident beam. ",
+            }
             tip=ToolTip(question,
                         f"LIVE SIDE-VIEW {label.upper()}\n\n"
-                        "Geometry-only preview of the CURRENT parameter inputs. No Calc, Henke files or RCWA required. " +
-                        ("Height range: 0.1 to 10 mm. Start/reset uses PGM > Beam height (default 1 mm). "
-                         "This slider changes ONLY the live preview; Calc still uses PGM > Beam height. "
-                         if key == "height" else "Start and limits come from the Scan tab. ") +
+                        "Geometry preview of the current inputs. " + limits_help[key] +
                         "Drag, type a value and press Enter, or use the mouse wheel/arrow keys. "
                         "Shift = 10x step; Ctrl = 0.1x step; Home/End = range limits. "
                         "Slider changes are temporary: saved calculations and the configured start values are not overwritten.")
@@ -9552,14 +9566,14 @@ class SX700App:
         self.side_reset_button.pack(side="left",padx=(0,6))
         self.side_fit_button=ttk.Button(actions,text="Fit view",command=lambda:self._fit_sideview("current"),style="Mono.Preview.TButton")
         self.side_fit_button.pack(side="left",padx=(0,6))
-        self.side_range_button=ttk.Button(actions,text="Fit scan range",command=lambda:self._fit_sideview("range"),style="Mono.Preview.TButton")
+        self.side_range_button=ttk.Button(actions,text="Fit preview range",command=lambda:self._fit_sideview("range"),style="Mono.Preview.TButton")
         self.side_range_button.pack(side="left",padx=(0,10))
         self.side_lock=tk.BooleanVar(value=True)
         ttk.Checkbutton(actions,text="Lock view while moving",variable=self.side_lock,
                         command=lambda:self._schedule_sideview()).pack(side="left")
         ToolTip(self.side_reset_button,"Restore Energy/c from the Scan inputs and Height from PGM > Beam height (default 1 mm). Values outside their slider ranges are limited with an explicit notice; the input fields and saved results are not changed.")
         ToolTip(self.side_fit_button,"Fit the current physical optics and incident beam. Subsequent motion preserves this view while Lock view is checked.")
-        ToolTip(self.side_range_button,"Fixed overview over the current Energy/c scan domain. Pan and zoom are also available in the Matplotlib toolbar.")
+        ToolTip(self.side_range_button,"Fit the full energy and c range of the live preview. Pan and zoom are also available in the Matplotlib toolbar.")
         self.side_status=tk.Label(self.side_controls,text="Geometry preview is available before Calc.",anchor="w",justify="left",
                                    bg="#f1f6fb",fg="#365571",padx=8,pady=5,font=(self.ui_font,9),wraplength=850)
         self.side_status.grid(row=4,column=0,columnspan=7,sticky="ew")
@@ -9686,7 +9700,8 @@ class SX700App:
             return
         self._side_valid=True;self._side_p=p
         self._side_pending_inputs.clear()
-        self._side_bounds={"energy":(p.energy_min_eV,p.energy_max_eV),"c":(p.c_min,p.c_max),
+        energy_range = SIDEVIEW_MIN_ENERGY_EV,max(SIDEVIEW_MIN_ENERGY_EV,p.energy_max_eV)
+        self._side_bounds={"energy":energy_range,"c":(1.,p.c_max),
                            "height":(0.,max(10.,values['beam_height_mm']))}
         notices=[]
         try:
@@ -9720,16 +9735,19 @@ class SX700App:
         if not visible:
             self._side_dirty=True
             return
-        # Copy parameters: dragging Height must not mutate PGM inputs, saved
-        # result parameters, worker requests or the persistent calculation state.
+        # Use the preview bounds and height without editing the scan inputs.
         from dataclasses import replace
-        p = replace(p, beam_height_mm=self._side_current["height"])
+        p = replace(p, energy_min_eV=energy_range[0], energy_max_eV=energy_range[1],c_min=1.,
+                    beam_height_mm=self._side_current["height"])
         if profile:
             p.incident_profile = profile
         self._side_p = p
         mode=self._side_fit_mode
         if not self.side_lock.get() and mode is None:mode="current"
-        state=self.side_plot.draw_live_sideview(p,self._side_current["energy"],self._side_current["c"],fit_mode=mode)
+        alpha,beta = solve_alpha_beta(values["example_energy_eV"],values["example_c"],p)
+        reference_theta = .5*(alpha-beta)
+        state=self.side_plot.draw_live_sideview(p,self._side_current["energy"],self._side_current["c"],
+                                                fit_mode=mode,zero_order_theta=reference_theta)
         self._side_state=state
         self._side_fit_mode=None;self._side_dirty=False
         if not state["physical"]:
@@ -9764,6 +9782,9 @@ class SX700App:
                               f"d {state['clearance_mm']:.3f} mm | Geometry preview only")
         if notice:
             compact_status += " | " + notice
+        if state['zero_order'] and state['physical']:
+            status = "Order 0 at the reference premirror angle. " + status
+            compact_status = "Order 0 | " + compact_status
         self._side_compact_status = compact_status
         self.side_status.configure(text=compact_status if getattr(self,"_chrome_compact",False) else status,bg=bg,fg=fg)
         self.save_plot_button.configure(state="normal")

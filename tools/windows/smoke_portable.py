@@ -47,6 +47,7 @@ def smoke_test(exe, stage, commit):
     for directory in ('results', 'beamline_results'):
         require(not (data / directory).exists(), f'Unexpected results directory on first launch: {directory}')
     print(run('--portable-check-tk').strip())
+    print(run('--portable-check-misalignment').strip())
 
     def calculate(name, beamline, **options):
         destination = scratch / name

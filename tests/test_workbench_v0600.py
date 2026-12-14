@@ -38,6 +38,33 @@ RML = ROOT / 'files' / 'ELISA_LB_SH.rml'
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_broadband_refine_uses_saved_operating_point_and_increases_sampling(self):
+        rml = ROOT/'files/sotexs_1200_Pt_Az_270_SH.rml'
+        document = workbench.inspect_rml(rml)
+        options = dict(energy_eV='425',c_factor='2.25',current_mA='300',sampling='Standard',
+                       source_setting='Tune at E / harmonic',harmonic='1',front_width_mm='5',
+                       front_height_mm='5',exit_slit_height_mm='0.05')
+        saved = dict(rml_sha256=document['rml_sha256'],sampling='Standard',broadband=[{}],
+                     source={'sample_count':131072})
+        saved['cache_key'] = workbench._heat_cache_key(document,workbench._heat_configuration(document,options))
+        with tempfile.TemporaryDirectory() as output:
+            run = Path(output)/'heatload_test'
+            run.mkdir()
+            (run/'request.json').write_text(json.dumps(dict(cache_key=saved['cache_key'],options=options)),encoding='utf-8')
+            app = SimpleNamespace(_heat_document=document,_heat_result=saved,
+                                  _heat_result_path=Path(output)/'heatload_cache'/'standard.npz',
+                                  _raw_config=lambda:dict(rml_path=str(rml),output_dir=output))
+            app._broadband_saved_options = lambda result:workbench.BeamlineWorkbench._broadband_saved_options(app,result)
+            request,_,stamp = workbench.BeamlineWorkbench._heatload_request(app,refine=True)
+            self.assertEqual(request['options'],dict(options,sampling='Fine'))
+            self.assertNotEqual(stamp,saved['cache_key'])
+            saved['transport_options'] = dict(options,exit_slit_height_mm='0.1')
+            with self.assertRaisesRegex(ValueError,'Restore the original transport inputs'):
+                workbench.BeamlineWorkbench._heatload_request(app,refine=True)
+        self.assertIsNone(workbench._broadband_refinement_level(dict(saved,partial=True)))
+        self.assertIsNone(workbench._broadband_refinement_level(dict(saved,sampling='Fine ×16',
+                                                                    source={'sample_count':8388608})))
+
     def test_plot_annotations_fit_and_recover_after_resizing(self):
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
@@ -169,6 +196,28 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(header,['Harmonic','Energy [eV]','Flux [ph/s]'])
         self.assertEqual([(int(h),float(e),float(f)) for h,e,f in rows],
                          [(1,450.,4.e12),(1,475.,4.3e12),(3,1275.,6.2e12),(3,1300.,6.e12)])
+
+    def test_broadband_footprint_hover_matches_exported_density(self):
+        stream = dict(x_edges=np.array([0.,2.,3.]), y_edges=np.array([0.,2.]),
+                      area=np.array([[4.,2.]]), core=(0.,3.,0.,2.), grating=0, orders=[1,2],
+                      nominal_order=1, map_ph=np.array([[[0.,40.]],[[12.,0.]]]),
+                      map_W=np.array([[[0.,.004]],[[.001,0.]]]),
+                      photon2=np.array([80.,24.]), full_ph=np.array([[40.],[12.]]))
+        stage = dict(name='PG',kind='grating',streams={'Outgoing':stream})
+        result = dict(broadband=[stage],spectrum_edges_eV={'full':[100.,200.]},energy_eV=150.)
+        figure = workbench.create_broadband_figure(result,0,order=2,raw_cells=True)
+        coordinate = figure.axes[0].format_coord
+        self.assertIn('Z = 3 ph/s/mm²',coordinate(1.,1.))
+        self.assertIn('Z = 0 ph/s/mm²',coordinate(2.5,1.))
+        self.assertNotIn('Z = ',coordinate(3.1,1.))
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)/'broadband.txt'
+            export_plot_csv(figure,path,profile='ascii-origin')
+            with path.open(newline='') as handle:
+                rows = list(csv.DictReader(handle,delimiter='\t'))
+            self.assertEqual(float(rows[0]['Footprint intensity [ph/s/mm^2]']),3.)
+            self.assertEqual(float(rows[0]['Photon energy [eV]']),150.)
+            self.assertGreater(float(rows[0]['ph/s/0.1% BW']),0.)
 
     def test_map_csv_keeps_both_values_at_a_shared_harmonic_boundary(self):
         energies=np.array([600.,625.,650.,675.])
@@ -990,7 +1039,7 @@ class WorkbenchTests(unittest.TestCase):
             exact_values=rows,metadata=dict(engine=workbench._SCAN_INTERNAL,mode='SURVEY',
                 partial=True,source_profile=dict(selected_flux=[1.e15,2.e15,3.e15]),
                 ml_survey_focus=dict(bragg_offsets_c=[.1],exact_band_width_points=6)))
-        figure = workbench.create_dashboard_figure(bundle,scale='power',live_scale_state={},
+        figure = workbench.create_dashboard_figure(bundle,scale='power',y_scale='linear',live_scale_state={},
                                                   shared_spots=True)
         axes = {ax.get_gid():ax for ax in figure.axes}
         source = axes['dashboard_source_flux']
@@ -1004,12 +1053,19 @@ class WorkbenchTests(unittest.TestCase):
         self.assertGreaterEqual(guide.norm.vmax,max(peak_values))
         self.assertEqual(axes['colorbar_spot_hor_um']._colorbar.norm.vmax,25.)
         from matplotlib.colors import LogNorm
-        log_overview = workbench.create_dashboard_figure(bundle,scale='log',live_scale_state={})
+        log_overview = workbench.create_dashboard_figure(bundle,scale='log',y_scale='linear',live_scale_state={})
         log_axes = {ax.get_gid():ax for ax in log_overview.axes}
         self.assertIsInstance(log_axes['colorbar_transmission_percent']._colorbar.norm,LogNorm)
         self.assertEqual(log_axes['dashboard_source_flux'].get_ylim(),source.get_ylim())
         self.assertEqual(log_axes['dashboard_source_flux'].get_yscale(),'linear')
         self.assertEqual(log_axes['dashboard_transmission_percent'].get_yscale(),transmission.get_yscale())
+        y_log_overview = workbench.create_dashboard_figure(bundle,scale='power',y_scale='log',live_scale_state={})
+        y_log_axes = {ax.get_gid():ax for ax in y_log_overview.axes}
+        source_log = y_log_axes['dashboard_source_flux']
+        self.assertEqual(source_log.get_yscale(),'log')
+        np.testing.assert_array_equal(source_log.lines[0].get_ydata(),source.lines[0].get_ydata())
+        self.assertEqual(y_log_axes['dashboard_transmission_percent'].get_yscale(),'log')
+        self.assertIsInstance(y_log_axes['colorbar_transmission_percent']._colorbar.norm,type(guide.norm))
 
     def test_live_scan_overviews_show_only_the_six_performance_panels(self):
         energies = np.array([400.,425.,450.])
@@ -1552,6 +1608,25 @@ class WorkbenchTests(unittest.TestCase):
         self.assertNotIn('Dipole',detail_names)
         self.assertFalse(any(text.get_gid()=='schematic-end-offset' for ax in detail.axes[:2] for text in ax.texts))
 
+    def test_home_schematic_reuses_side_projection_with_selectable_elements(self):
+        for filename in ('sotexs_2400_MLtest_SH.rml', 'NAP-LEEM_SH_gaussU.rml'):
+            with self.subTest(filename=filename):
+                document = workbench.inspect_rml(ROOT/'files'/filename)
+                layout = workbench.build_beamline_layout(document, schematic=True)
+                compact, = workbench.build_schematic_figure(layout, compact=True).axes
+                side = workbench.build_schematic_figure(layout).axes[1]
+                labels = [label for label in compact.texts if label.pickable()]
+                icons = [line for line in compact.lines if line.pickable()]
+                indices = [str(component['index']) for component in layout['components']]
+                self.assertEqual([label.get_label() for label in labels], indices)
+                self.assertEqual([icon.get_label() for icon in icons], indices)
+                self.assertEqual([label.get_text().replace('\n', ' ') for label in labels],
+                                 [component['name'].replace('_', ' ') for component in layout['components']])
+                compact_path, side_path = ([line.get_xydata() for line in axis.lines
+                                            if line.get_gid() in ('schematic-beam', 'schematic-reference')]
+                                           for axis in (compact, side))
+                np.testing.assert_allclose(compact_path, side_path)
+
     def test_schematic_preserves_straight_runs_and_projection_occlusion(self):
         layout = workbench.build_beamline_layout(workbench.inspect_rml(ROOT/'files'/'ENERGIZE_SH.rml'),
                                                 schematic=True)
@@ -2011,6 +2086,34 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(profile['newly_sampled'], 4)
         self.assertTrue(any('Continuing with the computed spectrum' in event.get('message','')
                             for event in events))
+
+    def test_nap_source_profile_resolves_harmonic_handoff_and_rejects_spurious_switch(self):
+        rml = ROOT/'files/NAP-LEEM_SH_gaussU.rml'
+        document = workbench.inspect_rml(rml)
+        with tempfile.TemporaryDirectory() as output:
+            cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=8192)
+            jobs,profile = workbench._internal_source_profile_jobs(
+                document,cfg,[270.,280.,530.],[1,3,5],lambda _:None,cancel=lambda:None)
+            self.assertEqual(profile['model'],workbench._INTERNAL_SOURCE_PROFILE_MODEL)
+            self.assertEqual([job.harmonic for job in jobs],[1,3,5])
+            self.assertTrue(any(curve['harmonic']==1 and 280. in curve['energies']
+                                for curve in profile['harmonic_overlap_curves']))
+            from matplotlib.figure import Figure
+            axis = Figure().add_subplot()
+            flux = np.array([job.source_flux for job in jobs])
+            profile['selected_flux'] = flux.tolist()
+            section = dict(energies=np.array([270.,280.,530.]),harmonic=np.array([1,3,5]),c_value=2.25,
+                           fields={'source_flux':flux},exact_mask=np.zeros(3,dtype=bool))
+            workbench._curve_panel(axis,{'metadata':{'source_profile':profile,
+                'source_flux_model':'Internal detailed radiation packets'}},section,'source_flux','linear',
+                show_trace_points=False)
+            self.assertTrue(any(line.get_linestyle()=='--' and 280. in line.get_xdata()
+                                for line in axis.lines))
+            # Independent 524,288-packet angular estimate at 530 eV, H5.
+            self.assertAlmostEqual(jobs[-1].source_flux/2.44607e15,1.,delta=.06)
+            cached,_ = workbench._internal_source_profile_jobs(
+                document,cfg,[530.],[1,3,5],lambda _:None,cancel=lambda:None)
+            self.assertEqual(cached,jobs[-1:])
 
     def test_internal_plan_reads_cache_without_modifying_it(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,7 +14,7 @@ from beamline_core.map_refinement import (
 )
 from beamline_core.mono_design import (
     SX700App, SX700Parameters, _calculate_pgm_design, _configure_c_axis, geometry_arrays,
-    reachable_energy_intervals, solve_alpha_beta,
+    live_sideview_state, reachable_energy_intervals, solve_alpha_beta,
 )
 from beamline_core.mono_design_grid import (
     apply_checked_refinement, apply_design_refinement, checked_refinement_patches, design_check_points,
@@ -27,6 +27,23 @@ from beamline_core.pgm import grating_grazing_angles
 
 
 class MonoDesignTests(unittest.TestCase):
+    def test_sideview_zero_order_preserves_reference_mirror_angle(self):
+        p = SX700Parameters()
+        alpha,beta = solve_alpha_beta(1000.,2.25,p)
+        theta = .5*(alpha-beta)
+        low = live_sideview_state(30.,1.,p,zero_order_theta=theta)
+        high = live_sideview_state(5000.,1.,p,zero_order_theta=theta)
+        self.assertTrue(low['physical'] and low['zero_order'])
+        self.assertAlmostEqual(low['theta_deg'],math.degrees(theta))
+        self.assertAlmostEqual(low['alpha_deg'],-low['beta_deg'])
+        np.testing.assert_array_equal(low['grating_segment'],high['grating_segment'])
+        direction, surface = low['reflected_direction'],low['grating_unit']
+        np.testing.assert_allclose(2*(direction @ surface)*surface-direction,[1.,0.],atol=1.e-14)
+        self.assertFalse(geometry_arrays([30.],[1.],p)['optical'][0,0])
+        order = live_sideview_state(30.,2.25,p,zero_order_theta=theta)
+        self.assertTrue(order['physical'])
+        self.assertFalse(order['zero_order'])
+
     def test_precise_grid_subdivides_both_axes_and_retains_shared_points(self):
         source_e = np.array([450., 473., 484., 489.])
         source_c = np.array([1.5, 1.53, 1.546, 1.55])

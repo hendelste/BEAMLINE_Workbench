@@ -78,6 +78,81 @@ def check_tk():
     print('Tk and Matplotlib canvas initialized.')
 
 
+def check_misalignment():
+    import time
+    import tkinter as tk
+
+    import numpy as np
+    import beamline_workbench_v0600 as workbench
+
+    data = Path(os.environ[DATA_ENV])
+    path = data / 'files' / 'NAP-LEEM_SH_gaussU.rml'
+    root = tk.Tk()
+    root.withdraw()
+    errors = []
+    root.report_callback_exception = lambda _type, value, _traceback: errors.append(value)
+
+    def wait_for(ready):
+        deadline = time.monotonic() + 45.
+        while time.monotonic() < deadline:
+            root.update()
+            if errors:
+                raise RuntimeError('Misalignment widget callback failed.') from errors[0]
+            if ready():
+                return
+            time.sleep(.01)
+        raise RuntimeError(f'Misalignment did not finish. {tab.note.get()}')
+
+    try:
+        with tempfile.TemporaryDirectory(dir=data, prefix='misalignment-check-') as scratch:
+            os.environ['BEAMLINE_WORKBENCH_SETTINGS'] = str(Path(scratch) / 'settings.json')
+            config = dict(workbench.DEFAULT_CONFIG, rml_path=str(path), output_dir=scratch,
+                          front_width_mm=.4, front_height_mm=.3)
+            app = workbench.BeamlineWorkbench(root, config)
+            app.right_tabs.select(app.tabs['misalignment'])
+            tab = app._misalignment_tab
+            tab.refresh()
+            aperture = next(i for i, (_, name) in enumerate(tab.observations) if name == 'AU1')
+            tab.observation_choice.current(aperture)
+            tab.observation_changed()
+            wait_for(lambda: tab.prepared is not None and tab.job is None)
+            tab.select(tab.observations[aperture][0]-1)
+            tab.editors[0].set('0.12')
+            tab.editors[1].set('-0.07')
+
+            def transmission():
+                plot = tab.footprint_plot
+                percentages = []
+                for axis, hits, passed, clipped in zip(plot.axes, plot.hits, plot.accepted, plot.clipped):
+                    x, y = hits[:, :2].T
+                    outside_x, outside_y = abs(x) > .2, abs(y) > .15
+                    if not (np.any(outside_x & ~outside_y) and np.any(outside_y & ~outside_x)):
+                        raise RuntimeError('The test aperture did not clip along both axes.')
+                    np.testing.assert_array_equal(passed, ~(outside_x | outside_y))
+                    np.testing.assert_array_equal(clipped.get_offsets(), hits[~passed, :2]*1000.)
+                    percent = 100.*hits[passed, 2].sum()/hits[:, 2].sum()
+                    if axis.get_title(loc='right') != f'Transmitted {percent:.4g}%':
+                        raise RuntimeError('The footprint did not display the weighted transmitted flux.')
+                    percentages.append(percent)
+                return percentages
+
+            tab.view.set('Preview incident')
+            tab.show_view()
+            wait_for(lambda: tab.footprint_plot.has_data and tab.preview_timer is None)
+            preview = transmission()
+            tab.view.set('Precise incident')
+            tab.show_view()
+            tab.trace_button.invoke()
+            wait_for(lambda: tab.precise_result is not None and tab.footprint_plot.has_data and tab.preview_timer is None)
+            precise = transmission()
+            np.testing.assert_allclose(preview, precise, rtol=.01)
+            if abs(precise[0]-precise[1]) <= .01:
+                raise RuntimeError('Moving the aperture did not change its transmission.')
+    finally:
+        root.destroy()
+    print(f'Misalignment preview and precise aperture clipping passed ({precise[0]:.4g}% / {precise[1]:.4g}%).')
+
+
 if __name__ == '__main__':
     multiprocessing.freeze_support()
     for stream in (sys.stdout, sys.stderr):
@@ -95,6 +170,8 @@ if __name__ == '__main__':
 
     if sys.argv[1:] == ['--portable-check-tk']:
         check_tk()
+    elif sys.argv[1:] == ['--portable-check-misalignment']:
+        check_misalignment()
     else:
         from beamline_workbench_v0600 import main
 
