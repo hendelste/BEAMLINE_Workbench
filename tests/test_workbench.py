@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import beamline_workbench as workbench
+from beamline_core import workbench_gui as desktop
+from beamline_core import workbench_engine as workbench
 from beamline_core.cooling import (_prepare_thermoelasticity, _surface_triangles, _temperature_from_potential,
                                   create_cooling_figure)
 from beamline_core.csv_export import csv_table
@@ -54,13 +55,13 @@ class WorkbenchTests(unittest.TestCase):
             app = SimpleNamespace(_heat_document=document,_heat_result=saved,
                                   _heat_result_path=Path(output)/'heatload_cache'/'standard.npz',
                                   _raw_config=lambda:dict(rml_path=str(rml),output_dir=output))
-            app._broadband_saved_options = lambda result:workbench.BeamlineWorkbench._broadband_saved_options(app,result)
-            request,_,stamp = workbench.BeamlineWorkbench._heatload_request(app,refine=True)
+            app._broadband_saved_options = lambda result:desktop.BeamlineWorkbench._broadband_saved_options(app,result)
+            request,_,stamp = desktop.BeamlineWorkbench._heatload_request(app,refine=True)
             self.assertEqual(request['options'],dict(options,sampling='Fine'))
             self.assertNotEqual(stamp,saved['cache_key'])
             saved['transport_options'] = dict(options,exit_slit_height_mm='0.1')
             with self.assertRaisesRegex(ValueError,'Restore the original transport inputs'):
-                workbench.BeamlineWorkbench._heatload_request(app,refine=True)
+                desktop.BeamlineWorkbench._heatload_request(app,refine=True)
         self.assertIsNone(workbench._broadband_refinement_level(dict(saved,partial=True)))
         self.assertIsNone(workbench._broadband_refinement_level(dict(saved,sampling='Fine ×16',
                                                                     source={'sample_count':8388608})))
@@ -338,7 +339,7 @@ class WorkbenchTests(unittest.TestCase):
                          [[3.,402.,18.,15.],[3.,407.,21.,17.]])
 
     def test_export_button_uses_the_selected_c_cross_section(self):
-        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui = object.__new__(desktop.BeamlineWorkbench)
         gui.result = {'metadata':{}}
         gui._energy_result_view = SimpleNamespace(get=lambda:'map')
         gui.scan_views = {'map':SimpleNamespace(get=lambda:workbench._TRANSMISSION_C_VIEW)}
@@ -352,7 +353,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(calls[0][1],'transmission_vs_c_4000eV_H7.txt')
 
     def test_ascii_export_dialog_uses_txt_and_returns_the_selected_decimal_format(self):
-        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui = object.__new__(desktop.BeamlineWorkbench)
         gui.root = None
 
         def string_var(*, master, value):
@@ -369,13 +370,13 @@ class WorkbenchTests(unittest.TestCase):
             options['typevariable'].set(options['filetypes'][1][0])
             return 'photon_flux_at_sample.txt'
 
-        with (patch.object(workbench,'tk',SimpleNamespace(StringVar=string_var),create=True),
-              patch.object(workbench,'ask_save_file',side_effect=choose_file)):
+        with (patch.object(desktop,'tk',SimpleNamespace(StringVar=string_var),create=True),
+              patch.object(desktop,'ask_save_file',side_effect=choose_file)):
             path,profile = gui._ask_ascii_export('Export current plot','photon_flux_at_sample.csv')
         self.assertEqual((path,profile),('photon_flux_at_sample.txt','ascii-origin'))
 
     def test_stage_remaining_uses_cumulative_progress_through_a_worker_burst(self):
-        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui = object.__new__(desktop.BeamlineWorkbench)
         gui._reset_stage_eta()
         shown = []
         gui.remaining = SimpleNamespace(set=shown.append)
@@ -393,7 +394,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(shown[-1],'Stage remaining  0:00:00')
 
     def test_point_comparison_eta_survives_status_messages_and_counts_down(self):
-        gui = object.__new__(workbench.BeamlineWorkbench)
+        gui = object.__new__(desktop.BeamlineWorkbench)
         gui._reset_stage_eta()
         shown = []
         gui.remaining = SimpleNamespace(set=shown.append)
@@ -1307,17 +1308,17 @@ class WorkbenchTests(unittest.TestCase):
     def test_heatload_dialog_stays_on_the_buttons_monitor(self):
         bounds=(-1600,-180,0,720)
         anchor=(-460,660,-340,695)
-        x,y=workbench._workbench_dialog_position(anchor,350,260,bounds)
+        x,y=desktop._workbench_dialog_position(anchor,350,260,bounds)
         self.assertEqual((x,y),(-460,392))
-        self.assertEqual(workbench._workbench_dialog_position((-200,40,-80,70),350,260,bounds),
+        self.assertEqual(desktop._workbench_dialog_position((-200,40,-80,70),350,260,bounds),
                          (-358,78))
         button=SimpleNamespace(winfo_rootx=lambda:-460,winfo_rooty=lambda:660,
                                winfo_width=lambda:120,winfo_height=lambda:35)
         popup=SimpleNamespace(update_idletasks=lambda:None,winfo_reqwidth=lambda:338,winfo_reqheight=lambda:220,
                               deiconify=lambda:None,grab_set=lambda:None)
-        with patch.object(workbench,'_workbench_tooltip_bounds',return_value=bounds) as monitor, \
-                patch.object(workbench,'_set_workbench_window_position') as place:
-            workbench._show_workbench_anchored_dialog(popup,button)
+        with patch.object(desktop,'_workbench_tooltip_bounds',return_value=bounds) as monitor, \
+                patch.object(desktop,'_set_workbench_window_position') as place:
+            desktop._show_workbench_anchored_dialog(popup,button)
         monitor.assert_called_once_with(button,(-400,677))
         place.assert_called_once_with(popup,-460,392)
 
@@ -1382,7 +1383,7 @@ class WorkbenchTests(unittest.TestCase):
             scan_grid(dict(settings,prehold_s=-1.))
 
     def test_optic_geometry_settings_follow_the_rml_path_and_optic_uuid(self):
-        wb = workbench.BeamlineWorkbench
+        wb = desktop.BeamlineWorkbench
         document = dict(summary={'path':str(RML)},rml_sha256='revision-one',
                         components=[dict(type='Plane Mirror',name='M2',attributes={'uuid':'m2'})])
         profile = dict(kind='cuboid',width_mm=40.,length_mm=100.,height_mm=25.)
@@ -1398,7 +1399,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(wb._optic_profiles(owner,copied,[0]),{})
 
     def test_grouped_optics_reuse_and_share_geometry_by_uuid(self):
-        wb = workbench.BeamlineWorkbench
+        wb = desktop.BeamlineWorkbench
         files = ROOT/'files'
         pgm = workbench.inspect_rml(files/'sotexs_1200_Pt_Az_270_SH.rml')
         ml = workbench.inspect_rml(files/'sotexs_2400_MLtest_SH.rml')
@@ -1572,7 +1573,7 @@ class WorkbenchTests(unittest.TestCase):
     def test_schematic_keeps_rml_optics_and_physical_path_lengths(self):
         document = workbench.inspect_rml(ROOT/'files'/'ENERGIZE_SH.rml')
         layout = workbench.build_beamline_layout(document,schematic=True)
-        figure = workbench.build_schematic_figure(layout)
+        figure = desktop.build_schematic_figure(layout)
         self.assertEqual(len(figure.axes),3)
         for projection in figure.axes[:2]:
             symbols = [line.get_gid() for line in projection.lines if (line.get_gid() or '').startswith('schematic-symbol-')]
@@ -1601,7 +1602,7 @@ class WorkbenchTests(unittest.TestCase):
             np.testing.assert_allclose(source_axis.get_xdata(),[0.,1.])
             self.assertEqual([text.get_text() for text in projection.texts
                               if text.get_gid()=='schematic-end-offset'],[offset])
-        detail = workbench.build_schematic_figure(layout,longitudinal_range=layout['range_hints_m']['pgm'])
+        detail = desktop.build_schematic_figure(layout,longitudinal_range=layout['range_hints_m']['pgm'])
         detail_names = [text.get_text() for text in detail.axes[0].texts]
         self.assertIn('Plane Mirror',detail_names)
         self.assertIn('Plane Grating',detail_names)
@@ -1613,8 +1614,8 @@ class WorkbenchTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 document = workbench.inspect_rml(ROOT/'files'/filename)
                 layout = workbench.build_beamline_layout(document, schematic=True)
-                compact, = workbench.build_schematic_figure(layout, compact=True).axes
-                side = workbench.build_schematic_figure(layout).axes[1]
+                compact, = desktop.build_schematic_figure(layout, compact=True).axes
+                side = desktop.build_schematic_figure(layout).axes[1]
                 labels = [label for label in compact.texts if label.pickable()]
                 icons = [line for line in compact.lines if line.pickable()]
                 indices = [str(component['index']) for component in layout['components']]
@@ -1637,7 +1638,7 @@ class WorkbenchTests(unittest.TestCase):
         def lines(axis, gid):
             return [line for line in axis.lines if (line.get_gid() or '').startswith(gid)]
 
-        top, side, _ = workbench.build_schematic_figure(layout).axes
+        top, side, _ = desktop.build_schematic_figure(layout).axes
         names_by_id = {str(component['index']):component['name'] for component in layout['components']}
         def angle_labels(axis):
             return {names_by_id[label.get_gid().removeprefix('schematic-angle-')]:label.get_text()
@@ -1673,7 +1674,7 @@ class WorkbenchTests(unittest.TestCase):
             for key in ('incident_direction','exit_direction','hit_mm','position_mm'):
                 if component.get(key) is not None:
                     component[key][0] *= -1
-        opposite_top, opposite, _ = workbench.build_schematic_figure(layout).axes
+        opposite_top, opposite, _ = desktop.build_schematic_figure(layout).axes
         self.assertGreater(lines(opposite,'schematic-symbol-')[components['Cylinder']].get_zorder(),
                            lines(opposite,'schematic-beam')[0].get_zorder())
         self.assertLess(display_offset(opposite_top,lines(opposite_top,'schematic-symbol-')[components['Toroid']])[1],0.)
@@ -1685,7 +1686,7 @@ class WorkbenchTests(unittest.TestCase):
         layout = workbench.build_beamline_layout(document,schematic=True)
         bounds = layout['range_hints_m']['pgm']
         stations = _schematic_stations(layout,bounds)
-        axis = workbench.build_schematic_figure(layout,longitudinal_range=bounds).axes[1]
+        axis = desktop.build_schematic_figure(layout,longitudinal_range=bounds).axes[1]
         symbols = [line for line in axis.lines if (line.get_gid() or '').startswith('schematic-symbol-')]
         beams = [line for line in axis.lines if line.get_gid()=='schematic-beam']
         bands = [band for band in axis.collections if band.get_gid()=='schematic-envelope']
@@ -1826,7 +1827,7 @@ class WorkbenchTests(unittest.TestCase):
         fem = dict(grid_x_mm=x,grid_y_mm=z,displacement_m=displacement)
         with tempfile.TemporaryDirectory() as output:
             path = Path(output)/'mirror.txt_rayansys_zx'
-            workbench.export_rayui_surface(path,*workbench._thermal_face_height(fem,('plane',)))
+            desktop.export_rayui_surface(path,*workbench._thermal_face_height(fem,('plane',)))
             data = path.read_bytes()
             self.assertEqual(data.count(b'\r\n'),1+150*150)
             self.assertEqual(len(data.splitlines()[0]),48)
@@ -1990,7 +1991,7 @@ class WorkbenchTests(unittest.TestCase):
                 beamline={'summary':{'filename':original.name},
                           'rml_sha256':hashlib.sha256(archived.read_bytes()).hexdigest()},
             )
-            workbench_app = object.__new__(workbench.BeamlineWorkbench)
+            workbench_app = object.__new__(desktop.BeamlineWorkbench)
             workbench_app.variables = {
                 'rml_path':unittest.mock.Mock(),
                 'diode_dir':unittest.mock.Mock(),
@@ -2018,7 +2019,7 @@ class WorkbenchTests(unittest.TestCase):
             workbench_app._load_rml.assert_not_called()
 
             workbench.attach_result_rml(metadata, original, b'saved revision')
-            restored = workbench.find_result_rml(metadata,result_path,original,root/'examples',
+            restored = desktop.find_result_rml(metadata,result_path,original,root/'examples',
                                                   snapshot_directory=root/'rml_revisions')
             self.assertEqual(restored.read_bytes(), b'saved revision')
             self.assertEqual(restored.name, original.name)
@@ -2027,28 +2028,28 @@ class WorkbenchTests(unittest.TestCase):
     def test_configuration_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / 'settings.json'
-            workbench.save_config(file, {'rml_path': RML, 'harmonics': '7,3,3'})
-            self.assertEqual(workbench.load_config(file)['harmonics'], [3, 7])
+            desktop.save_config(file, {'rml_path': RML, 'harmonics': '7,3,3'})
+            self.assertEqual(desktop.load_config(file)['harmonics'], [3, 7])
             self.assertEqual(json.loads(file.read_text())['application'], workbench.SCRIPT_VERSION)
             file.write_text('[]')
             with self.assertRaisesRegex(ValueError, 'JSON object'):
-                workbench.load_config(file)
+                desktop.load_config(file)
 
     def test_c_range_uses_decimal_steps_and_saves_as_an_ordinary_list(self):
-        values = workbench.c_factors_from_range('1,1','6.5','0.2',energy_points=183)
+        values = desktop.c_factors_from_range('1,1','6.5','0.2',energy_points=183)
         self.assertEqual((len(values),values[0],values[-1]),(28,1.1,6.5))
-        self.assertEqual(workbench.c_factors_from_range('1.1','1.75','0.2'),[1.1,1.3,1.5,1.7])
-        self.assertEqual(workbench.c_factors_from_range('1.1','1,75','0.2',include_stop=True),
+        self.assertEqual(desktop.c_factors_from_range('1.1','1.75','0.2'),[1.1,1.3,1.5,1.7])
+        self.assertEqual(desktop.c_factors_from_range('1.1','1,75','0.2',include_stop=True),
                          [1.1,1.3,1.5,1.7,1.75])
         with tempfile.TemporaryDirectory() as output:
             path = Path(output)/'settings.json'
-            workbench.save_config(path,{'rml_path':RML,'c_values':values})
-            self.assertEqual(workbench.load_config(path)['c_values'],values)
+            desktop.save_config(path,{'rml_path':RML,'c_values':values})
+            self.assertEqual(desktop.load_config(path)['c_values'],values)
         for invalid in [('1','2','.2'),('2','1.5','.2'),('1.1','2','0'),('nan','2','.2')]:
             with self.assertRaises(ValueError):
-                workbench.c_factors_from_range(*invalid)
+                desktop.c_factors_from_range(*invalid)
         with self.assertRaisesRegex(ValueError,'two million'):
-            workbench.c_factors_from_range('1.1','10','0.000001',energy_points=183)
+            desktop.c_factors_from_range('1.1','10','0.000001',energy_points=183)
 
     def test_result_round_trip_and_cursor(self):
         with tempfile.TemporaryDirectory() as tmp:

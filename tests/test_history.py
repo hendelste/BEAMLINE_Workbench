@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-import beamline_workbench as workbench
+from beamline_core import workbench_gui as desktop
+from beamline_core import workbench_engine as workbench
 from beamline_core.history import (HistorySize, delete_history_result, format_history_size, history_result_sizes,
                                    history_rml_document, index_history, measure_history_targets,
                                    plan_history_deletion, plan_history_deletions)
@@ -29,7 +30,7 @@ class HistoryDeletionTests(unittest.TestCase):
         return next(entry for entry in index_history(self.root)[0] if entry.path == path)
 
     def _history_app(self, *entries):
-        app = object.__new__(workbench.BeamlineWorkbench)
+        app = object.__new__(desktop.BeamlineWorkbench)
         app.busy = app._cooling_running = False
         app._history_pending = None
         app._heat_document = None
@@ -211,7 +212,7 @@ class HistoryDeletionTests(unittest.TestCase):
         stored = dict(thermal_comparison=True, transient_scan=dict(settings=dict(mode='full')),
                       effective_controls=dict(effective=dict(front_aperture=dict(name='AU1', width_mm=3.9, height_mm=1.7),
                                                              exit_slit_height_mm=.05)))
-        rml = Path(workbench.__file__).resolve().parent / 'files' / 'NAP-LEEM_SH_gaussU.rml'
+        rml = Path(__file__).resolve().parents[1] / 'files' / 'NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(rml)
         default = workbench._heat_controls(document,{})['effective']['front_aperture']
         legacy = dict(thermal_comparison=True, beamline=document, config=dict(exit_slit_height_mm=0.))
@@ -284,7 +285,7 @@ class HistoryDeletionTests(unittest.TestCase):
         first = self._scan(self.root / 'beamline_SOTEXS_precision_accurate.npz')
         second = self._scan(self.root / 'beamline_ELISA_precision_accurate.npz')
         app = self._history_app(first, second)
-        with patch.object(workbench, 'messagebox', Mock(), create=True) as messages:
+        with patch.object(desktop, 'messagebox', Mock(), create=True) as messages:
             messages.askyesno.return_value = False
             app._delete_history_entry()
         self.assertTrue(first.path.exists())
@@ -301,7 +302,7 @@ class HistoryDeletionTests(unittest.TestCase):
             entries.append(self._scan(run / 'beamline_SOTEXS_precision_accurate.npz'))
         app = self._history_app(*entries)
         amount = format_history_size(measure_history_targets([entry.path.parent for entry in entries]))
-        with patch.object(workbench, 'messagebox', Mock(), create=True) as messages:
+        with patch.object(desktop, 'messagebox', Mock(), create=True) as messages:
             messages.askyesno.return_value = True
             app._delete_history_entry()
         messages.askyesno.assert_called_once()

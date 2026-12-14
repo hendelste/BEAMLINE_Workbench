@@ -72,6 +72,15 @@ def smoke_test(exe, stage, commit):
         require(archive['exact_mask'].sum() == 3, 'Expected exactly three traced energy points.')
     require(any(event.get('pool_size') == 2 for event in events), 'The scan did not start two workers.')
     print('Internal spectral scan finished with two workers.')
+    design = scratch / 'design'
+    design.mkdir()
+    request = design / 'request.json'
+    request.write_text(json.dumps(dict(parameters={}, optics_source='Geometry only', grid_detail='Quick',
+                                      scan_grid=dict(energy_eV=[400., 425., 450.], c=[2., 2.25, 2.5]))),
+                       encoding='utf-8')
+    run('--pgm-worker', request)
+    require((design / 'results.npz').is_file(), 'The packaged MonoDesign worker did not save its map.')
+    print(run('--portable-check-desktop', result, design).strip())
 
     sotexs = 'sotexs_1200_Pt_Az_270_SH.rml'
     document = json.loads(run('--inspect', data / 'files' / sotexs))

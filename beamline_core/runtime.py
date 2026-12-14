@@ -6,6 +6,9 @@ import sys
 import threading
 
 
+WORKBENCH_ENTRY = Path(__file__).resolve().parents[1] / 'beamline_workbench.py'
+
+
 class CalculationCancelled(RuntimeError):
     """Cooperative cancellation after saving exact point checkpoints."""
 

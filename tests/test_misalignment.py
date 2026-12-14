@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import beamline_workbench as workbench
+from beamline_core import workbench_gui as desktop
+from beamline_core import workbench_engine as workbench
 from beamline_core.misalignment import quadratic_coefficients, quadratic_stencil, transform_pose
 
 
@@ -15,21 +16,21 @@ class MisalignmentTests(unittest.TestCase):
     def test_blank_alignment_fields_use_zero_but_other_values_are_applied(self):
         reference = np.array([[0., 0., 0., 0., 0., 0., .1, .06]])
         tab = SimpleNamespace(reference=reference, values=[[' ', '', '0,05', '', '', '', '0.2', ' ']])
-        delta = workbench._MisalignmentTab.input_changes(tab)
+        delta = desktop._MisalignmentTab.input_changes(tab)
         np.testing.assert_allclose(delta + reference, [[0., 0., .05, 0., 0., 0., .2, 0.]])
         tab.values[0][7] = '-1'
         with self.assertRaisesRegex(ValueError, 'nonnegative'):
-            workbench._MisalignmentTab.input_changes(tab)
+            desktop._MisalignmentTab.input_changes(tab)
         tab.values.insert(0, ['0']*8)
         tab.reference = np.vstack((np.zeros(8), reference))
-        np.testing.assert_array_equal(workbench._MisalignmentTab.input_changes(tab, 1), np.zeros((1, 8)))
+        np.testing.assert_array_equal(desktop._MisalignmentTab.input_changes(tab, 1), np.zeros((1, 8)))
 
     def test_radius_editor_starts_at_rml_values_and_blank_means_zero_curvature(self):
         tab = SimpleNamespace(components=[{'name': 'M3'}], radius_reference={0: (549.7, 351706.)},
                               radius_values={0: ['549,7', '351706']})
-        self.assertEqual(workbench._MisalignmentTab.radius_overrides(tab, 1), {})
+        self.assertEqual(desktop._MisalignmentTab.radius_overrides(tab, 1), {})
         tab.radius_values[0][1] = ' '
-        self.assertEqual(workbench._MisalignmentTab.radius_overrides(tab, 1), {1: (549.7, math.inf)})
+        self.assertEqual(desktop._MisalignmentTab.radius_overrides(tab, 1), {1: (549.7, math.inf)})
 
     def test_pose_increment_uses_the_local_axes(self):
         basis = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])

@@ -136,6 +136,8 @@ Run the automated tests with the Python interpreter from the Workbench environme
 python -m unittest discover -s tests -v
 ```
 
+The desktop classes live in `workbench_gui.py` and `mono_design_gui.py` under `beamline_core/`. The corresponding `*_engine.py` modules provide the calculations and worker entry points and can be imported without Tk. The source launchers keep their existing command-line options.
+
 To build the portable Windows executable locally, use 64-bit CPython 3.14.7 with Tcl/Tk, install the pinned build dependencies in a virtual environment and run the builder from the repository root.
 
 ```powershell

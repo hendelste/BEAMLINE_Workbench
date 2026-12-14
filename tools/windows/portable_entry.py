@@ -99,7 +99,8 @@ def check_misalignment():
     import tkinter as tk
 
     import numpy as np
-    import beamline_workbench as workbench
+    from beamline_core.configuration import DEFAULT_CONFIG
+    from beamline_core.workbench_gui import BeamlineWorkbench
 
     data = Path(os.environ[DATA_ENV])
     path = data / 'files' / 'NAP-LEEM_SH_gaussU.rml'
@@ -122,9 +123,9 @@ def check_misalignment():
     try:
         with tempfile.TemporaryDirectory(dir=data, prefix='misalignment-check-') as scratch:
             os.environ['BEAMLINE_WORKBENCH_SETTINGS'] = str(Path(scratch) / 'settings.json')
-            config = dict(workbench.DEFAULT_CONFIG, rml_path=str(path), output_dir=scratch,
+            config = dict(DEFAULT_CONFIG, rml_path=str(path), output_dir=scratch,
                           front_width_mm=.4, front_height_mm=.3)
-            app = workbench.BeamlineWorkbench(root, config)
+            app = BeamlineWorkbench(root, config)
             app.right_tabs.select(app.tabs['misalignment'])
             tab = app._misalignment_tab
             tab.refresh()
@@ -169,6 +170,87 @@ def check_misalignment():
     print(f'Misalignment preview and precise aperture clipping passed ({precise[0]:.4g}% / {precise[1]:.4g}%).')
 
 
+def check_desktop_exports(scan_result, design_directory):
+    import tkinter as tk
+    from unittest.mock import patch
+
+    from beamline_core import mono_design_gui, workbench_gui
+    from beamline_core.configuration import DEFAULT_CONFIG
+    from beamline_core.mono_design_engine import read_result
+
+    data = Path(os.environ[DATA_ENV])
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes('-alpha', 0.)
+    errors = []
+    root.report_callback_exception = lambda _type, value, _traceback: errors.append(value)
+    with tempfile.TemporaryDirectory(dir=data, prefix='desktop-check-') as scratch:
+        folder = Path(scratch)
+        os.environ['BEAMLINE_WORKBENCH_SETTINGS'] = str(folder / 'settings.json')
+        config = dict(DEFAULT_CONFIG, output_dir=str(folder),
+                      rml_path=str(data / 'files' / 'sotexs_1200_Pt_Az_270_SH.rml'))
+        app = workbench_gui.BeamlineWorkbench(root, config, result_path=scan_result)
+        messages = workbench_gui.messagebox
+
+        def unexpected_dialog(title, message, **_options):
+            raise RuntimeError(f'{title}: {message}')
+
+        try:
+            with patch.object(messages, 'showerror', side_effect=unexpected_dialog):
+                app.right_tabs.select(app.tabs['dashboard'])
+                root.deiconify()
+                for size in ('1320x920', '1000x660', '1000x450'):
+                    root.geometry(size)
+                    root.update()
+                    for card, _, _, _, badge in app._home_tasks.values():
+                        if not badge.winfo_ismapped() or badge.winfo_y() + badge.winfo_height() > card.winfo_height():
+                            raise RuntimeError(f'The Home tracer caption is clipped at {size}: {badge.cget("text")}')
+                for key, (_, link, _, _, _) in app._home_tasks.items():
+                    app.right_tabs.select(app.tabs['dashboard'])
+                    root.update()
+                    link.invoke()
+                    root.update()
+                    if app.right_tabs.select() != str(app.tabs[key]):
+                        raise RuntimeError(f'The Home tile did not open {key}.')
+                for tab in app.tabs.values():
+                    app.right_tabs.select(tab)
+                    root.update()
+                    if app.right_tabs.select() != str(tab):
+                        raise RuntimeError('A Workbench tab could not be opened.')
+
+                app.right_tabs.select(app.tabs['energy'])
+                root.update()
+                with patch.object(app, '_ask_ascii_export',
+                                  return_value=(str(folder / 'energy.txt'), 'ascii-origin')):
+                    app.export_data()
+                with patch.object(workbench_gui, 'ask_save_file', return_value=str(folder / 'energy.png')):
+                    app.export_figure('2d')
+
+                app.right_tabs.select(app.tabs['monodesign'])
+                root.update()
+                design = app._mono_design
+                design_result = read_result(design_directory)
+                design.apply_parameters(design_result['parameters'])
+                design.show_result(design_result)
+                root.update()
+                with patch.object(mono_design_gui, 'ask_save_file', return_value=str(folder / 'design.txt')):
+                    design.export_button.invoke()
+                with patch.object(mono_design_gui, 'ask_save_file', return_value=str(folder / 'design.png')):
+                    design.save_plot_button.invoke()
+
+            for name in ('energy', 'design'):
+                if len((folder / f'{name}.txt').read_text(encoding='utf-8-sig').splitlines()) < 2:
+                    raise RuntimeError(f'{name} data export did not contain rows.')
+                with (folder / f'{name}.png').open('rb') as image:
+                    if image.read(8) != b'\x89PNG\r\n\x1a\n':
+                        raise RuntimeError(f'{name} figure export is not a PNG.')
+            if errors:
+                raise RuntimeError('Desktop callback failed.') from errors[0]
+        finally:
+            app.close()
+    print('Home tiles, tabs, Energy Plots and MonoDesign ASCII/PNG exports passed.')
+
+
 if __name__ == '__main__':
     multiprocessing.freeze_support()
     for stream in (sys.stdout, sys.stderr):
@@ -188,6 +270,8 @@ if __name__ == '__main__':
         check_tk()
     elif sys.argv[1:] == ['--portable-check-misalignment']:
         check_misalignment()
+    elif len(sys.argv) == 4 and sys.argv[1] == '--portable-check-desktop':
+        check_desktop_exports(*sys.argv[2:])
     else:
         from beamline_workbench import main
 

@@ -8,7 +8,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from scipy.optimize import brentq
 
-import beamline_workbench as workbench
+from beamline_core import workbench_gui as desktop
+from beamline_core import workbench_engine as workbench
 from beamline_core.map_refinement import (
     expand_map_energies, pick_refinement_points, refine_map_axes, refinement_grid, refine_map_values,
 )
@@ -187,7 +188,7 @@ class MonoDesignTests(unittest.TestCase):
         self.assertGreaterEqual(len(labels),4)
 
     def test_shared_scan_grid_preserves_custom_rows_and_pending_range(self):
-        app = workbench.BeamlineWorkbench.__new__(workbench.BeamlineWorkbench)
+        app = desktop.BeamlineWorkbench.__new__(desktop.BeamlineWorkbench)
         app._raw_config = lambda: dict(energy_min_ev='925',energy_max_ev='985',
                                       energy_step_ev='25',c_values='1.31 1.36 1.42')
         app._c_range_pending = False
@@ -202,7 +203,7 @@ class MonoDesignTests(unittest.TestCase):
         self.assertTrue(app._c_range_pending)
 
     def test_design_keeps_requested_domain_and_adds_compatible_adaptive_rows(self):
-        app = workbench.BeamlineWorkbench.__new__(workbench.BeamlineWorkbench)
+        app = desktop.BeamlineWorkbench.__new__(desktop.BeamlineWorkbench)
         document = dict(rml_sha256='revision',summary=dict(filename='beamline.rml'))
         app._scan_rml_document = lambda: document
         app._mono_design_inputs = lambda: dict(parameters=dict(groove_density_l_mm=2400.,diffraction_order=2))
@@ -215,7 +216,7 @@ class MonoDesignTests(unittest.TestCase):
                           metadata=dict(beamline=dict(document)))
         design = SX700App.__new__(SX700App)
         design.workbench = app
-        with patch.object(workbench,'_pgm_component_models',return_value=dict(
+        with patch.object(desktop,'_pgm_component_models',return_value=dict(
                 mirror_name='M2',density=2400.,order=2)):
             actual_e,actual_c = design._workbench_grid_data()
             np.testing.assert_array_equal(actual_e,energies)
