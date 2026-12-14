@@ -1127,7 +1127,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
                 if len(rows)!=2 or len(rows[0])!=len(rows[1]):raise RayUIError('Expected one native scalar result row: '+str(path))
                 try:scalars[name]={key[len(name)+1:]:float(value) for key,value in zip(rows[0],rows[1]) if key.startswith(name+'_')}
                 except ValueError as error:raise RayUIError('Non-numeric native scalar result: '+str(path)) from error
-            source=objects[0];source_name=source.get('name','');source_params={p.get('id'):p.text for p in source.findall('param')}
+            source=objects[0];source_params={p.get('id'):p.text for p in source.findall('param')}
             flux_text=source_params.get('photonsPerSecAtHarmonicsPerMilleBW') or source_params.get('photonFlux')
             if flux_text is None:raise RayUIError('Native source RML contains no absolute photon flux. This source/build cannot supply Workbench flux results.')
             self._xml_source_flux=float(flux_text)
@@ -1903,7 +1903,7 @@ def _trace_point(ray, info, kind, point, number_rays, diode_data, checkpoint=Non
                 else:
                     # Preserve the original single-argument preparation hook.
                     ray,effective_rays,memory_limited = prepare_pass(rays)
-            except RayMemoryLimitError as error:
+            except RayMemoryLimitError:
                 if previous is None:
                     raise
                 _ray_budget_event(point,int(previous.actual_number_rays or 0),
@@ -8441,7 +8441,6 @@ from matplotlib.figure import Figure
 from matplotlib.colors import Normalize, LogNorm, PowerNorm
 from matplotlib.cm import ScalarMappable
 from matplotlib.ticker import Locator as _CParameterLocatorBase
-import csv
 
 PLOT_THEME = {
     'ink': '#10233f', 'muted': '#64748b', 'grid': '#dbe5ef',
@@ -13224,7 +13223,7 @@ def _trace_projected_density(spool,statistics,end_z_mm,planes=81,bins=128,check_
     start=float(statistics['reference_z_mm']);stop=float(end_z_mm)
     if abs(stop-start)<1.e-9 or statistics.get('count',0)<2:return None
     lower_z,upper_z=sorted((start,stop))
-    mean=np.asarray(statistics['mean']);cov=np.asarray(statistics['covariance'])
+    cov=np.asarray(statistics['covariance'])
     edges=np.linspace(lower_z,upper_z,int(planes)+1)
     # Resolve a narrow geometric focus with additional planes. The covariance
     # chooses positions only; every colour still comes from individual rays.
@@ -36093,7 +36092,8 @@ def run_heatload_worker(request_file, output_path):
                     if request.get('cancel_file') and Path(request['cancel_file']).exists():
                         raise CalculationCancelled('Heatload cancelled.')
                     _worker_event(dict(type='stage',stage='Heatload',message='Reused the saved broadband transport result',percent=100.))
-                    _worker_event(dict(type='heatload_finished',result_path=str(path),message='Saved result loaded'))
+                    _worker_event(dict(type='heatload_finished',result_path=str(path),
+                                       cache_reused=True,message='Saved result loaded'))
                     return 0
             except (OSError,ValueError,KeyError,BadZipFile):
                 pass
@@ -36105,7 +36105,8 @@ def run_heatload_worker(request_file, output_path):
         result['transport_options'] = options
         attach_result_rml(result,input_path,input_rml)
         output = save_heatload_result(result,path)
-        _worker_event(dict(type='heatload_finished',result_path=output,message='Result saved'))
+        _worker_event(dict(type='heatload_finished',result_path=output,
+                           cache_reused=False,message='Result saved'))
         return 0
     except (KeyboardInterrupt,CalculationCancelled):
         _worker_event(dict(type='cancelled',message='Transport cancelled.'))

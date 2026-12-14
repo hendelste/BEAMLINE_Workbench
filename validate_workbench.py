@@ -102,10 +102,12 @@ def smoke(root, launcher, timeout, gui, cooling):
         options=dict(energy_eV='425', c_factor='2.25', current_mA='300', harmonic='1',
                      front_width_mm='5', front_height_mm='5', sampling='Standard'))))
     heat_output = root/'heat.npz'
-    seconds, _, _ = run_worker(('--heatload', heat_request, heat_output),timeout,heat_cancel)
-    cached, events, _ = run_worker(('--heatload', heat_request, heat_output),timeout,heat_cancel)
-    if not any(event['type']=='heatload_finished' and 'reused' in event['message'] for event in events):
-        raise RuntimeError('Heatload cache was not reused.')
+    seconds, cold_events, _ = run_worker(('--heatload', heat_request, heat_output),timeout,heat_cancel)
+    cached, warm_events, _ = run_worker(('--heatload', heat_request, heat_output),timeout,heat_cancel)
+    for events, expected in ((cold_events, False), (warm_events, True)):
+        finished = next((event for event in events if event['type']=='heatload_finished'), {})
+        if finished.get('cache_reused') is not expected:
+            raise RuntimeError(f'Heatload reported an unexpected cache status: {finished}')
     heat = workbench.load_heatload_result(heat_output)
     print(f'Heatload: {seconds:.2f} s cold, {cached:.2f} s with cache',flush=True)
     if cooling:
@@ -128,6 +130,7 @@ def smoke(root, launcher, timeout, gui, cooling):
         import tkinter as tk
         os.environ['XDG_CONFIG_HOME'] = str(root/'xdg')
         os.environ['LOCALAPPDATA'] = str(root/'appdata')
+        os.environ['BEAMLINE_WORKBENCH_SETTINGS'] = str(root/'settings.json')
         window = tk.Tk()
         window.withdraw()
         app = workbench.BeamlineWorkbench(window, initial_config=single)
