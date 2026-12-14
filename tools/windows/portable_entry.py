@@ -1,10 +1,10 @@
 """Initialize a writable installation before importing the Workbench."""
 
 import ctypes
-import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -34,18 +34,34 @@ def copy_missing(source, destination):
             temporary.unlink(missing_ok=True)
 
 
-def prepare_data(bundle):
+def data_locations():
     override = os.environ.get(DATA_ENV)
     if override:
-        candidates = [Path(override).resolve()]
-    else:
-        release = json.loads((bundle / 'portable-release.json').read_text(encoding='utf-8'))
-        local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-        candidates = [
-            Path(sys.executable).resolve().parent / 'BEAMLINE_Workbench_data',
-            local / 'BEAMLINE_Workbench_Portable' / release['slug'],
-        ]
-    for directory in candidates:
+        yield Path(override).resolve()
+        return
+    yield Path(sys.executable).resolve().parent / 'BEAMLINE_Workbench_data'
+    local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+    root = local / 'BEAMLINE_Workbench_Portable'
+    shared = root / 'data'
+    if not shared.is_dir():
+        # Older releases used one fallback per version. Reuse the newest
+        # existing location so its settings and results remain accessible.
+        try:
+            previous = []
+            for entry in root.iterdir():
+                version = re.fullmatch(r'v(\d+(?:\.\d+)+)(?:-r(\d+))?', entry.name)
+                if version and entry.is_dir():
+                    numbers = tuple(map(int, version[1].split('.')))
+                    previous.append((numbers, int(version[2] or 0), entry))
+        except OSError:
+            previous = []
+        if previous:
+            yield max(previous)[2]
+    yield shared
+
+
+def prepare_data(bundle):
+    for directory in data_locations():
         try:
             directory.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryFile(dir=directory):
@@ -83,7 +99,7 @@ def check_misalignment():
     import tkinter as tk
 
     import numpy as np
-    import beamline_workbench_v0600 as workbench
+    import beamline_workbench as workbench
 
     data = Path(os.environ[DATA_ENV])
     path = data / 'files' / 'NAP-LEEM_SH_gaussU.rml'
@@ -173,6 +189,6 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['--portable-check-misalignment']:
         check_misalignment()
     else:
-        from beamline_workbench_v0600 import main
+        from beamline_workbench import main
 
         raise SystemExit(main())

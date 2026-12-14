@@ -13,8 +13,8 @@ dependencies = ["numpy", "scipy", "matplotlib", "psutil"]
 cooling = ["scikit-fem"]
 
 [project.scripts]
-beamline-workbench = "beamline_workbench_v0600:main"
+beamline-workbench = "beamline_workbench:main"
 
 [tool.setuptools]
-py-modules = ["beamline_workbench_v0600"]
+py-modules = ["beamline_workbench"]
 packages = ["beamline_core"]

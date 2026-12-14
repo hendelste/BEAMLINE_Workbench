@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import beamline_workbench_v0600 as workbench
+import beamline_workbench as workbench
 from beamline_core.cooling import (_prepare_thermoelasticity, _surface_triangles, _temperature_from_potential,
                                   create_cooling_figure)
 from beamline_core.csv_export import csv_table

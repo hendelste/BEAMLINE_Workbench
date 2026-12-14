@@ -77,6 +77,7 @@ import time
 
 
 from beamline_core.version import SCRIPT_VERSION as BEAMLINE_VERSION
+from beamline_core.atomic_scattering import ATOMIC_INDEX, atomic_scattering_table
 from beamline_core.file_dialogs import ask_save_file
 from beamline_core.rml import attach_result_rml
 from beamline_core.runtime import CalculationCancelled, workbench_command
@@ -1368,11 +1369,9 @@ def load_henke_table(element, p: SX700Parameters):
     NICHT erneut aus dem Netz geladen.
     """
     element = str(element).strip().capitalize()
-    if not p.henke_cache_dir:
-        # Use the same shipped scattering factors as the beamline tracers.
-        from beamline_workbench_v0600 import _HEAT_ATOMIC_INDEX, _heat_atomic_table
-        if element in _HEAT_ATOMIC_INDEX:
-            return _heat_atomic_table(element)
+    # Use the same shipped scattering factors as the beamline tracers.
+    if not p.henke_cache_dir and element in ATOMIC_INDEX:
+        return atomic_scattering_table(element)
     cache_path = _henke_cache_path(element, p)
     cache_key = str(cache_path.resolve())
 
@@ -5593,8 +5592,7 @@ def _material_fingerprint(p):
         elements.update(("B", "C") if _is_b4c(material) else (material,))
     manifest = []
     for element in sorted(elements):
-        from beamline_workbench_v0600 import _HEAT_ATOMIC_INDEX
-        shared = not p.henke_cache_dir and element in _HEAT_ATOMIC_INDEX
+        shared = not p.henke_cache_dir and element in ATOMIC_INDEX
         if shared:
             path = "Workbench built-in Henke table"
             content = np.asarray(load_henke_table(element,p),dtype='<f8').tobytes()
@@ -5657,7 +5655,7 @@ def _incident_profile_cache(request, values):
 
 
 def _load_incident_profile(request, values):
-    from beamline_workbench_v0600 import trace_pgm_incident_profile
+    from beamline_workbench import trace_pgm_incident_profile
 
     cache = _incident_profile_cache(request,values)
     e,c = values['example_energy_eV'],values['example_c']
@@ -5727,7 +5725,7 @@ def _calculate_pgm_design(request, p, run_dir):
         apply_checked_refinement, apply_design_refinement, design_support_grid, fill_optical_support,
         interpolate_bragg_components, interpolate_components, refinement_patch_nodes, select_design_refinement,
     )
-    from beamline_workbench_v0600 import _mono_design_component_maps
+    from beamline_workbench import _mono_design_component_maps
 
     grid = request['scan_grid']
     energy,c = (np.asarray(grid[key],dtype=float) for key in ('energy_eV','c'))
@@ -5853,7 +5851,7 @@ def _calculate_pgm_design(request, p, run_dir):
 
 def _check_design_map(request):
     from beamline_core.mono_design_grid import design_check_points, interpolate_components
-    from beamline_workbench_v0600 import _mono_design_component_maps
+    from beamline_workbench import _mono_design_component_maps
 
     saved = read_result(request['check_map'])
     if (saved['summary'].get('rml') or {}).get('rml_sha256') != request['rml']['rml_sha256']:
@@ -6001,7 +5999,7 @@ def run_worker(request_file):
                 optics = calculate_optical_efficiency(p, energies, c_values, geom,
                                                       mirror_tables=mt,grating_tables=gt)
             elif optics_source == 'RML optics':
-                from beamline_workbench_v0600 import _mono_design_component_maps
+                from beamline_workbench import _mono_design_component_maps
 
                 _emit('stage',name='RML optics',detail='Use the Energy Maps solver for the active RML coatings')
                 grating,mirror = _mono_design_component_maps(request,energies,c_values,_CALC_CANCEL_FILE,_emit)

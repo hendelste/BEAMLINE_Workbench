@@ -1,8 +1,8 @@
 # From the project directory:
-#   docker build --platform linux/amd64 -f tests/ubuntu/Dockerfile -t beamline-0600-check .
+#   docker build --platform linux/amd64 -f tests/ubuntu/Dockerfile -t beamline-workbench-check .
 #   docker run --rm --platform linux/amd64 --network=none \
 #     --mount "type=bind,source=/absolute/path/to/Ray-UI-r1.160.56-Ubuntu24.04-x86_64-installer,target=/input/rayui-installer,readonly" \
-#     beamline-0600-check
+#     beamline-workbench-check
 FROM ubuntu:24.04
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -14,7 +14,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workbench
-COPY pyproject.toml beamline_workbench_v0600.py validate_workbench_v0600.py ./
+COPY pyproject.toml beamline_workbench.py validate_workbench.py ./
 COPY beamline_core/ beamline_core/
 COPY files/ files/
 COPY tests/ tests/

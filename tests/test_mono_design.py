@@ -8,7 +8,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from scipy.optimize import brentq
 
-import beamline_workbench_v0600 as workbench
+import beamline_workbench as workbench
 from beamline_core.map_refinement import (
     expand_map_energies, pick_refinement_points, refine_map_axes, refinement_grid, refine_map_values,
 )

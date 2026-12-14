@@ -12,11 +12,11 @@ import time
 
 import numpy as np
 
-import beamline_workbench_v0600 as workbench
+import beamline_workbench as workbench
 
 
 ROOT = Path(__file__).resolve().parent
-ENTRY = ROOT / 'beamline_workbench_v0600.py'
+ENTRY = ROOT / 'beamline_workbench.py'
 DIPOLE = ROOT / 'files' / 'ELISA_LB_SH.rml'
 DCM = ROOT / 'files' / 'EMIL' / 'U17-DCM-CAT.rml'
 OPTICS = ROOT / 'files' / 'sotexs_1200_Pt_Az_270_SH.rml'
@@ -178,7 +178,7 @@ def main():
     if args.benchmark_config and not args.ray:
         parser.error('--benchmark-config requires --ray.')
     launcher = str(workbench.resolve_rayui_executable(args.ray)) if args.ray else None
-    with tempfile.TemporaryDirectory(prefix='beamline-v0600-') as name:
+    with tempfile.TemporaryDirectory(prefix='beamline-validation-') as name:
         if args.benchmark_config:
             benchmark(Path(name),launcher,args.benchmark_config,args.repeats,args.timeout)
         else:

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-import beamline_workbench_v0600 as workbench
+import beamline_workbench as workbench
 from beamline_core.history import (HistorySize, delete_history_result, format_history_size, history_result_sizes,
                                    history_rml_document, index_history, measure_history_targets,
                                    plan_history_deletion, plan_history_deletions)

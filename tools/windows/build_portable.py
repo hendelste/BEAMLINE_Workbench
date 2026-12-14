@@ -35,7 +35,7 @@ def stage_source(commit, stage):
     archive_path = stage / 'source.zip'
     subprocess.run(
         ['git', 'archive', '--format=zip', '-o', str(archive_path), commit, '--',
-         'beamline_workbench_v0600.py', 'beamline_core', 'tools/windows/portable_entry.py', *inputs],
+         'beamline_workbench.py', 'beamline_core', 'tools/windows/portable_entry.py', *inputs],
         cwd=ROOT, check=True,
     )
     with ZipFile(archive_path) as archive:
@@ -146,7 +146,7 @@ def main():
             [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--console',
              '--hide-console', 'hide-early', '--noupx', '--name', name, '--version-file', str(version_file),
              '--specpath', str(stage), '--workpath', str(stage / 'work'), '--distpath', str(stage / 'dist'),
-             '--paths', str(stage), '--collect-all', 'skfem',
+             '--paths', str(stage),
              *(arg for source, target in datas for arg in ('--add-data', f'{source}:{target}')),
              str(stage / 'tools' / 'windows' / 'portable_entry.py')],
             cwd=stage, check=True,

@@ -90,7 +90,7 @@ In Bragg mode, Fast uses the full multilayer mirror response and the grating eff
 
 **Portable Windows x64**
 
-Download the `BEAMLINE-Workbench-…-win-x64.exe` asset from [GitHub Releases](https://github.com/hendelste/BEAMLINE_Workbench/releases) and double-click it. The executable includes Python, Tk, the internal tracer, the FEM libraries, example RMLs and diode calibrations. It stores settings and new results in `BEAMLINE_Workbench_data` beside the executable, with a fallback under `%LOCALAPPDATA%/BEAMLINE_Workbench_Portable` if that location is read-only. The executable is unsigned.
+Download the `BEAMLINE-Workbench-…-win-x64.exe` asset from [GitHub Releases](https://github.com/hendelste/BEAMLINE_Workbench/releases) and double-click it. The executable includes Python, Tk, the internal tracer, the FEM libraries, example RMLs and diode calibrations. It stores settings and new results in `BEAMLINE_Workbench_data` beside the executable. If that location is read-only, Workbench reuses the most recent version's data directory under `%LOCALAPPDATA%/BEAMLINE_Workbench_Portable` or creates a shared `data` directory there for future releases. The executable is unsigned.
 
 Publishing a GitHub release from a tag that contains the [portable Windows workflow](.github/workflows/portable-windows.yml) builds and tests the executable from that release commit, then attaches it to the release. The build checks that `results` and `beamline_results` are absent from the bundled files. Publish releases with asset uploads enabled. To check a build without publishing a release, run the workflow manually and download the **portable-windows-x64** artifact from the completed run.
 
@@ -103,8 +103,10 @@ The Workbench requires Python 3.10 or later with Tkinter. Run the commands from 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[cooling]"
-.\.venv\Scripts\python.exe beamline_workbench_v0600.py --rml files/ENERGIZE_SH.rml
+.\.venv\Scripts\python.exe beamline_workbench.py --rml files/ENERGIZE_SH.rml
 ```
+
+In Spyder, open and run `beamline_workbench.py` in the Workbench Python environment.
 
 **Ubuntu or Debian**
 
@@ -113,7 +115,7 @@ Install `python3-venv` and `python3-tk` through your package manager if needed.
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[cooling]'
-.venv/bin/python beamline_workbench_v0600.py --rml files/ENERGIZE_SH.rml
+.venv/bin/python beamline_workbench.py --rml files/ENERGIZE_SH.rml
 ```
 
 ### Set up RAY-UI
@@ -143,4 +145,4 @@ python tools/windows/build_portable.py
 
 The builder packages the checked-out Git commit. It writes the verified executable to `dist/portable/`.
 
-To check the RAY-UI integration, use [validate_workbench_v0600.py](validate_workbench_v0600.py) or the [Docker test for Ubuntu 24.04](tests/ubuntu/Dockerfile). The [source file](beamline_workbench_v0600.py) documents the provenance of the embedded optical material data.
+To check the RAY-UI integration, use [validate_workbench.py](validate_workbench.py) or the [Docker test for Ubuntu 24.04](tests/ubuntu/Dockerfile). The [scattering tables module](beamline_core/atomic_scattering.py) documents the provenance of the embedded optical material data.

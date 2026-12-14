@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import beamline_workbench_v0600 as workbench
+import beamline_workbench as workbench
 from beamline_core.misalignment import quadratic_coefficients, quadratic_stencil, transform_pose
 
 
