@@ -175,6 +175,7 @@ def check_desktop_exports(scan_result, design_directory):
     from unittest.mock import patch
 
     from beamline_core import mono_design_gui, workbench_gui
+    from beamline_core.absorption_edges import _EdgeGuides
     from beamline_core.configuration import DEFAULT_CONFIG
     from beamline_core.mono_design_engine import read_result
 
@@ -220,6 +221,17 @@ def check_desktop_exports(scan_result, design_directory):
 
                 app.right_tabs.select(app.tabs['energy'])
                 root.update()
+                app._populate_energy_edge_menu()
+                app._energy_edge_menu.invoke(0)
+                if not any(edge.key == ('C', 'K') for edge in app._visible_energy_edges()):
+                    raise RuntimeError('The ELISA scan did not expose the carbon absorption edge.')
+                for key in ('map', '2d'):
+                    app._select_energy_view(key)
+                    root.update()
+                    app._render_current()
+                    figure = app.plot_panels[key].figure
+                    if not figure.findobj(match=_EdgeGuides):
+                        raise RuntimeError(f'The {key} view did not draw its absorption edges.')
                 with patch.object(app, '_ask_ascii_export',
                                   return_value=(str(folder / 'energy.txt'), 'ascii-origin')):
                     app.export_data()
@@ -248,7 +260,7 @@ def check_desktop_exports(scan_result, design_directory):
                 raise RuntimeError('Desktop callback failed.') from errors[0]
         finally:
             app.close()
-    print('Home tiles, tabs, Energy Plots and MonoDesign ASCII/PNG exports passed.')
+    print('Home tiles, tabs, absorption edges, and Energy Plots and MonoDesign ASCII/PNG exports passed.')
 
 
 if __name__ == '__main__':

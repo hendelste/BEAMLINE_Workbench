@@ -56,7 +56,7 @@ def smoke_test(exe, stage, commit):
         config = dict(mode='PRECISION', rml_path=str(rml), output_dir=str(destination / 'cache'),
                       optics_mode='fast', rays_per_point=8192, adaptive_rays=False,
                       max_ray_processes=2, ray_threads_per_worker=1,
-                      energy_min_ev=400, energy_max_ev=420, energy_step_ev=10, c_values=[2.5])
+                      energy_min_ev=270, energy_max_ev=300, energy_step_ev=15, c_values=[2.5])
         request = destination / 'request.json'
         request.write_text(json.dumps(dict(config=config, engine='Internal (spectral)',
                                            result_dir=str(destination), **options)), encoding='utf-8')
