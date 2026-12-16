@@ -34,6 +34,7 @@ import copy as _preview_copy
 import xml.etree.ElementTree as ET
 import numpy as np
 
+from beamline_core.absorption_edges import material_edges
 from beamline_core.atomic_scattering import (ATOMIC_INDEX as _HEAT_ATOMIC_INDEX,
                                              NEUTRAL_FORM_FACTORS as _HEAT_FORM_FACTOR,
                                              atomic_scattering_table as _heat_atomic_table)
@@ -54,7 +55,7 @@ from beamline_core.rcwa import repeated_layer_modes, solve_modal_rcwa
 from beamline_core.rcwa_cache import RCWANodeCache
 from beamline_core.runtime import CalculationCancelled, launch_external_tracer
 from beamline_core import misalignment
-from beamline_core.rml import _layout_parameters, _layout_scalar
+from beamline_core.rml import _layout_parameters, _layout_scalar, _result_rml_identity
 from beamline_core.source_physics import (
     _sr_trapezoid,
     _SR_E,
@@ -17691,6 +17692,50 @@ def _heat_formula(name):
         if symbol not in _HEAT_ATOMIC_INDEX or not math.isfinite(count) or count <= 0.:
             raise ValueError(f'Unsupported element or stoichiometry in material {name!r}.')
     return result
+
+
+def scan_absorption_edges(bundle, current_rml=None):
+    """Find reference edges of materials identified in the calculated scan's RML."""
+    metadata = bundle.get('metadata') or {}
+    document = metadata.get('beamline') or metadata.get('rml_document') or {}
+    if not isinstance(document,dict):
+        document = {}
+    if not document.get('components') and current_rml:
+        _,digest,_ = _result_rml_identity(metadata)
+        if digest and digest == current_rml.get('rml_sha256'):
+            document = current_rml
+    energies = np.asarray(bundle['energies'], dtype=float)
+    energies = energies[np.isfinite(energies)]
+    if not energies.size:
+        return ()
+    materials_by_element = {}
+    for index, component in enumerate(document.get('components', ())):
+        kind = _heat_kind(component,index)
+        p = _layout_parameters(component)
+        substrate = _heat_text(p,'materialSubstrate') or _heat_text(p,'elementSubstrate')
+        if kind == 'crystal':
+            substrate = (_heat_text(p,'crystalMaterial') or substrate
+                         or p.get('crystalType', {}).get('attributes', {}).get('comment', ''))
+        elif kind == 'foil':
+            substrate = _heat_text(p,'material') or substrate
+        elif kind not in _HEAT_REFLECTORS:
+            continue
+        names = [substrate]
+        code = _layout_scalar(p,'surfaceCoating',0.)
+        layers = {1.: ('Coating1',), 2.: ('Coating1','Coating2','TopLayer'),
+                  3.: ('Coating1','Coating2','TopLayer')}.get(code,())
+        names.extend(_heat_text(p,'material'+suffix) for suffix in layers
+                     if _layout_scalar(p,'thickness'+suffix,1.) > 0.)
+        for material in names:
+            if not material:
+                continue
+            try:
+                formula = _heat_formula(material)
+            except ValueError:
+                continue
+            for symbol, _ in formula:
+                materials_by_element.setdefault(symbol,set()).add(material)
+    return material_edges(materials_by_element,float(energies.min()),float(energies.max()))
 
 
 def _heat_atomic_scattering(symbol, energy):

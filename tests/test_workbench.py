@@ -88,6 +88,57 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(title.get_text(),provenance)
         self.assertEqual(footer.get_fontsize(),12)
 
+    def test_absorption_edges_use_the_recorded_layer_stack_and_expand_compounds(self):
+        document = workbench.inspect_rml(RML)
+        bundle = dict(energies=[180.,700.],metadata={'beamline':document})
+        edges = {edge.key:edge for edge in workbench.scan_absorption_edges(bundle)}
+        self.assertEqual(edges['C','K'].label,'C 1s')
+        self.assertEqual(edges['C','K'].energy_ev,284.2)
+        self.assertIn('B4C',edges['C','K'].materials)
+        self.assertEqual(edges['B','K'].energy_ev,188.)
+        self.assertNotIn(('Si','K'),edges)
+        inactive = dict(type='Plane Mirror',parameters=[dict(id='materialSubstrate',text='Si'),
+            dict(id='surfaceCoating',text='0'),dict(id='materialCoating1',text='C')])
+        inactive_rml = dict(components=[inactive],rml_sha256='second-revision')
+        self.assertEqual(workbench.scan_absorption_edges(bundle,inactive_rml),tuple(edges.values()))
+        archived = dict(energies=bundle['energies'],metadata={'rml_sha256':'second-revision'})
+        self.assertEqual(workbench.scan_absorption_edges(archived,document),())
+        self.assertEqual(workbench.scan_absorption_edges(archived,inactive_rml),())
+        inactive['parameters'][1]['text'] = '1'
+        self.assertEqual(workbench.scan_absorption_edges(archived,inactive_rml)[0].label,'C 1s')
+
+    def test_absorption_guides_keep_energy_limits_and_are_excluded_from_data_export(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        from beamline_core.absorption_edges import AbsorptionEdge, show_edge_guides
+
+        figure = Figure(figsize=(7,4))
+        canvas = FigureCanvasAgg(figure)
+        energy, c_section = figure.subplots(1,2)
+        energy.set_gid('energy_beamline_flux')
+        c_section.set_gid('transmission_c_section')
+        energy.set_xscale('log')
+        energy.plot([200.,300.,400.],[1e9,2e9,1e9],label='Flux')
+        legend = energy.legend(loc='upper center')
+        limits = energy.get_xlim()
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)/'plot.csv'
+            export_plot_csv(figure,path)
+            before = path.read_bytes()
+            edge = AbsorptionEdge('C','K',284.2,('B4C',))
+            show_edge_guides(figure,(edge,))
+            canvas.draw()
+            self.assertEqual(energy.get_xlim(),limits)
+            self.assertEqual(len(energy.artists),1)
+            self.assertFalse(c_section.artists)
+            np.testing.assert_allclose(energy.artists[0].guides.get_segments()[0][:,0],[284.2,284.2])
+            renderer = canvas.get_renderer()
+            self.assertLess(energy.artists[0].text.get_window_extent(renderer).y1,legend.get_window_extent(renderer).y0)
+            export_plot_csv(figure,path)
+            self.assertEqual(path.read_bytes(),before)
+            show_edge_guides(figure,())
+            self.assertFalse(energy.artists)
+
     def test_csv_profiles_preserve_numbers_blanks_and_unicode(self):
         labels=('power_W','transmission_percent','empty','zero','optic')
         with tempfile.TemporaryDirectory() as output:

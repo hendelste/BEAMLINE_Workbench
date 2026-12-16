@@ -30,6 +30,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from beamline_core import misalignment
+from beamline_core.absorption_edges import show_edge_guides
 from beamline_core.beamline_library import (
     find_beamline_variant,
     load_beamline_library,
@@ -235,6 +236,7 @@ from beamline_core.workbench_engine import (
     parameter_activity,
     result_paths,
     run_ai_assistant,
+    scan_absorption_edges,
     scan_preflight,
     source_kind,
     validate_ai_proposals,
@@ -3668,6 +3670,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         options.pack(side='right')
         options.configure(command=lambda: axis_options.pack_forget() if axis_options.winfo_manager()
                           else axis_options.pack(fill='x', after=row))
+        self._show_absorption_edges = tk.BooleanVar(value=False)
+        self._hidden_absorption_edges = set()
+        edges = ttk.Menubutton(row,text='Absorption edges',style='Compact.TMenubutton')
+        self._energy_edge_menu = tk.Menu(edges,tearoff=False,postcommand=self._populate_energy_edge_menu)
+        edges.configure(menu=self._energy_edge_menu)
+        edges.pack(side='right',padx=(0,6))
+        _WorkbenchTooltip(edges,'Show atomic absorption edges from the coatings and substrates used in this scan. '
+                               'Select individual edges by element. Energies are XrayDB references.')
         self._energy_metric_label = tk.StringVar(value='Y value')
         self._energy_axis_editors = self._build_axis_scale_tools(
             axis_options, lambda: self.export_figure(self._energy_result_view.get()),
@@ -3704,6 +3714,66 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.scan_wait_labels[key]=ttk.Label(panel,anchor='center',justify='center',
                 style='Muted.TLabel',textvariable=self.scan_wait_text)
         self._show_energy_view()
+
+    def _energy_edge_options(self):
+        if self.result is None:
+            return ()
+        return scan_absorption_edges(self.result,self._scan_rml_document())
+
+    def _visible_energy_edges(self):
+        if not self._show_absorption_edges.get():
+            return ()
+        return tuple(edge for edge in self._energy_edge_options() if edge.key not in self._hidden_absorption_edges)
+
+    def _populate_energy_edge_menu(self):
+        menu = self._energy_edge_menu
+        menu.delete(0,'end')
+        for child in menu.winfo_children():
+            child.destroy()
+        self._energy_edge_menu_variables = []
+        options = self._energy_edge_options()
+        menu.add_checkbutton(label='Show absorption edges',variable=self._show_absorption_edges,
+                             command=self._energy_edges_changed,state='normal' if options else 'disabled')
+        if not options:
+            menu.add_command(label='No reference edges available for this scan' if self.result is not None
+                             else 'Run or open an energy scan',state='disabled')
+            return
+        menu.add_separator()
+        menu.add_command(label='Select all edges',command=lambda:self._select_all_energy_edges(options,True))
+        menu.add_command(label='Clear edge selection',command=lambda:self._select_all_energy_edges(options,False))
+        by_element = {}
+        for edge in options:
+            by_element.setdefault(edge.element,[]).append(edge)
+        for element, element_edges in sorted(by_element.items()):
+            levels = tk.Menu(menu,tearoff=False)
+            menu.add_cascade(label=f'{element} · {", ".join(element_edges[0].materials)}',menu=levels)
+            for edge in element_edges:
+                checked = tk.BooleanVar(value=edge.key not in self._hidden_absorption_edges)
+                self._energy_edge_menu_variables.append(checked)
+                levels.add_checkbutton(label=f'{edge.orbital} ({edge.shell}) · {edge.energy_ev:g} eV',variable=checked,
+                                       command=lambda key=edge.key,var=checked:self._select_energy_edge(key,var.get()))
+
+    def _select_all_energy_edges(self, options, selected):
+        self._hidden_absorption_edges = set() if selected else {edge.key for edge in options}
+        if selected:
+            self._show_absorption_edges.set(True)
+        self._energy_edges_changed()
+
+    def _select_energy_edge(self, key, selected):
+        if selected:
+            self._hidden_absorption_edges.discard(key)
+            self._show_absorption_edges.set(True)
+        else:
+            self._hidden_absorption_edges.add(key)
+        self._energy_edges_changed()
+
+    def _energy_edges_changed(self):
+        edges = self._visible_energy_edges()
+        for key in self.ENERGY_VIEWS:
+            panel = self.plot_panels[key]
+            if panel.figure is not None and not self.dirty.get(key):
+                show_edge_guides(panel.figure,edges)
+                panel.canvas.draw_idle()
 
     def _select_energy_view(self,key=None):
         if key is not None and key!=self._energy_result_view.get():
@@ -11234,10 +11304,14 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 options=dict(figure=figure,live_scale_state=state,**scales)
                 if key=='statistics':
                     return create_statistics_figure(self.result,metric=metric,**options)
-                return create_plot_figure(self.result,kind=plot_kind,metric=metric,
-                                          c_value=self._selected_c(),shared_spots=self.shared_spot_scale.get(),
-                                          show_trace_points=self.show_trace_points.get(),c_section=c_section,
-                                          c_samples=self.map_section_samples.get(c_section) if c_section else None,**options)
+                rendered = create_plot_figure(self.result,kind=plot_kind,metric=metric,
+                                              c_value=self._selected_c(),shared_spots=self.shared_spot_scale.get(),
+                                              show_trace_points=self.show_trace_points.get(),c_section=c_section,
+                                              c_samples=self.map_section_samples.get(c_section) if c_section else None,**options)
+                edges = self._visible_energy_edges()
+                if edges:
+                    show_edge_guides(rendered,edges)
+                return rendered
 
             if hasattr(panel,'redraw'):
                 energies=np.asarray(self.result['energies'],dtype=float)
