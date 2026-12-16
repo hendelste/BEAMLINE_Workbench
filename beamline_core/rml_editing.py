@@ -56,6 +56,23 @@ _SHAPE = ('longRadius', 'shortRadius', 'radius', 'longHalfAxisA', 'shortHalfAxis
 _REFERENCE_ANGLES = ('grazingAlpha', 'grazingBeta', 'grazingDeviationAngle', 'braggAngle')
 _MATERIALS = ('Substrate', 'Coating1', 'Coating2', 'TopLayer')
 _CHOICES = {'surfaceCoating': _COATINGS, 'slopeError': _SLOPE}
+MATERIAL_PRESETS = ('Au', 'Pt', 'Rh', 'Ir', 'Ru', 'Ni', 'Cr', 'C', 'B4C', 'Si', 'Mo', 'W', 'Al', 'Ti')
+
+
+def material_symbol(text):
+    text = text.strip()
+    if text.upper() == 'B4C':
+        return 'B4C'
+    symbol = text.capitalize()
+    return symbol if symbol in ATOMIC_INDEX else text
+
+
+def suggested_density(material):
+    material = material_symbol(material)
+    if material == 'B4C':
+        return '2.52'  # The same reference density as in MonoDesign.
+    record = ATOMIC_INDEX.get(material)
+    return format(record[2], '.12g') if record and record[2] > 0 else ''
 
 
 def key_parameters(component, kind):
@@ -69,6 +86,8 @@ def key_parameters(component, kind):
     fields = []
     for key in keys:
         row = rows.get(key)
+        if row is None and key.startswith('density') and 'material'+key.removeprefix('density') in rows:
+            row = dict(value='', text='', attributes={'unit':'g/cm³'})
         if row is None or not isinstance(row['value'], str):
             continue
         attributes = row['attributes']
@@ -111,7 +130,7 @@ def _parameter_value(key, text, *, aperture=False):
         raise ValueError(f'Choose a value for {_FIELDS[key]}.')
     if key.startswith('material'):
         if text or key != 'materialSubstrate':
-            return text
+            return material_symbol(text)
         raise ValueError('Enter the substrate material.')
     number = _number(key,text)
     if key == 'numberLayer' and (not number.is_integer() or not 2 <= number <= 300):
@@ -160,22 +179,34 @@ def _orient_mirror(params, incoming):
             params[key].text = format(target/unit,'.16g')
 
 
-def _update_materials(params, changes):
+def _density_parameter(obj, params, key):
+    if key not in params:
+        params[key] = ET.SubElement(obj,'param',id=key,unit='g/cm³')
+    return params[key]
+
+
+def _update_materials(obj, params, changes):
     for suffix in _MATERIALS:
         material_key,density_key = 'material'+suffix,'density'+suffix
         if material_key not in changes or not params[material_key].text:
             continue
         material = params[material_key].text
         if material in ATOMIC_INDEX:
-            _,weight,density,_ = ATOMIC_INDEX[material]
-            weight_key = 'atomicWeight'+suffix
-            if weight_key in params:
-                params[weight_key].text = format(weight,'.12g')
-            if density_key in params and density_key not in changes:
-                params[density_key].text = format(density,'.12g')
-                params[density_key].set('auto','T')
-        elif density_key not in changes:
-            raise ValueError(f'Enter the density for {material} when changing its material.')
+            weight = ATOMIC_INDEX[material][1]
+        elif material == 'B4C':
+            weight = 4*ATOMIC_INDEX['B'][1]+ATOMIC_INDEX['C'][1]
+        else:
+            weight = None
+        weight_key = 'atomicWeight'+suffix
+        if weight is not None and weight_key in params:
+            params[weight_key].text = format(weight,'.12g')
+        if density_key not in changes:
+            suggestion = suggested_density(material)
+            if not suggestion:
+                raise ValueError(f'Enter the density for {material} when changing its material.')
+            parameter = _density_parameter(obj,params,density_key)
+            parameter.text = suggestion
+            parameter.set('auto','T')
 
 
 def _update_coating(params, changes):
@@ -225,13 +256,13 @@ def revised_rml(content, index, component, changes, *, original, incoming=None, 
     aperture = 'aperture' in component['type'].lower()
     values = {key:_parameter_value(key,text,aperture=aperture) for key,text in changes.items()}
     for key,value in values.items():
-        params[key].text = value
-        if key in _SHAPE or key.startswith('density'):
-            if 'auto' in params[key].attrib:
-                params[key].set('auto','F')
+        parameter = _density_parameter(obj,params,key) if key.startswith('density') else params[key]
+        parameter.text = value
+        if key.startswith('density') or (key in _SHAPE and 'auto' in parameter.attrib):
+            parameter.set('auto','F')
     if 'grazingIncAngle' in changes:
         _orient_mirror(params,incoming)
-    _update_materials(params,changes)
+    _update_materials(obj,params,changes)
     _update_coating(params,changes)
     if {'slopeError','slopeErrorMer','slopeErrorSag'} & changes.keys() and 'slopeError' in params:
         selector = params['slopeError']

@@ -174,7 +174,7 @@ def check_desktop_exports(scan_result, design_directory):
     import tkinter as tk
     from unittest.mock import patch
 
-    from beamline_core import contamination, mono_design_gui, workbench_gui
+    from beamline_core import contamination, mono_design_gui, rml_editing, workbench_gui
     from beamline_core.absorption_edges import _EdgeGuides
     from beamline_core.configuration import DEFAULT_CONFIG
     from beamline_core.mono_design_engine import read_result
@@ -268,6 +268,25 @@ def check_desktop_exports(scan_result, design_directory):
                 revised = app._scan_rml_document()['components'][index].get('contamination')
                 if revised != contamination.settings(True, 'C', 2., 5.):
                     raise RuntimeError('The packaged Beamline editor did not save its contamination film.')
+                document = app._scan_rml_document()
+                index = next(i for i, element in enumerate(document['components'])
+                             if element['type'] == 'Plane Mirror')
+                app._set_beamline_element(index, document['components'][index])
+                material = app._beamline_key_inputs['materialCoating1'][2]
+                density = app._beamline_key_inputs['densityCoating1'][1]
+                if 'Au' not in material['values']:
+                    raise RuntimeError('The packaged Beamline editor did not show coating materials.')
+                material.set('Au')
+                material.event_generate('<<ComboboxSelected>>')
+                root.update()
+                if density.get() != rml_editing.suggested_density('Au'):
+                    raise RuntimeError('Selecting a coating did not populate its density.')
+                density.set('18.7')
+                app._beamline_apply_parameters.invoke()
+                saved = {row['id']: row['text'] for row in
+                         app._scan_rml_document()['components'][index]['parameters']}
+                if saved['materialCoating1'] != 'Au' or float(saved['densityCoating1']) != 18.7:
+                    raise RuntimeError('The packaged Beamline editor did not save the edited coating density.')
 
             for name in ('energy', 'design'):
                 if len((folder / f'{name}.txt').read_text(encoding='utf-8-sig').splitlines()) < 2:
@@ -279,7 +298,7 @@ def check_desktop_exports(scan_result, design_directory):
                 raise RuntimeError('Desktop callback failed.') from errors[0]
         finally:
             app.close()
-    print('Home tiles, tabs, absorption edges, and Energy Plots and MonoDesign ASCII/PNG exports passed.')
+    print('Home tiles, tabs, contamination, coating density, absorption edges, and ASCII/PNG exports passed.')
 
 
 if __name__ == '__main__':

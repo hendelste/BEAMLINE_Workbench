@@ -8949,6 +8949,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         self._beamline_key_form.frame.grid(row=0,column=0,sticky='nsew')
         self._build_beamline_contamination(forms)
         self._beamline_key_inputs = {}
+        self._beamline_material_values = {}
         self._show_beamline_element_parameters()
 
         parameters = self._beamline_views['parameters']
@@ -9164,6 +9165,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
         tree = self._beamline_element_tree
         tree.delete(*tree.get_children())
         self._beamline_key_inputs.clear()
+        self._beamline_material_values.clear()
         form = self._beamline_key_form
         for child in form.body.winfo_children():
             child.destroy()
@@ -9191,9 +9193,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             label_widget.grid(row=row,column=0,sticky='w',pady=3)
             choices = dict(field.choices)
             variable = tk.StringVar(value=choices.get(field.text,field.text))
-            if choices and field.editable:
-                editor = ttk.Combobox(form.body,textvariable=variable,values=tuple(choices.values()),width=28)
+            material = field.key.startswith('material')
+            if (choices or material) and field.editable:
+                values = rml_editing.MATERIAL_PRESETS if material else tuple(choices.values())
+                editor = ttk.Combobox(form.body,textvariable=variable,values=values,width=28)
                 form.bind_combobox(editor)
+                if material:
+                    self._beamline_material_values[field.key] = rml_editing.material_symbol(field.text)
+                    for event in ('<<ComboboxSelected>>', '<Return>', '<FocusOut>'):
+                        editor.bind(event,lambda _,key=field.key:self._suggest_beamline_density(key),add='+')
             else:
                 editor = ttk.Entry(form.body,textvariable=variable,width=30)
             editor.grid(row=row,column=1,sticky='w',padx=(12,0),pady=3)
@@ -9220,6 +9228,16 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                      else self._beamline_key_panel)
             panel.pack(fill='both',expand=True)
 
+    def _suggest_beamline_density(self, key):
+        field, variable, _, _ = self._beamline_key_inputs[key]
+        material = rml_editing.material_symbol(variable.get())
+        if material == self._beamline_material_values[key]:
+            return
+        self._beamline_material_values[key] = material
+        density_field, density, _, _ = self._beamline_key_inputs['density'+key.removeprefix('material')]
+        original_material = rml_editing.material_symbol(field.text)
+        density.set(density_field.text if material == original_material else rml_editing.suggested_density(material))
+
     def _pending_beamline_parameters(self):
         changes = {}
         for key,(field,variable,_,_) in self._beamline_key_inputs.items():
@@ -9228,6 +9246,15 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             value = choices.get(text,text)
             if field.editable and value != field.text:
                 changes[key] = value
+        for key in changes.keys() & self._beamline_material_values.keys():
+            if not changes[key]:
+                continue
+            density_key = 'density'+key.removeprefix('material')
+            density = self._beamline_key_inputs[density_key][1].get().strip()
+            if density and density != rml_editing.suggested_density(changes[key]):
+                changes[density_key] = density
+            else:
+                changes.pop(density_key,None)
         return changes
 
     def _pending_beamline_contamination(self):
@@ -9274,6 +9301,8 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
     def _apply_beamline_parameters(self):
         document = self._scan_rml_document()
         index = self._beamline_selected_index
+        for key in self._beamline_material_values:
+            self._suggest_beamline_density(key)
         changes = self._pending_beamline_parameters()
         film = self._pending_beamline_contamination()
         if (not document or index is None or (not changes and film is None) or self.busy
