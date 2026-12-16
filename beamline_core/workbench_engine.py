@@ -36,10 +36,14 @@ import numpy as np
 
 from beamline_core.absorption_edges import material_edges
 from beamline_core.atomic_scattering import (ATOMIC_INDEX as _HEAT_ATOMIC_INDEX,
-                                             NEUTRAL_FORM_FACTORS as _HEAT_FORM_FACTOR,
-                                             atomic_scattering_table as _heat_atomic_table)
+                                             NEUTRAL_FORM_FACTORS as _HEAT_FORM_FACTOR)
+from beamline_core.contamination import active as _active_contamination
+from beamline_core.optical_material_data import (dataset_identity as _optical_data_identity,
+                                                  dataset_label as _optical_data_label,
+                                                  optical_scattering_table as _heat_atomic_table)
 from beamline_core.cooling import (_cooling_fem, _prepare_thermoelasticity, _validate_cooling_inputs)
 from beamline_core.csv_export import csv_table
+from beamline_core import energy_precision
 from beamline_core.thermal_materials import THERMAL_MATERIALS
 from beamline_core.thermal_comparison import (MIN_WIDTH_EFFECTIVE_SAMPLES, annotate_comparison_samples,
                                               comparison_energies)
@@ -77,6 +81,8 @@ from beamline_core.source_physics import (
     _sr_harmonic_window,
     _sr_undulator_spectrum,
     calculate_source_radiation,
+    source_has_kim_reference,
+    source_kim_flux,
     source_physical_rows,
 )
 from beamline_core.version import (
@@ -8951,6 +8957,8 @@ def _figure_note(bundle):
             continue
         if math.isfinite(value):
             details.append(f'{label}: {value:g} {unit}')
+    if optical_data := bundle['metadata'].get('optical_data_label'):
+        details.append(optical_data)
     return note + ('\n' + '  |  '.join(details) if details else '')
 
 
@@ -15824,7 +15832,7 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
 
 
 def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',quantity='Photon density',include_table=False,
-                         view='2D / 3D',spectrum_range='Full spectrum'):
+                         view='2D / 3D',spectrum_range='Full spectrum',*,show_kim=False):
     """One large Source view at a time; view changes never trace or recalculate."""
     if 'phase' in result:return create_source_phase_figure(result,0. if distance_m is None else distance_m,scale,aspect)
     md=result['metadata'];p=md['parameters'];x=result['x'];y=result['y'];coord=md['coordinate_unit']
@@ -15837,6 +15845,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
     grid=fig.add_gridspec(1,2 if view in ('2D / 3D','Central cuts') else 1,left=.065 if include_table else (.115 if view=='Accepted spectrum' else .09),
         right=right,top=.84,bottom=.17,wspace=.38)
     axes=[]
+    draw_kim = False
     if view=='2D / 3D':
         image=fig.add_subplot(grid[0,0]);surface=fig.add_subplot(grid[0,1],projection='3d');axes=[image,surface]
         maxval=float(np.max(z));positive=max(maxval,1.e-100)
@@ -15927,21 +15936,37 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
             ax.loglog(result['spectrum_energy'],result['spectrum'],linewidth=1.6,label='Accepted dipole fan');label='Dipole photon flux vs energy'
         else:
             curves=md.get('tuning_curves',[]);label='Central-cone flux vs resonant energy · gap tuning'
+            draw_kim = show_kim and bool(curves) and source_has_kim_reference(p)
+            maximum = 0.
             for curve in curves:
+                harmonic = curve['harmonic']
                 en=np.asarray(curve['energy_ev']);flux=np.asarray(curve['flux']);mask=(en>0)&(flux>0)
+                style = (':' if draw_kim else '--') if harmonic % 2 == 0 else '-'
+                detailed_label = f'H{harmonic} · LW' if draw_kim else f'Harmonic {harmonic}'
                 (line,) = ax.loglog(en[mask],flux[mask],linewidth=1.6,
-                                    linestyle='--' if curve['harmonic']%2==0 else '-',label=f'Harmonic {curve["harmonic"]}')
-                line._workbench_csv_series = ''
-                line._workbench_csv_harmonic = curve['harmonic']
-                if curve['harmonic']==md['harmonic'] and mask.any():
+                                    linestyle=style,label=detailed_label)
+                line._workbench_csv_series = 'Detailed (LW)' if draw_kim else ''
+                line._workbench_csv_harmonic = harmonic
+                if mask.any():
+                    maximum = max(maximum, float(flux[mask].max()))
+                if draw_kim and harmonic % 2:
+                    positive_energy = en[en > 0.]
+                    kim = source_kim_flux(p, harmonic, positive_energy)
+                    visible = kim > 0.
+                    if visible.any():
+                        (reference_line,) = ax.loglog(positive_energy[visible], kim[visible],
+                            color=line.get_color(), linestyle='--', linewidth=1.4, label=f'H{harmonic} · Kim')
+                        reference_line._workbench_csv_series = 'Kim reference'
+                        reference_line._workbench_csv_harmonic = harmonic
+                        maximum = max(maximum, float(kim[visible].max()))
+                if harmonic==md['harmonic'] and mask.any():
                     value=float(np.interp(md['energy_ev'],en,flux))
                     if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color='#1c4969',zorder=5,label='Selected operating point')
-            maximum=max((max(curve['flux']) for curve in curves if curve['flux']),default=0.)
             if maximum>0:ax.set_ylim(maximum*1.e-4,maximum*1.4)
             if not curves:ax.text(.5,.5,'Recalculate the source to generate tuning curves.\nThe RML must define its first-harmonic minimum energy / K max.',ha='center',va='center',transform=ax.transAxes)
         ax.set(title=label,xlabel='Photon energy [eV]',ylabel='Photon flux [ph/s'+('/A' if p['current_A'] is None else '')+'/0.1% BW]')
         ax.grid(True,which='both',alpha=.25)
-        if ax.lines:ax.legend(fontsize=9)
+        if ax.lines:ax.legend(fontsize=9,ncols=2 if draw_kim else 1)
     else:raise ValueError('Unknown Source plot view: '+str(view))
     if ((view in ('2D / 3D','Central cuts') and quantity!='Broadband power')
             or (view in ('On-axis spectrum','Accepted spectrum') and spectrum_range=='Selected harmonic')):
@@ -15950,6 +15975,8 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
     h='' if md['harmonic'] is None else f' · harmonic {md["harmonic"]}'
     plane='angular distribution' if md['angular_view'] else f'{md["distance_m"]:g} m from centre'
     if view=='On-axis spectrum':plane='Far field · θ = 0'
+    if view=='Flux vs energy' and p['kind']=='undulator':
+        plane='Far field · '+(f'{1000.*p["current_A"]:g} mA' if p['current_A'] is not None else 'Flux per ampere')
     if view=='Accepted spectrum':
         aperture = 'Auto' if md.get('half_angle_auto') else 'Acceptance'
         plane=f'{aperture} ±{md["half_angle_mrad"]:.5g} mrad in X and Y'
@@ -15961,6 +15988,9 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         ax.tick_params(labelsize=9);ax.xaxis.label.set_size(10);ax.yaxis.label.set_size(10);ax.title.set_fontsize(11)
     footer=('Gap tuning: finite-N circular central cone to its first minimum; filament-beam reference. Even harmonics included when selected.'
         if view=='Flux vs energy' and p['kind']=='undulator' else 'Detailed radiation from RML source parameters. Spectral normalization: 0.1% BW.')
+    if draw_kim:
+        footer = ('Gap tuning · LW integrates the angular intensity to the first minimum. '
+                  'Dashed: Kim on-axis central-cone approximation for odd harmonics.')
     if view=='On-axis spectrum' and p['kind']=='undulator' and spectrum_range=='Selected harmonic' and p['harmonic']%2==0:
         footer='Even harmonics cancel on axis at resonance in this ideal sinusoidal field. The curve includes the finite-length side lobes.'
     if view!='Accepted spectrum':
@@ -16376,7 +16406,8 @@ def _pgm_component_models(document, controls):
                   mirror_name=None, grating=None, mirror=None, unavailable={})
     try:
         profile = _heat_grating(dict(name=component['name'], type=component['type'],
-                                     parameters=parameters, density=density))
+                                     parameters=parameters, density=density,
+                                     contamination=component.get('contamination')))
         _check_pgm_component_materials(profile.substrate,profile.layers)
         models['grating'] = profile
     except ValueError as error:
@@ -16387,7 +16418,8 @@ def _pgm_component_models(document, controls):
             and (pair is not None or _layout_scalar(mirror_parameters, 'systemMount') == 1.)):
         models['mirror_name'] = mirror['name']
         try:
-            stack = _heat_layers(dict(name=mirror['name'], parameters=mirror_parameters))
+            stack = _heat_layers(dict(name=mirror['name'], parameters=mirror_parameters,
+                                      contamination=mirror.get('contamination')))
             _check_pgm_component_materials(*stack)
             models['mirror'] = stack
         except ValueError as error:
@@ -16676,6 +16708,11 @@ def _heat_geometry(document, controls, energy, cff, dcm_retune, notes, cancel=la
                              dimensions=item['dimensions'], index=i,
                              density=_layout_scalar(params, 'lineDensity'),
                              order=int(_layout_scalar(params, 'orderDiffraction', 1.))))
+        film = component.get('contamination')
+        if kind in ('mirror', 'grating') and _active_contamination(film):
+            geometry[-1]['contamination'] = film
+            notes.append(f"{component['name']}: {film['thickness_nm']:g} nm {film['material']} "
+                         f"contamination at {film['density']:g} g/cm³.")
     pair=_heat_ml_pair(document)
     pgm = geometry[pair[1]] if pair is not None else next((g for g in geometry if g['kind']=='grating' and
                 g['name']==controls['grating_name'] and 'cFactor' in g['parameters']),None)
@@ -17663,6 +17700,8 @@ def _heat_layers(element):
         cap = layer('materialTopLayer', 'densityTopLayer', 'thicknessTopLayer', required=code == 3.)
         if cap is not None:
             layers.append(cap)
+    if _active_contamination(film := element.get('contamination')):
+        layers.append((_HeatMaterial(film['material'], film['density']), film['thickness_nm']))
     return substrate, tuple(layers)
 
 
@@ -17726,6 +17765,9 @@ def scan_absorption_edges(bundle, current_rml=None):
                   3.: ('Coating1','Coating2','TopLayer')}.get(code,())
         names.extend(_heat_text(p,'material'+suffix) for suffix in layers
                      if _layout_scalar(p,'thickness'+suffix,1.) > 0.)
+        if (metadata.get('engine') != _SCAN_RAY and kind in ('mirror','grating')
+                and _active_contamination(film := component.get('contamination'))):
+            names.append(film['material'])
         for material in names:
             if not material:
                 continue
@@ -18077,9 +18119,9 @@ def _heat_rcwa_table(element, energy, angle, watts, sampling, cachedir, notify, 
     grid_e = np.exp(np.arange(math.floor(math.log(e_low)/e_step),
                  math.ceil(math.log(e_high)/e_step)+1)*e_step)
     grid_e = np.unique(np.clip(grid_e, _HEAT_MIN_EV, _HEAT_MAX_EV))
-    if element.get('ml_scan') and not full_band:
-        # The point source spans only 0.1%. Resolve that band directly,
-        # including a narrow Bragg response at detuned scan coordinates.
+    point_band = element.get('ml_scan') or element.get('fine_energy_scan')
+    if point_band and not full_band:
+        # Resolve the full 0.1% source band directly in fine scans and ML scans.
         center = element['reference_eV']
         grid_e = np.array([center*(1.-.0005), center, center*(1.+.0005)])
     if full_band:
@@ -18113,8 +18155,12 @@ def _heat_rcwa_table(element, energy, angle, watts, sampling, cachedir, notify, 
               'Blaze', 'blaze', 'aspect', 'lineProfile', 'groove', 'WallAngle')
     params = {key: (val['text'], val['attributes'].get('unit')) for key, val in element['parameters'].items()
               if any(token in key for token in fields)}
-    fingerprint = hashlib.sha256(json.dumps(
-        [_HEAT_SCHEMA, _HEAT_RCWA_MODEL, element['density'], params], sort_keys=True).encode()).hexdigest()[:24]
+    identity = [_HEAT_SCHEMA, _HEAT_RCWA_MODEL, element['density'], params]
+    if _active_contamination(film := element.get('contamination')):
+        identity.append(film)
+    if optical_data := _optical_data_identity():
+        identity.append(optical_data)
+    fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
     path = Path(cachedir)/f'rcwa_{fingerprint}.json' if cachedir is not None else None
     meshes, optical_materials, optical_indices = {}, {}, {}
 
@@ -18156,7 +18202,7 @@ def _heat_rcwa_table(element, energy, angle, watts, sampling, cachedir, notify, 
                          np.max(np.abs(pad(a, b.shape[-1])-b))))
 
     key=(fingerprint,element['order'],element.get('reference_eV'),sampling,full_band,
-         bool(element.get('ml_scan')),(element.get('ml_tuning') or {}).get('fourier_orders_each_side'),
+         bool(point_band),(element.get('ml_tuning') or {}).get('fourier_orders_each_side'),
          (element.get('ml_tuning') or {}).get('depth_steps'))
     node_cache = RCWANodeCache(path,cancel)
     try:
@@ -18528,6 +18574,8 @@ def _heat_cache_key(document, cfg):
     setting['gap_mm'] = cfg.get('gap_mm')
     identity = (_HEAT_MODEL_VERSION, _HEAT_SCHEMA, document['rml_sha256'], setting,
                 controls.get('grating_name'), controls.get('exit_slit_name'), controls['effective'])
+    if optical_data := _optical_data_identity():
+        identity += (optical_data,)
     return hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:20]
 
 
@@ -18593,7 +18641,10 @@ def _ml_scan_chief_efficiency(profile, energy, grazing_deg, order, cachedir=None
         raise ValueError('ML scan requires a positive grating order in the supported RCWA range 1–55.')
     if cachedir is not None:
         path=Path(cachedir)/'ml_chief_rcwa.sqlite3'
-        fingerprint=hashlib.sha256(repr((_HEAT_RCWA_MODEL,profile,order,16)).encode()).hexdigest()
+        identity = (_HEAT_RCWA_MODEL,profile,order,16)
+        if optical_data := _optical_data_identity():
+            identity += (optical_data,)
+        fingerprint=hashlib.sha256(repr(identity).encode()).hexdigest()
         key=(fingerprint,float(energy),float(grazing_deg))
         try:
             path.parent.mkdir(parents=True,exist_ok=True)
@@ -18622,7 +18673,8 @@ def _heat_propagate(element, packets, normals, cfg, caches, cache_directory, not
     sine = np.clip(np.abs(dot), 1.e-10, 1.)
     s_axis = _heat_s_axis(packets.direction, normal)
     pol = _heat_polarization(packets, s_axis)
-    if cfg.get('point_optics')=='fast' and (kind=='grating' or (kind=='mirror' and not element.get('ml_scan'))):
+    if (cfg.get('point_optics')=='fast' and not _active_contamination(element.get('contamination'))
+            and (kind=='grating' or (kind=='mirror' and not element.get('ml_scan')))):
         if kind=='mirror':
             direction=_heat_rows_unit(packets.direction-2.*dot[:,None]*normal)
             outgoing=_heat_outgoing(packets,direction,s_axis,pol,1.,1.)
@@ -20488,6 +20540,12 @@ def _internal_launch(document, cfg, energy, cff, harmonic, cancel, notify, scram
     notes=[] if geometry_notes is None else geometry_notes
     geometry, _ = _heat_geometry(document, options['controls'], energy, options['c_factor'], True, notes, cancel,
                                  notify,scan_ml=True,ml_tuning=ml_tuning)
+    if broadband is None:
+        fine_scan = _fine_optical_energy_scan(cfg)
+        for element in geometry:
+            if (element['kind'] == 'grating' and element.get('reference_eV') == energy
+                    and (fine_scan or _active_contamination(element.get('contamination')))):
+                element['fine_energy_scan'] = True
     packets, _, _ = _heat_source(document, geometry, options, cancel, notify)
     return geometry, options, packets
 
@@ -20704,7 +20762,7 @@ def _misalignment_toroid_terms(elements, position, direction, energy, cancel):
     return phase, scales, first, second, terms
 
 
-def _misalignment_composed_response(geometry, packets, errors, spreads, energy, dispersive, cancel):
+def _misalignment_composed_response(geometry, packets, errors, spreads, energy, dispersive, cancel, weights):
     source = geometry[0]
     frame = misalignment.RayFrame(source['origin'], source['basis'][:, 2], source['basis'][:, :2])
     source_phase = frame.project(packets.position, packets.direction)
@@ -20740,7 +20798,7 @@ def _misalignment_composed_response(geometry, packets, errors, spreads, energy, 
                                                     first[nonzero], second[nonzero], quadratic[nonzero], changes_direction))
         frame = outgoing
     return misalignment.ComposedPreview(planes, source_phase, errors, spreads, energy, packets.energy,
-                                         packets.watts/(packets.energy*_SR_E), dispersive, {})
+                                         weights, dispersive, {})
 
 
 def _misalignment_observations(document):
@@ -20774,6 +20832,48 @@ def _misalignment_opening(element):
 def _misalignment_launch(document, config, energy, cff, harmonic, samples, cancel):
     return _internal_launch(document, dict(config, rays_per_point=samples, optics_mode='accurate'),
                             energy, cff, harmonic, cancel, lambda *_:None, 0)
+
+
+def _misalignment_preview_weights(geometry, packets, energy, cache, cancel):
+    """Apply the film-to-clean spectral response at the nominal preview angles."""
+    weights = packets.watts/(packets.energy*_SR_E)
+    if not len(weights) or not any(_active_contamination(el.get('contamination')) for el in geometry[:-1]):
+        return weights
+    source = geometry[0]
+    path = _misalignment_path(geometry[1:-1], source['origin'][None,:], source['basis'][:,2][None,:],
+                              _HEAT_HC_MM/energy, np.zeros((1,len(geometry)-2,8)))
+    spectrum = packets.energy
+    optics_cache = {}
+    for element, _, _, direction, _, _ in path:
+        cancel()
+        if not _active_contamination(element.get('contamination')):
+            continue
+        sine = float(np.clip(abs(direction[0] @ element['basis'][:,1]),1.e-10,1.))
+        if element['kind'] == 'mirror':
+            substrate, layers = _heat_layers(element)
+            samples = np.linspace(spectrum.min(),spectrum.max(),17)
+            samples = np.unique(np.r_[samples,_heat_material_edge_nodes(
+                (substrate,*(material for material,_ in layers)),samples[0],samples[-1])])
+            responses = []
+            for stack in (layers,layers[:-1]):
+                r_s,r_p,_,_ = _heat_stack_amplitudes(
+                    samples,np.full(len(samples),sine),substrate,stack,optics_cache)
+                responses.append(np.interp(spectrum,samples,(abs(r_s)**2+abs(r_p)**2)*.5))
+        else:
+            groove = float(direction[0] @ element['basis'][:,0])
+            angle = math.degrees(math.asin(min(1.,sine/math.sqrt(max(1.e-20,1.-groove**2)))))
+            grating = dict(element,reference_eV=energy,fine_energy_scan=True)
+            responses = []
+            for optic in (grating,dict(grating,contamination=None)):
+                orders, en, an, table, _, _ = _heat_rcwa_table(
+                    optic,spectrum,np.full(len(spectrum),angle),packets.watts,'Standard',cache,lambda *_:None,cancel)
+                index = int(element['order']-orders[0])
+                nominal = _heat_rcwa_interpolate(
+                    en,an,table[:,:,:,index:index+1],en,np.full(len(en),angle))
+                responses.append(np.interp(spectrum,en,nominal[:, :, 0].mean(axis=1)))
+        film, clean = responses
+        weights *= np.divide(film,clean,out=np.ones_like(film),where=clean>1.e-12)
+    return weights
 
 
 def _misalignment_prepare(document, config, energy, cff, harmonic, cancel, *, samples=32768, quadratic=True,
@@ -20811,13 +20911,17 @@ def _misalignment_prepare(document, config, energy, cff, harmonic, cancel, *, sa
                 spreads[i] = 1.
     dispersive = any(element['kind'] == 'grating' and element['order'] for element in geometry)
     cache = Path(config['output_dir'])/'rcwa_cache'
-    preview = _misalignment_model(geometry, packets, reference, errors, spreads, energy, dispersive, cancel, quadratic)
+    weights = _misalignment_preview_weights(geometry,packets,energy,cache,cancel)
+    preview = _misalignment_model(geometry, packets, reference, errors, spreads, energy, dispersive, cancel, quadratic,
+                                  weights=weights)
     return preview, geometry, options, packets, reference, cache
 
 
-def _misalignment_model(geometry, packets, reference, errors, spreads, energy, dispersive, cancel, quadratic):
+def _misalignment_model(geometry, packets, reference, errors, spreads, energy, dispersive, cancel, quadratic, *, weights=None):
+    if weights is None:
+        weights = packets.watts/(packets.energy*_SR_E)
     if quadratic == 'all':
-        preview = _misalignment_composed_response(geometry, packets, errors, spreads, energy, dispersive, cancel)
+        preview = _misalignment_composed_response(geometry, packets, errors, spreads, energy, dispersive, cancel, weights)
         preview.prepare_reference(_heat_acceptance)
         return preview
 
@@ -20852,7 +20956,7 @@ def _misalignment_model(geometry, packets, reference, errors, spreads, energy, d
         cancel()
         positions, coefficients = linear_projection(center, derivative)
         planes.append(misalignment.PlaneResponse(element, positions, coefficients))
-    preview = misalignment.Preview(planes, errors, spreads, energy, packets.energy, packets.watts/(packets.energy*_SR_E),
+    preview = misalignment.Preview(planes, errors, spreads, energy, packets.energy, weights,
                                    dispersive, {}, toroid)
     preview.reference = preview.evaluate(np.zeros_like(reference), _heat_acceptance, footprint=True)
     preview.reference_footprint = preview.reference.pop('footprint')
@@ -20866,7 +20970,7 @@ def _misalignment_radius_preview(prepared, radii, quadratic, cancel):
     edited = [dict(element, misalignment_surface=surfaces[index]) if index in surfaces else element
               for index, element in enumerate(geometry)]
     return _misalignment_model(edited, packets, reference, model.errors, model.spreads, model.energy,
-                               model.dispersive, cancel, quadratic)
+                               model.dispersive, cancel, quadratic, weights=model.weights)
 
 
 def _misalignment_precise(prepared, changes, cancel, *, footprint=False, radii=None):
@@ -21985,6 +22089,11 @@ _INTERNAL_POINT_MODEL = 'spectral-band-0.1-v3'  # Preserve detailed internal sou
 _INTERNAL_METRICS = (*RESULT_FIELDS, 'centroid_x_um', 'centroid_y_um', 'rms_x_um', 'rms_y_um')
 
 
+def _fine_optical_energy_scan(config):
+    step = config.get('energy_step_ev')
+    return step is not None and 0. < float(step) <= 0.10000001
+
+
 def _internal_cache_scope(meta):
     controls = meta['effective_controls']
     cfg = meta['config']
@@ -21993,6 +22102,10 @@ def _internal_cache_scope(meta):
                 [cfg.get(k) for k in ('current_mA','front_width_mm','front_height_mm')]]
     if meta.get('ml_scan'):
         identity.append('fixed-c-ml-optics-v1')
+    if optical_data := meta.get('optical_data_id'):
+        identity.append(optical_data)
+    if _fine_optical_energy_scan(cfg):
+        identity.append('point-band-rcwa-v1')
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -22024,7 +22137,8 @@ def _preflight_internal_rows(cfg, document, database):
     pair = _heat_ml_pair(document)
     controls = _internal_scan_controls(document,cfg)
     scope = _internal_cache_scope(dict(beamline=document, optics_mode=cfg['optics_mode'],
-        source_band='0.1% full width', effective_controls=controls, config=cfg, ml_scan=pair is not None))
+        source_band='0.1% full width', effective_controls=controls, config=cfg,
+        ml_scan=pair is not None, optical_data_id=_optical_data_identity()))
     prefix = json.dumps([scope])[:-1]
     query = "SELECT key,metrics,stats FROM points WHERE key >= ? AND key < ?"
     # The next ASCII character after the comma used in matching keys is '-'.
@@ -22241,6 +22355,8 @@ def _thermal_bragg_setting(document,cfg,energy,cancel,notify):
     controls=_heat_controls(document,cfg)
     key=['thermal-bragg-v1',_HEAT_SCHEMA,_HEAT_RCWA_MODEL,document['rml_sha256'],
          controls['effective']['grating_line_density_l_mm'],float(energy)]
+    if optical_data := _optical_data_identity():
+        key.append(optical_data)
     digest=hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
     path=Path(cfg['output_dir'])/'rcwa_cache'/f'bragg_{digest}.json'
     try:
@@ -22386,7 +22502,7 @@ def _thermal_surface(fem, nominal):
 
 def _heatload_point_metrics(samples, emitted, energy):
     metrics = _point_metrics(samples,emitted,energy,_RUN_DIODE_DATA,pad_spot_edges=True)
-    near = np.abs(samples[:,2]/energy-1.)<=.02
+    near = energy_precision.in_energy_band(samples[:,2],energy)
     energies,weights = samples[near,2], samples[near,3]
     width = _point_width(energies,weights)
     metrics.update(energy_centroid_eV=float(np.average(energies,weights=weights)) if weights.sum()>0 else math.nan,
@@ -22554,6 +22670,48 @@ def _save_paired_traces(path, baseline, steady, tables):
     _write_transient_cache(path,arrays,meta)
 
 
+def _adaptive_transient_centroids(energy, target, cases, trace, prepare_batch,
+                                  cached_pair=None, save_pair=None, *, looks=energy_precision.LOOKS):
+    """Keep the original optical metrics and spend extra rays on the energy estimates."""
+    initial = {}
+    batches = {key:[] for key in cases}
+    for key,surface in cases.items():
+        if cached_pair is not None and key in cached_pair:
+            metrics = cached_pair[key]
+            sums = np.asarray(metrics['energy_centroid_sums'],dtype=float)
+        else:
+            metrics,sums = trace(surface,initial=True)
+        initial[key] = {name:value for name,value in metrics.items() if name!='energy_centroid_sums'}
+        batches[key].append(sums)
+        if key=='steady' and cached_pair is None and save_pair is not None:
+            save_pair(*(dict(initial[name],energy_centroid_sums=batches[name][0].tolist())
+                        for name in ('cold','steady')))
+
+    finished = 1
+    for stop in looks:
+        for batch in range(finished,stop):
+            prepare_batch(batch)
+            for key,surface in cases.items():
+                batches[key].append(trace(surface,initial=False)[1])
+        cold = np.concatenate(batches['cold'])
+        precision = {key:energy_precision.centroid_precision(
+                         np.concatenate(values),None if key=='cold' else cold,checks=len(looks))
+                     for key,values in batches.items()}
+        met = {key:energy_precision.resolved(values,target) for key,values in precision.items()}
+        finished = stop
+        if all(met.values()):
+            break
+    for key,metrics in initial.items():
+        values = precision[key]
+        offset = values['offset_meV']
+        metrics.update(energy_centroid_eV=energy+offset/1000. if offset is not None else math.nan,
+                       energy_centroid_ci_meV=values['offset_ci_meV'],energy_sampling_batches=finished,
+                       energy_precision_target_meV=target,energy_precision_resolved=met[key])
+        if key!='cold':
+            metrics.update(energy_delta_vs_cold_meV=values['delta_meV'],energy_delta_ci_meV=values['delta_ci_meV'])
+    return initial
+
+
 def _transient_energy_job(job, document, cfg, experiment, cancel):
     _,phase,energy,cff,harmonic,sampling,targets,payload = job
     notify=lambda *_:None
@@ -22575,25 +22733,66 @@ def _transient_energy_job(job, document, cfg, experiment, cancel):
     use_cache = cfg.get('_paired_trace_cache',False)
     path = _paired_trace_cache_path(document,cfg,job,experiment,meshes,steady_faces) if use_cache else None
     cached = _load_paired_traces(path) if path is not None else None
+    precision = cfg.get('_energy_precision_meV')
+
+    def surfaces(faces):
+        return {i:_thermal_surface(dict(displacement_m=face,grid_x_mm=meshes[i][0],
+                                       grid_y_mm=meshes[i][1]),nominal[i]) for i,face in faces.items()}
+
+    def save_pair(baseline,steady):
+        if path is not None:
+            try:
+                _save_paired_traces(path,baseline,steady,rcwa_tables)
+            except OSError:
+                pass
+
+    if precision is not None:
+        cached_pair = None
+        if cached is not None:
+            if rcwa_tables is not None:
+                rcwa_tables.update(cached[2])
+            sums = [np.asarray(metrics.get('energy_centroid_sums',[])) for metrics in cached[:2]]
+            if all(group.shape==(_HEAT_REPLICATES,2) and group.dtype.kind in 'fiu'
+                   and np.isfinite(group).all() and (group[:,0]>=0).all() for group in sums):
+                cached_pair = dict(zip(('cold','steady'),cached[:2]))
+        cases = dict(cold=None,steady=surfaces(steady_faces))
+        cases.update({time:surfaces(faces) for time,faces in transient_faces.items()})
+
+        def prepare_batch(batch):
+            nonlocal geometry,options,packets
+            cancel()
+            # Only photons in this band can contribute to the centroid. Keep
+            # the original source weights and the same rays for every case.
+            del packets
+            geometry,options,packets = _internal_launch(document,cfg,energy,cff,harmonic,cancel,
+                                                         notify,batch,broadband=sampling,ml_tuning=tuning)
+            packets = packets.subset(energy_precision.in_energy_band(packets.energy,energy))
+
+        def trace_energy(deformation, *, initial):
+            cancel()
+            hits,emitted,replicate = _internal_transport(_preview_copy.deepcopy(geometry),options,packets,
+                experiment,cache_dir,cancel,notify,statistics=True,thermal=deformation,rcwa_tables=rcwa_tables)
+            sums = energy_precision.centroid_sums(hits,replicate,energy,_HEAT_REPLICATES)
+            metrics = _heatload_point_metrics(hits,emitted,energy)[0] if initial else None
+            return metrics,sums
+
+        limit = max(_HEAT_COUNTS.values())//_HEAT_COUNTS[sampling]
+        looks = tuple(count for count in energy_precision.LOOKS if count<=limit)
+        metrics = _adaptive_transient_centroids(energy,precision,cases,trace_energy,prepare_batch,cached_pair,
+                                                save_pair,looks=looks)
+        result = metrics.pop('cold'),metrics.pop('steady'),metrics
+        return (*result,cached_pair is not None) if use_cache else result
 
     def trace(faces=None):
         cancel()
-        deformation = None
-        if faces is not None:
-            deformation = {i:_thermal_surface(dict(displacement_m=face,grid_x_mm=meshes[i][0],
-                                                   grid_y_mm=meshes[i][1]),nominal[i])
-                           for i,face in faces.items()}
+        deformation = surfaces(faces) if faces is not None else None
         hits, emitted = _internal_transport(_preview_copy.deepcopy(geometry),options,packets,
             experiment,cache_dir,cancel,notify,thermal=deformation,rcwa_tables=rcwa_tables)
         return _heatload_point_metrics(hits,emitted,energy)[0]
 
     if cached is None:
         baseline,steady = trace(),trace(steady_faces)
-        if path is not None:
-            try:
-                _save_paired_traces(path,baseline,steady,rcwa_tables)
-            except OSError:
-                pass
+        save_pair(baseline,steady)
     else:
         baseline,steady,tables = cached
         # Replay the table state after the two traces. A transient trace then
@@ -22618,8 +22817,10 @@ def _internal_pool_transient(job):
     phase=job[1]
     _,data=_transient_job_payload(job[-1])
     count = 0 if phase=='Bragg alignment' else 1 if phase=='Heatload' else 2+len(data[-1])
-    if phase=='Paired internal traces' and len(result)==4 and result[3]:
-        count -= 2
+    if phase=='Paired internal traces':
+        count *= result[0].get('energy_sampling_batches',1)
+        if len(result)==4 and result[3]:
+            count -= 2
     return result,None,started,time.monotonic(),os.getpid(),dict(launched_rays_total=count*_HEAT_COUNTS[job[5]])
 
 
@@ -22693,11 +22894,16 @@ def _transient_scan(request, cfg, emit, preview=None):
     global _CANCEL_FILE, _EVENT_CALLBACK
     settings = dict(request['thermal_sweep'])
     prehold_duration(settings)
+    precision = float(settings.get('energy_precision_meV',energy_precision.TARGET_MEV))
+    if not math.isfinite(precision) or precision <= 0.:
+        raise ValueError('Enter a positive energy precision in meV.')
+    settings['energy_precision_meV'] = precision
     full=settings.get('mode')=='full'
     cfg = dict(cfg,**{key:settings[key] for key in ('current_mA','front_width_mm','front_height_mm')
                      if settings.get(key) not in (None,'')})
     cfg['_paired_rcwa_reuse']=True
     cfg['_paired_trace_cache']=True
+    cfg['_energy_precision_meV']=precision
     _apply_config(cfg)
     _CANCEL_FILE = Path(request['cancel_file']) if request.get('cancel_file') else None
     _EVENT_CALLBACK = emit
@@ -22911,10 +23117,14 @@ def _transient_scan(request, cfg, emit, preview=None):
         payloads.append((meshes,{index:data[i] for index,data in steady_faces.items()},faces))
     traced_rows=rows
     cached_pairs=0
+    refined_points=unresolved_points=0
     trace_jobs=optical_jobs('Paired internal traces',targets,payloads)
     for done,(i,(baseline,steady,traced_at,cache_hit)) in enumerate(
             phase_results('Paired internal traces',trace_jobs),1):
         cached_pairs += cache_hit
+        refined_points += baseline['energy_sampling_batches']>1
+        unresolved_points += not all(metrics['energy_precision_resolved']
+                                     for metrics in (baseline,steady,*traced_at.values()))
         for key in fields:
             fields[key][0,i] = steady[key]
         for row in snapshots_by_index[i]:
@@ -22923,9 +23133,13 @@ def _transient_scan(request, cfg, emit, preview=None):
         publish('Paired internal traces',done,len(trace_jobs))
     emit(dict(type='message',message=f'Paired trace cache · {cached_pairs}/{len(trace_jobs)} '
               'operating points reused Without Heatload and Steady.'))
+    emit(dict(type='message',message=f'Energy centroid · {refined_points}/{len(energies)} operating points refined · '
+              f'{unresolved_points} unresolved at ±{precision:g} meV.'))
     completed = np.ones((1,len(energies)),bool)
     result = dict((key,value) for key,value in histories[primary].items() if key not in ('index','name','rows'))
     result.update(settings=settings,mirror=eligible[primary]['name'],target=target,rows=rows,
+                  energy_precision=dict(refined_points=refined_points,unresolved_points=unresolved_points,
+                                        total_points=len(energies)),
                   optics=[histories[i] for i in sorted(histories)],conductivity_W_mK=conductivity,max_workers_used=max_workers_used,
                   specific_heat_model=props.specific_heat_reference.label,
                   specific_heat_at_coolant_J_kg_K=models[primary].cp_at_coolant,
@@ -23771,6 +23985,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         emit(dict(type='stage_plan', steps=stages))
     guide = None
     if (bragg_map and cfg['mode']=='SURVEY' and rcwa_maps and cfg.get('ml_survey_use_monodesign')
+            and _optical_data_identity() is None
             and component_models['grating'] is not None and component_models['mirror'] is not None):
         guide = _saved_ml_survey_guide(request,cfg,document,component_models,energies,cs)
     legacy_bragg = bragg_map and guide is None
@@ -23782,6 +23997,10 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                     effective_controls=controls,reference_c=None if dcm else float(cs[0]),
                     source_flux_model=('Internal detailed radiation packets' if engine==_SCAN_INTERNAL else 'RayUI native RML source'),
                     source_band='0.1% full width',number_rays=cfg['rays_per_point'])
+    if engine != _SCAN_RAY:
+        metadata['optical_data_id'] = _optical_data_identity()
+        if cfg['optics_mode'] == 'accurate' or metadata['optical_data_id']:
+            metadata['optical_data_label'] = _optical_data_label()
     bundle = dict(energies=energies,c_values=cs,harmonic=np.zeros(len(energies),int),fields=fields,exact_mask=done,
                   validation_mask=np.zeros(shape,bool),allowed_mask=np.zeros(shape,bool),uncertainty=np.full(shape,np.nan),
                   exact_values=[],metadata=metadata,validation=None)
@@ -23799,6 +24018,15 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         source = source_radiation_parameters(document)
     if engine not in (_SCAN_INTERNAL,_SCAN_RAY,'Compare'):
         raise ValueError('Unknown scan tracer.')
+    films = {component['name']: film for index,component in enumerate(document['components'])
+             if _heat_kind(component,index) in ('mirror','grating')
+             and _active_contamination(film := component.get('contamination'))}
+    if films:
+        metadata['contamination'] = dict(elements=films, applied=engine != _SCAN_RAY)
+        if engine != _SCAN_RAY:
+            metadata['optical_data_label'] = _optical_data_label()
+        if engine != _SCAN_INTERNAL:
+            emit(dict(type='message',message='Workbench contamination films apply to the Internal tracer only.'))
     if point and (not np.all(np.isfinite(energies) & (energies>0)) or
                   (not dcm and not auto_bragg and (point['cff'] is None or not math.isfinite(point['cff']) or point['cff']<=1))):
         raise ValueError('Specify a positive photon energy and a PGM c greater than one.')
@@ -23853,6 +24081,9 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                                  'other mirrors and gratings use unit efficiency')
             else:
                 optical_model += '; ML pair at requested E/c with energy- and angle-dependent response'
+            metadata['optical_model'] = optical_model
+        if films:
+            optical_model += '; material response on optics with a contamination film'
             metadata['optical_model'] = optical_model
         band_label = 'broadband' if request.get('thermal_effects') else '0.1% full source band'
         emit(dict(type='message',message=f"Internal {cfg['optics_mode']} · {band_label} · {optical_model}. Crystal and foil response active."))
@@ -24620,6 +24851,8 @@ def _run_map_refinement(request, cfg, emit):
     document = inspect_rml(cfg['rml_path'])
     if document['rml_sha256'] != meta['beamline']['rml_sha256']:
         raise ValueError('The RML revision does not match the saved map.')
+    if meta.get('optical_data_id') != _optical_data_identity():
+        raise ValueError('The active optical material tables do not match the saved map.')
     _CANCEL_FILE = Path(request['cancel_file']) if request.get('cancel_file') else None
     _apply_config(cfg)
     emit(dict(type='stage',stage='Select refinement points',message='Subdivide energy and c intervals near map features'))

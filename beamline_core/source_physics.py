@@ -874,13 +874,43 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
 _SR_TUNING_CURVE_CACHE={}
 
 
+def source_has_kim_reference(parameters):
+    """The planar on-axis formula needs a defined gap-tuning range."""
+    return (parameters.get('kind') == 'undulator' and parameters.get('ratio') == 0.
+            and (parameters.get('kmax') or 0.) > 0.)
+
+
+def source_kim_flux(parameters, harmonic, energy_ev):
+    """Kim central-cone reference for odd harmonics of a planar undulator.
+
+    The energy samples follow the resonance as the gap changes. Flux uses
+    the same 0.1% bandwidth and ring current (or per-ampere units) as LW.
+    """
+    from scipy.constants import alpha
+    from scipy.special import jv
+
+    if not source_has_kim_reference(parameters) or harmonic < 1 or harmonic % 2 == 0:
+        raise ValueError('Kim reference requires an odd harmonic of a planar undulator with a defined tuning range.')
+    energy = np.asarray(energy_ev, dtype=float)
+    resonance_ratio = harmonic * parameters['zero_field_fundamental_ev'] / energy
+    k_squared = np.maximum(0., 2. * (resonance_ratio - 1.))
+    denominator = 1. + k_squared / 2.
+    argument = harmonic * k_squared / (4. * denominator)
+    order = (harmonic - 1) // 2
+    bessel_difference = jv(order, argument) - jv(order + 1, argument)
+    q_n = harmonic * k_squared / denominator * bessel_difference**2
+    current = parameters['current_A'] if parameters['current_A'] is not None else 1.
+    return math.pi * alpha * parameters['periods'] * .001 * current / _SR_E * q_n
+
+
 def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callback=None):
     """Gap-tuning curves at exact resonance; finite-N circular central cone.
 
     Single-electron LW intensities are integrated over theta <=
-    sqrt((1+K²/2)/(n*N))/gamma. This is a filament-beam reference, like the
-    example tuning envelope. It also resolves finite off-axis even-harmonic
-    intensity, without applying an odd-only Bessel approximation to it.
+    sqrt((1+K²/2)/(n*N))/gamma. At fixed on-axis resonance the angular phase
+    varies as theta squared, driving the interference intensity to its first
+    zero at the cone rim. The vector integral also resolves off-axis intensity
+    for even harmonics in this filament-beam model.
     """
     cancel=cancel or (lambda:None);p=parameters
     if p['kind']!='undulator' or p.get('kmax') is None:return []

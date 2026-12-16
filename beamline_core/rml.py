@@ -9,9 +9,11 @@ import xml.etree.ElementTree as ET
 from functools import cache
 from pathlib import Path
 
+from . import contamination
+
 
 def _xml_value(element):
-    children=list(element)
+    children=[child for child in element if child.tag is not ET.Comment]
     if not children: return (element.text or '').strip()
     return dict(text=(element.text or '').strip(), attributes=dict(element.attrib),
                 children=[dict(tag=child.tag,value=_xml_value(child)) for child in children])
@@ -183,7 +185,7 @@ def saved_thermal_openings(metadata, resolve_controls=resolve_pgm_controls):
 def inspect_rml(path):
     path=Path(path).expanduser().resolve()
     content=path.read_bytes()
-    root=ET.fromstring(content)
+    root=ET.fromstring(content, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
     objects=root.findall('./beamline/object')
     if not objects and root.tag=='beamline': objects=root.findall('./object')
     if not objects: raise ValueError('The RML has no beamline objects.')
@@ -197,6 +199,8 @@ def inspect_rml(path):
 
         def visit(element, prefix):
             for child in element:
+                if child.tag is ET.Comment:
+                    continue
                 name = child.get('id') or child.get('name') or child.tag
                 location = f'{prefix}/{name}' if prefix else name
                 xml = serialize(child)
@@ -212,9 +216,13 @@ def inspect_rml(path):
     components=[]
     for index,obj in enumerate(objects):
         parameters, flattened = parameter_rows(obj)
-        components.append(dict(index=index+1,name=obj.get('name') or f'Element {index+1}',
+        component = dict(index=index+1,name=obj.get('name') or f'Element {index+1}',
                          type=obj.get('type','unknown'),attributes=dict(obj.attrib),
-                         parameters=parameters,flat_parameters=flattened))
+                         parameters=parameters,flat_parameters=flattened)
+        film = contamination.read(obj)
+        if film is not None:
+            component['contamination'] = film
+        components.append(component)
     source=components[0]; target=components[-1]
     grating=next((o for o in components if any(p['id']=='cFactor' for p in o['parameters'])),None)
     def value(obj,key):

@@ -52,7 +52,8 @@ def stage_runtime(stage, version, slug, commit):
     shutil.copyfile(python / 'LICENSE.txt', notices / 'Python-LICENSE.txt')
     runtime = [f'BEAMLINE Workbench {version}', f'Source: {commit}',
                f'CPython {platform.python_version()} (64-bit)']
-    datas = [(notices, 'licenses'), (stage / 'files', 'portable_files')]
+    datas = [(notices, 'licenses'), (stage / 'files', 'portable_files'),
+             (stage / 'beamline_core' / 'assets', 'beamline_core/assets')]
 
     # CPython on Windows can use DLL-embedded Tcl/Tk ZIPs. Explicitly collect
     # the matching script libraries so that initialization also works frozen.
@@ -114,7 +115,8 @@ def verify_archive(exe, expected_files):
     included = {name for name in names if name.startswith('portable_files/')}
     if included != expected_files:
         raise ValueError(f'Unexpected bundled input files: {sorted(included ^ expected_files)}')
-    needed = {'scipy/stats/_sobol_direction_numbers.npz', '_tcl_data/init.tcl', '_tk_data/tk.tcl'}
+    needed = {'scipy/stats/_sobol_direction_numbers.npz', '_tcl_data/init.tcl', '_tk_data/tk.tcl',
+              'beamline_core/assets/workbench.ico', 'beamline_core/assets/workbench.png'}
     if not needed <= names:
         raise ValueError(f'Missing runtime files: {sorted(needed - names)}')
     print(f'Checked {len(included)} example and calibration files. No saved results in the bundle.')
@@ -146,6 +148,7 @@ def main():
             [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--console',
              '--hide-console', 'hide-early', '--noupx', '--name', name, '--version-file', str(version_file),
              '--specpath', str(stage), '--workpath', str(stage / 'work'), '--distpath', str(stage / 'dist'),
+             '--icon', str(stage / 'beamline_core' / 'assets' / 'workbench.ico'),
              '--paths', str(stage),
              *(arg for source, target in datas for arg in ('--add-data', f'{source}:{target}')),
              str(stage / 'tools' / 'windows' / 'portable_entry.py')],

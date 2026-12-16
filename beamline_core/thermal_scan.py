@@ -15,6 +15,7 @@ TRANSIENT_STAGES = ('Source / scan grid', 'Heatload', 'Transient conduction',
                     'Paired internal traces', 'Finalize / save')
 TRANSIENT_VIEWS = ('Hysteresis', 'Scan history', 'Hysteresis difference')
 FULL_SCAN_VIEWS = ('Full scan comparison', 'Scan history')
+ENERGY_DELTA_VIEW = 'Energy shift · warm minus cold'
 TRANSIENT_METRICS = (
     ('temperature','Peak surface temperature','Peak surface temperature [°C]'),
     ('energy_centroid_eV','Energy offset','Energy offset [meV]'),
@@ -450,12 +451,34 @@ def transient_views(result):
         views = (views[0],*(f'Scan history · {optic["name"]}' for optic in optics),*views[2:])
     if full:
         views = (views[0],*(label for _,label,_ in TRANSIENT_METRICS),*views[1:])
+    else:
+        views = (views[0],'Energy offset',*views[1:])
+    views = (*views,ENERGY_DELTA_VIEW)
     rows = result.get('rows',())
     if any(row.get('leg') in ('Forward','Harmonic change') for row in rows):
         views = (*views,POWER_FOOTPRINTS_VIEW,*_POWER_FOOTPRINTS_PLOTS)
     if rows and {'time_s','steady_surface_c','transient_surface_c','hotspot_y_mm'} <= rows[0].keys():
         views = (*views,TEMPERATURE_HOTSPOT_VIEW,_TEMPERATURE_VIEW,_HOTSPOT_VIEW)
     return (*views,BRAGG_LOAD_VIEW,BRAGG_TRANSMISSION_VIEW) if result.get('bragg_optics') else views
+
+
+def _draw_energy_precision(axis, line, metrics, *, paired=False):
+    key = 'energy_delta_ci_meV' if paired else 'energy_centroid_ci_meV'
+    if not any(key in entry for entry in metrics):
+        return
+    halfwidth = np.asarray([entry.get(key,np.nan) for entry in metrics],dtype=float)
+    target = np.asarray([entry.get('energy_precision_target_meV',np.nan) for entry in metrics],dtype=float)
+    x,y = np.asarray(line.get_xdata()),np.asarray(line.get_ydata())
+    valid = np.isfinite(halfwidth) & np.isfinite(y)
+    line._workbench_csv_uncertainty = halfwidth
+    bars = axis.errorbar(x[valid],y[valid],yerr=halfwidth[valid],fmt='none',
+                         ecolor=line.get_color(),elinewidth=.8,alpha=.45,zorder=line.get_zorder()-.1)
+    for collection in bars.lines[2]:
+        collection._workbench_csv_skip = True
+    unresolved = np.isfinite(y) & np.isfinite(target) & (~valid | (halfwidth>target))
+    mark = axis.scatter(x[unresolved],y[unresolved],s=22,facecolors='none',
+                        edgecolors=line.get_color(),linewidths=.8,zorder=line.get_zorder()+.2)
+    mark._workbench_csv_skip = True
 
 
 def transient_preview_views(frame):
@@ -554,11 +577,14 @@ def create_transient_preview_figure(frame, view, *, figure=None, openings=''):
             ax.set_ylabel(label)
             for trace,color,style in (('Without Heatload','#646e7a',':'),
                                        ('Steady',colors[1],'--'),('Transient',colors[0],'-')):
-                values = np.asarray([row.get('metrics',{}).get(trace,{}).get(key,np.nan) for row in rows],dtype=float)
+                samples = [row.get('metrics',{}).get(trace,{}) for row in rows]
+                values = np.asarray([sample.get(key,np.nan) for sample in samples],dtype=float)
                 if key=='energy_centroid_eV':
                     values = 1000.*(values-scan_energy)
                 (line,) = ax.plot(x,values,ls=style,marker='.',ms=4,color=color,label=trace)
                 line._workbench_csv_harmonic = [row.get('harmonic') or 0 for row in rows]
+                if key=='energy_centroid_eV':
+                    _draw_energy_precision(ax,line,samples)
             annotate_comparison_samples(ax,key,
                 (metrics for row in rows for metrics in row.get('metrics',{}).values()))
         axes[0].legend(frameon=False,fontsize=7)
@@ -961,7 +987,9 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
             footer = 'The shutter is closed during the initial hold. The scan starts at coolant temperature.'
     else:
         difference = view==TRANSIENT_VIEWS[2]
-        single = tuple(metric for metric in TRANSIENT_METRICS if full and metric[1]==view)
+        paired = view==ENERGY_DELTA_VIEW
+        single = (('energy_centroid_eV',ENERGY_DELTA_VIEW,'Energy shift [meV]'),) if paired else tuple(
+            metric for metric in TRANSIENT_METRICS if metric[1]==view and (full or view=='Energy offset'))
         if single:
             fig.subplots_adjust(left=.105,right=.96,bottom=.125,top=.81)
             panels = (fig.add_subplot(111),)
@@ -974,9 +1002,12 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                   ('Transient forward','#076d94','-'),('Transient reverse','#8646a0','-'))
         if full:
             curves=(*curves[:2],('Transient','#076d94','-'))
+        if paired:
+            curves=curves[1:]
         if not difference:
             fig.legend([Line2D([],[],color=color,ls=ls,lw=1.8) for _,color,ls in curves],
-                       [name for name,_,_ in curves],loc='upper left',bbox_to_anchor=(.062,.888),
+                       [f'{name} minus cold' if paired else name for name,_,_ in curves],
+                       loc='upper left',bbox_to_anchor=(.062,.888),
                        frameon=False,ncol=4,fontsize=8)
         for ax,(key,_,label) in zip(panels,single or TRANSIENT_METRICS):
             probes = [probe for probe in ALL_END_FACE_READINGS if 'steady_'+probe[0] in rows[0]] if key=='temperature' and not difference else ()
@@ -993,20 +1024,32 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                 ax.plot(energy[forward],delta,color='#8646a0',lw=1.5,label='Reverse minus forward')
                 ax.set_ylabel('Δ '+label)
                 continue
-            for mode,(name,color,ls) in enumerate(curves):
+            if paired:
+                ax.axhline(0.,color='#8a99a3',lw=.8)
+            for mode,(name,color,ls) in enumerate(curves,int(paired)):
                 group = reverse if mode==3 else forward
                 metric = name if mode<2 else 'Transient'
+                samples = [row['metrics'].get(metric,{}) for row in rows]
                 if key=='temperature':
                     values = [settings['temperature'] if mode==0 else
                               row['steady_surface_c' if mode==1 else 'transient_surface_c'] for row in rows]
                 else:
-                    values = [row['metrics'][metric].get(key,np.nan) for row in rows]
+                    values = [sample.get(key,np.nan) for sample in samples]
                 values = np.asarray(values,dtype=float)
                 if key=='energy_centroid_eV':
-                    values = 1000.*(values-energy)
+                    reference = (np.asarray([row['metrics'].get('Without Heatload',{}).get(key,np.nan)
+                                             for row in rows],dtype=float) if paired else energy)
+                    values = 1000.*(values-reference)
+                    if paired:
+                        values = np.asarray([sample.get('energy_delta_vs_cold_meV',value)
+                                             for sample,value in zip(samples,values)],dtype=float)
                 marker = '.' if full else None
-                (line,) = ax.plot(energy[group],values[group],color=color,ls=ls,lw=1.5,marker=marker,ms=2.5,label=name)
+                curve_label = f'{name} minus cold' if paired else name
+                (line,) = ax.plot(energy[group],values[group],color=color,ls=ls,lw=1.5,
+                                  marker=marker,ms=2.5,label=curve_label)
                 line._workbench_csv_harmonic = export_harmonic[group]
+                if key=='energy_centroid_eV':
+                    _draw_energy_precision(ax,line,[sample for sample,keep in zip(samples,group) if keep],paired=paired)
                 if probes and mode>0:
                     prefix = 'steady_' if mode==1 else 'transient_'
                     for probe,probe_label,probe_color,probe_marker in probes:
@@ -1037,6 +1080,9 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                       if difference else 'Same broadband start rays at each energy. Energy centroid and resolving power use ±2% around nominal energy.')
         if not difference and outside.any() and (not single or single[0][0]=='beamline_flux'):
             footer += '\nGold diamonds mark settings outside the common half-power band.'
+        if not difference and (not single or single[0][0]=='energy_centroid_eV') and 'energy_precision_meV' in settings:
+            footer += (f'\nError bars show estimated 95% intervals. '
+                       f'Open circles mark intervals wider than ±{settings["energy_precision_meV"]:g} meV or unavailable.')
     if result.get('extrapolated_intervals_c'):
         footer += ' Extrapolated material properties.'
     if '\n' in footer:

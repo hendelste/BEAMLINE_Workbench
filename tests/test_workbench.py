@@ -519,6 +519,39 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(branch['k'],params['k'])
             self.assertEqual(half_angle,.001)
 
+    def test_source_kim_reference_preserves_lw_and_separates_exports(self):
+        parameters = dict(kind='undulator', ratio=0., kmax=3.325, current_A=.1,
+                          periods=29, zero_field_fundamental_ev=584.271)
+        curves = [dict(harmonic=h, energy_ev=[100.*h, 200.*h], flux=[1.e14, 8.e13]) for h in (1, 2, 3)]
+        result = dict(x=np.zeros(1), y=np.zeros(1), density=np.ones((1, 1)), metadata=dict(
+            parameters=parameters, coordinate_unit='mm', density_unit='ph/s/mm²/0.1% BW',
+            energy_ev=100., harmonic=1, angular_view=False, distance_m=10.,
+            source_name='Test planar source', tuning_curves=curves))
+
+        original = workbench.create_source_figure(result, view='Flux vs energy')
+        overlay = workbench.create_source_figure(result, view='Flux vs energy', show_kim=True)
+        lines = overlay.axes[0].lines
+        detailed = [line for line in lines if line._workbench_csv_series == 'Detailed (LW)']
+        reference = [line for line in lines if line._workbench_csv_series == 'Kim reference']
+        self.assertEqual([line._workbench_csv_harmonic for line in reference], [1, 3])
+        for before, after in zip(original.axes[0].lines, detailed, strict=True):
+            np.testing.assert_array_equal(before.get_xdata(), after.get_xdata())
+            np.testing.assert_array_equal(before.get_ydata(), after.get_ydata())
+        self.assertAlmostEqual(reference[0].get_ydata()[0] / 1.e14, 3.918, places=2)
+        self.assertEqual(reference[0].get_color(), detailed[0].get_color())
+        self.assertEqual(reference[0].get_linestyle(), '--')
+
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output) / 'source.csv'
+            export_plot_csv(overlay, path)
+            data = path.read_text(encoding='utf-8-sig')
+            self.assertIn('Detailed (LW)', data)
+            self.assertIn('Kim reference', data)
+
+        parameters['ratio'] = .8
+        unsupported = workbench.create_source_figure(result, view='Flux vs energy', show_kim=True)
+        self.assertEqual(len(unsupported.axes[0].lines), len(curves))
+
     def test_broadband_rcwa_cache_migrates_all_orders_and_appends_nodes(self):
         first,second = '1000.00000000/2.00000000/1/16','1000.00000000/3.00000000/1/16'
         values = np.array([[.02,.08,.2],[.02,.06,.22]])

@@ -27,6 +27,55 @@ class WorkbenchFigureCanvasTkAgg(FigureCanvasTkAgg):
         super().draw()
 
 
+class WindowsWindowIcons:
+    """Set native icon sizes for a per-monitor DPI-aware Tk window."""
+
+    def __init__(self, root, path):
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        self.path = str(path)
+        self.handles = {}
+        self.metrics = getattr(user32, 'GetSystemMetricsForDpi', None)
+        get_ancestor = user32.GetAncestor
+        get_ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        get_ancestor.restype = wintypes.HWND
+        self.window = get_ancestor(root.winfo_id(), 2)  # GA_ROOT, Tk's wrapper window.
+        self.load = user32.LoadImageW
+        self.load.argtypes = (
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        )
+        self.load.restype = wintypes.HICON
+        self.send = user32.SendMessageW
+        self.send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        self.send.restype = wintypes.LPARAM
+        self.destroy = user32.DestroyIcon
+        self.destroy.argtypes = (wintypes.HICON,)
+        self.destroy.restype = wintypes.BOOL
+
+    def apply(self, dpi):
+        if self.metrics is None or not self.window:
+            return
+        # ICON_SMALL and ICON_BIG with their matching SM_CX/CY icon metrics.
+        for kind, width_metric, height_metric in ((0, 49, 50), (1, 11, 12)):
+            width = self.metrics(width_metric, dpi)
+            height = self.metrics(height_metric, dpi)
+            handle = self.load(None, self.path, 1, width, height, 0x0010)  # IMAGE_ICON, LR_LOADFROMFILE
+            if handle:
+                self.send(self.window, 0x0080, kind, handle)  # WM_SETICON
+                previous = self.handles.get(kind)
+                self.handles[kind] = handle
+                if previous:
+                    self.destroy(previous)
+
+    def close(self):
+        for handle in self.handles.values():
+            self.destroy(handle)
+        self.handles.clear()
+
+
 class TkMonitorScaling:
     def __init__(self, root):
         self.root = root

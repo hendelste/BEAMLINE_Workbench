@@ -243,7 +243,7 @@
   <object name="Plane Mirror" type="Plane Mirror" uuid="78238148-18dd-486b-8e50-d669941c2c3a">
    <param id="geometricalShape" comment="rectangle" enabled="T">0</param>
    <param id="totalWidth" unit="mm" enabled="T">20</param>
-   <param id="totalLength" unit="mm" enabled="T">450</param>
+   <param id="totalLength" unit="mm" enabled="T">500</param>
    <param id="grazingIncAngle" unit="°" enabled="F">6.502228034220508</param>
    <param id="distancePreceding" unit="mm" enabled="F">8413.398973667317</param>
    <param id="azimuthalAngle" unit="°" enabled="F">0</param>
@@ -259,7 +259,7 @@
    <param id="reflectivityType" comment="Derived by Material" enabled="T">1</param>
    <param id="reflectivitySenkrecht" enabled="T">0.80254</param>
    <param id="reflectivityParallel" enabled="T">0.770189</param>
-   <param id="reflectivityPhase" enabled="T">174.653</param>
+   <param id="reflectivityPhase" enabled="T">-5.34723</param>
    <param id="materialSubstrate" enabled="T">Si</param>
    <param id="roughnessSubstrate" unit="nm" enabled="T">0.3</param>
    <param id="densitySubstrate" unit="g/cm³" auto="T" enabled="T">2.32</param>
@@ -357,7 +357,7 @@
    <param id="azimuthalBeta" unit="°" auto="T" enabled="T">-80.98773030520969</param>
    <param id="designEnergyMounting" unit="eV" auto="T" enabled="T">100</param>
    <param id="followingMode" comment="off" enabled="T">0</param>
-   <param id="sourcePhotonEnergy" unit="eV">0</param>
+   <param id="sourcePhotonEnergy" unit="eV">9.45697e-308</param>
    <param id="cFactor" enabled="T">2.25</param>
    <param id="orderDiffraction" enabled="T">1</param>
    <param id="calculatedPhotonEnergy" unit="eV">100</param>

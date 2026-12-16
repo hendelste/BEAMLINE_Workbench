@@ -114,6 +114,7 @@ def _axis_tables(axis, shared_color):
     grouped = {}
     overlays = {}
     curves = {}
+    intervals = {}
     references = []
 
     def map_label(unit):
@@ -178,7 +179,11 @@ def _axis_tables(axis, shared_color):
                 curves.setdefault('', []).append((xx, yy, harmonic))
             elif not (legacy_lines and not label and line.get_linestyle() == 'None'):
                 series = getattr(line, '_workbench_csv_series', label)
-                curves.setdefault(series, []).append((xx, yy, _harmonic_column(line,len(xx))))
+                harmonic = _harmonic_column(line,len(xx))
+                curves.setdefault(series, []).append((xx, yy, harmonic))
+                uncertainty = getattr(line,'_workbench_csv_uncertainty',None)
+                if uncertainty is not None:
+                    intervals.setdefault(series,[]).append((xx,_filled(uncertainty),harmonic))
         elif label:
             if transform == axis.get_xaxis_transform() and np.all(xx == xx[0]):
                 references.append((f'{label} · {x}', xx[:1]))
@@ -220,6 +225,9 @@ def _axis_tables(axis, shared_color):
             yield (f'{x} · {curve_name}', f'{y} · {curve_name}'), (xx, yy), 1, harmonic
         else:
             yield (x, metric), (xx, yy), 1, harmonic
+        if series in intervals:
+            xx,halfwidth,harmonic = _join_chunks(intervals[series])
+            yield (x,f'{metric} · 95% CI half-width [meV]'), (xx,halfwidth), 1, harmonic
     for header, column in references:
         yield (header,), (column,), 0, None
 

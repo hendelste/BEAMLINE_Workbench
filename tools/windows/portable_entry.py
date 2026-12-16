@@ -174,7 +174,7 @@ def check_desktop_exports(scan_result, design_directory):
     import tkinter as tk
     from unittest.mock import patch
 
-    from beamline_core import mono_design_gui, workbench_gui
+    from beamline_core import contamination, mono_design_gui, workbench_gui
     from beamline_core.absorption_edges import _EdgeGuides
     from beamline_core.configuration import DEFAULT_CONFIG
     from beamline_core.mono_design_engine import read_result
@@ -249,6 +249,25 @@ def check_desktop_exports(scan_result, design_directory):
                     design.export_button.invoke()
                 with patch.object(mono_design_gui, 'ask_save_file', return_value=str(folder / 'design.png')):
                     design.save_plot_button.invoke()
+
+                beamline = folder / 'UE48-PGM-CAT.rml'
+                shutil.copyfile(data / 'files' / 'EMIL' / beamline.name, beamline)
+                app._activate_beamline_rml(beamline, show_error=True)
+                document = app._scan_rml_document()
+                index = next(i for i, element in enumerate(document['components'])
+                             if element['type'] == 'Plane Grating')
+                app.right_tabs.select(app.tabs['rml'])
+                app._set_beamline_element(index, document['components'][index])
+                root.update()
+                if (not app._beamline_contamination_panel.winfo_ismapped()
+                        or app._beamline_film_enabled.get() or app._beamline_film_thickness.get() != '0'):
+                    raise RuntimeError('The packaged Beamline editor did not show the default contamination settings.')
+                app._beamline_film_toggle.invoke()
+                app._beamline_film_thickness.set('5')
+                app._beamline_apply_parameters.invoke()
+                revised = app._scan_rml_document()['components'][index].get('contamination')
+                if revised != contamination.settings(True, 'C', 2., 5.):
+                    raise RuntimeError('The packaged Beamline editor did not save its contamination film.')
 
             for name in ('energy', 'design'):
                 if len((folder / f'{name}.txt').read_text(encoding='utf-8-sig').splitlines()) < 2:
