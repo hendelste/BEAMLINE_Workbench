@@ -53,6 +53,11 @@ def use_workbench_theme(style, root):
 
     chevron('Combobox.downarrow', 'down', (28, 17))
     chevron('Menubutton.indicator', 'down', (18, 17))
+    combo_layout = style.layout('TCombobox')
+    for element, options in combo_layout:
+        if element == 'Combobox.downarrow':
+            options['sticky'] = ''
+    style.layout('TCombobox', combo_layout)
     for direction, arrows in (('Vertical', ('up', 'down')), ('Horizontal', ('left', 'right'))):
         prefix = direction + '.Scrollbar.'
         vertical = direction == 'Vertical'
@@ -104,8 +109,13 @@ class WorkbenchPlotToolbar(NavigationToolbar2Tk):
         button = super()._Button(text, image_file, toggle, command)
         self._skin(button)
         if text in ('Home', 'Pan'):
-            button.configure(text='Fit' if text == 'Home' else text, compound='left')
+            button.configure(text='Fit' if text == 'Home' else text, compound='left', width=0)
         return button
+
+    def _rescale(self):
+        super()._rescale()
+        for name in ('Home', 'Pan'):
+            self._buttons[name].configure(width=0)
 
     def _Spacer(self):
         separator = tk.Frame(self, height='16p', width=1, background=_EDGE)
