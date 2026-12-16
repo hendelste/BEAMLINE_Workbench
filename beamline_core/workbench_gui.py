@@ -1661,8 +1661,7 @@ class _WorkbenchPlotPanel:
         except (tk.TclError,AttributeError,TypeError,ValueError):return
 
     def replace(self, figure):
-        from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
-
+        from beamline_core.ui_controls import WorkbenchPlotToolbar
         from beamline_core.ui_scaling import WorkbenchFigureCanvasTkAgg
         # Figures produced by specialized tabs may use a fixed export-oriented
         # size.  Fit every embedded view to its actual pane before creating the
@@ -1703,7 +1702,7 @@ class _WorkbenchPlotPanel:
             self.figure.clear()
         self.figure = figure
         self.canvas = WorkbenchFigureCanvasTkAgg(figure, master=self.frame)
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self.frame, pack_toolbar=False)
+        self.toolbar = WorkbenchPlotToolbar(self.canvas, self.frame)
         self.toolbar.update()
         self.toolbar.pack(side='bottom', fill='x')
         self.canvas.get_tk_widget().pack(side='top', fill='both', expand=True)
@@ -3004,8 +3003,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.root.after_idle(lambda: self.open_result(result_path))
 
     def _style(self):
+        from beamline_core.ui_controls import style_workbench_dropdowns, use_workbench_theme
+
         style = ttk.Style(self.root)
-        style.theme_use('clam')
+        use_workbench_theme(style, self.root)
         self.font = 'Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans'
         style.configure('.', font=(self.font,10), background=self.BG, foreground=self.INK)
         style.configure('Card.TFrame', background='white')
@@ -3051,6 +3052,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                   foreground=[('disabled','#728075')], bordercolor=[('focus',self.BLUE)])
         style.configure('TMenubutton', background='#f3f6f1', bordercolor='#c4d2c6',
                         lightcolor='#c4d2c6', darkcolor='#c4d2c6', relief='solid', borderwidth=1)
+        style_workbench_dropdowns(style)
         style.configure('Calc.TButton', background=self.TEAL, foreground='white', bordercolor=self.TEAL,
                         font=(self.font,11,'bold'))
         style.map('Calc.TButton', background=[('active','#008d8a'),('disabled','#b8cadb')], foreground=[('disabled','white')])

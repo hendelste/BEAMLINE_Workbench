@@ -2047,18 +2047,16 @@ class LiveSideViewArtists:
 class PlotPane(ttk.Frame if ttk is not None else object):
     def __init__(self, parent, hover_callback=None, *, design_palette=False):
         super().__init__(parent, style="Mono.Card.TFrame")
-        from matplotlib.backends.backend_tkagg import (
-            FigureCanvasTkAgg,
-            NavigationToolbar2Tk,
-        )
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
         from matplotlib.figure import Figure
+        from beamline_core.ui_controls import WorkbenchPlotToolbar
+
         self.figure = Figure(figsize=(11.2, 7.6), dpi=100, constrained_layout=True)
         self.canvas = FigureCanvasTkAgg(self.figure, master=self)
         self.toolbar_frame = ttk.Frame(self, style="Mono.Card.TFrame")
         self.design_palette = design_palette
-        if not design_palette:
-            self.toolbar_frame.pack(side="bottom", fill="x")
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self.toolbar_frame, pack_toolbar=False)
+        self.toolbar_frame.pack(side="top" if design_palette else "bottom", fill="x")
+        self.toolbar = WorkbenchPlotToolbar(self.canvas, self.toolbar_frame, design_controls=design_palette)
         self.toolbar.pack(side="left", fill="x", expand=True)
         self.canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
         self.axes_map = {}
@@ -2292,11 +2290,9 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
     """Independent material tab: worker performs I/O; GUI thread renders both axes."""
     def __init__(self, parent, inputs_callback, changed_callback, hover_callback):
         super().__init__(parent, style="Mono.Card.TFrame")
-        from matplotlib.backends.backend_tkagg import (
-            FigureCanvasTkAgg,
-            NavigationToolbar2Tk,
-        )
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
         from matplotlib.figure import Figure
+        from beamline_core.ui_controls import WorkbenchPlotToolbar
         self.inputs_callback = inputs_callback
         self.changed_callback = changed_callback
         self.hover_callback = hover_callback
@@ -2329,7 +2325,7 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
         self.canvas = FigureCanvasTkAgg(self.figure, master=self)
         toolbar_box = ttk.Frame(self, style="Mono.Card.TFrame")
         toolbar_box.pack(side="bottom", fill="x")
-        self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_box, pack_toolbar=False)
+        self.toolbar = WorkbenchPlotToolbar(self.canvas, toolbar_box)
         self.toolbar.pack(fill="x")
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         self.axes = None
@@ -2715,11 +2711,9 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
     """Interactive 1-D result viewer. Only stored arrays are accessed here."""
     def __init__(self, parent, changed_callback, hover_callback):
         super().__init__(parent, style="Mono.Card.TFrame")
-        from matplotlib.backends.backend_tkagg import (
-            FigureCanvasTkAgg,
-            NavigationToolbar2Tk,
-        )
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
         from matplotlib.figure import Figure
+        from beamline_core.ui_controls import WorkbenchPlotToolbar
         self.changed_callback = changed_callback
         self.hover_callback = hover_callback
         self.result = None
@@ -2752,7 +2746,7 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
         self.canvas = FigureCanvasTkAgg(self.figure, master=self)
         toolbar_box = ttk.Frame(self, style="Mono.Card.TFrame")
         toolbar_box.pack(side="bottom", fill="x")
-        self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_box, pack_toolbar=False)
+        self.toolbar = WorkbenchPlotToolbar(self.canvas, toolbar_box)
         self.toolbar.pack(fill="x")
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         self.ax = self.figure.add_subplot(111)
@@ -3250,9 +3244,11 @@ class SX700App:
         style.configure("Mono.TNotebook.Tab", padding=(9,7), font=(font,9))
         style.map("Mono.TNotebook.Tab", background=[("selected","white")], foreground=[("selected",self.BLUE)])
         style.configure("Mono.TEntry", fieldbackground="white", padding=5, bordercolor="#d6dfe8")
-        style.configure("Mono.TCombobox", padding=4, fieldbackground="white")
-        style.map("Mono.TCombobox", fieldbackground=[("readonly","white"),("disabled","#f0f2f5")],
-                  foreground=[("disabled","#9aa6b2")])
+        style.configure("Mono.TCombobox", padding=4)
+        if not self.embedded:
+            style.configure("Mono.TCombobox", fieldbackground="white")
+            style.map("Mono.TCombobox", fieldbackground=[("readonly","white"),("disabled","#f0f2f5")],
+                      foreground=[("disabled","#9aa6b2")])
         style.map("Mono.TEntry", fieldbackground=[("disabled","#f0f2f5")], foreground=[("disabled","#9aa6b2")])
         style.configure("Mono.TCheckbutton", background="white", padding=3)
         style.configure("Mono.TButton", padding=(10,7), background="#f5f8fb", bordercolor="#d6dfe8")
@@ -3867,13 +3863,10 @@ class SX700App:
 
     def _toggle_optic_plot_controls(self):
         self.output_tabs.select(self.single_frame)
-        toolbar = self.single_plot.toolbar_frame
         if self.scales_row.winfo_manager():
             self.scales_row.pack_forget()
-            toolbar.pack_forget()
         else:
             self.scales_row.pack(fill='x', before=self.single_plot)
-            toolbar.pack(side='bottom', fill='x', before=self.single_plot.canvas.get_tk_widget())
 
     def _build_right(self):
         if self.embedded:
