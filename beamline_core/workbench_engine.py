@@ -72,6 +72,7 @@ from beamline_core.source_physics import (
     source_radiation_parameters,
     _sr_tune,
     _sr_orbit,
+    _sr_central_cone_flux,
     _sr_lw_direct,
     _sr_total_power,
     _sr_dipole_vertical_moments,
@@ -108,6 +109,10 @@ from beamline_core.configuration import (
     validate_config,
 )
 from beamline_core.pgm import grating_grazing_angles
+from beamline_core.gap_tuning import (
+    BLUE_50, BRILLIANCE, CUSTOM, LEGACY_PRESETS, ON_AXIS, PEAK, PRESETS, REMOVED_BLUE_80, SLIT_FLUX,
+    custom_offset, harmonic_operating_point, spectral_brilliance, tune_operating_points,
+)
 from beamline_core.map_refinement import (
     REFINEMENT_LEVELS, expand_map_energies, pick_refinement_points, refine_map_axes,
     refinement_grid, refine_map_values,
@@ -4906,10 +4911,19 @@ def _diagnostic_trace_config(config, number_rays, *, engine='rayui'):
                              rays_per_point=number_rays, diode_dir=''),require_files=engine=='rayui')
     if engine=='internal':
         cfg['rml_path']=str(resolve_rml_path(cfg['rml_path']))
+    elif cfg['undulator_sync'] not in (PEAK, ON_AXIS):
+        _require_native_resonance(inspect_rml(cfg['rml_path']), cfg)
     return cfg
 
 
-def estimate_scan_work(config, rml_info=None):
+def _require_native_resonance(document, config):
+    if (config.get('undulator_sync', PEAK) not in (PEAK, ON_AXIS) and
+            source_kind(document['source']['type']) == 'undulator'):
+        raise ValueError('This RayUI source couples its photon energy to the undulator resonance. '
+                         'Use Internal for detuned operation, or choose Harmonic peak under Source → Gap tuning.')
+
+
+def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
     """Describe configured first-attempt work without opening files or RAY.
 
     Source availability, harmonic switches, compatible cache entries and retry
@@ -4924,6 +4938,10 @@ def estimate_scan_work(config, rml_info=None):
     is_dcm = bool(controls.get('dcm_available') or summary.get('monochromator_type')=='DCM')
     n_energy = int(math.floor((cfg['energy_max_ev']-cfg['energy_min_ev']) /
                              cfg['energy_step_ev'] + 1e-12)) + 1
+    refinement = None
+    if cfg['refine_absorption_edges'] and isinstance(rml_info,dict) and 'components' in rml_info:
+        energies, refinement = energy_sampling if energy_sampling is not None else _scan_energy_sampling(cfg,rml_info)
+        n_energy = len(energies)
     c_values = set(round(float(value), 12) for value in cfg['c_values'])
     reference = summary.get('reference_c', summary.get('reference_cff'))
     reference_known = False
@@ -4993,7 +5011,7 @@ def estimate_scan_work(config, rml_info=None):
                        + (f'Adaptive refinement allows up to {cfg["adaptive_max_passes"]} passes of '
                           f'{cfg["adaptive_max_rays"]:,} rays each. ' if adaptive else '')
                        + 'RAY determines source availability, crystal diffraction and trace validity; cache reuse reduces work.')
-    return dict(method=mode, energy_points=n_energy, focus_points=n_c,
+    return dict(method=mode, energy_points=n_energy, focus_points=n_c, edge_refinement=refinement,
                 grid_points=grid_points, rays_per_trace=rays,
                 upper_trace_count=upper, initial_trace_estimate=initial,
                 total_ray_upper_bound=upper*(cfg['adaptive_max_passes']*cfg['adaptive_max_rays'] if adaptive else rays),
@@ -5874,6 +5892,7 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
         _notify('stage_plan', adaptive=cfg['mode']=='SURVEY')
         _notify('stage', stage='Read beamline file', message='Read the RML file and beamline parameters')
         raw=inspect_rml(BEAMLINE)
+        _require_native_resonance(raw, cfg)
         names=[component['name'] for component in raw['components']]
         if len(set(names))!=len(names): raise ValueError('RML object names must be unique for the RAY setparam protocol.')
         info=inspect_beamline(Path(BEAMLINE))
@@ -8623,6 +8642,9 @@ def _field_matrix(bundle, field):
     matrix = np.full(shape, np.nan) if raw is None else np.asarray(raw, dtype=float).copy()
     if matrix.shape != shape:
         raise ValueError(f'Invalid result matrix for {field}: {matrix.shape}; expected {shape}.')
+    if _central_cone_source_field(bundle,field):
+        profile = bundle['metadata']['source_profile']['selected_flux']
+        matrix[:] = np.asarray(profile,dtype=float)
     allowed = np.asarray(bundle.get('allowed_mask', np.ones(shape)), dtype=bool)
     if allowed.shape != shape:
         raise ValueError('The available-point mask does not match the scan grid.')
@@ -8688,12 +8710,20 @@ def _plot_metadata(bundle):
     return mode, optics, filename
 
 
+def _central_cone_source_field(bundle, field):
+    profile = bundle.get('metadata', {}).get('source_profile') or {}
+    return field == 'source_flux' and profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+
+
 def _source_selection_note(bundle):
     metadata = bundle.get('metadata', {})
     profile = metadata.get('source_profile') or {}
+    if profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL:
+        return ('Harmonic selection: LW central-cone reference at on-axis resonance, per 0.1% BW. '
+                'The ray trace uses the selected Gap preset.')
     if profile.get('model') == _INTERNAL_SOURCE_PROFILE_MODEL:
-        return ('Source photon flux: resonance-resolved 0.1% band · strongest reachable harmonic at each energy. '
-                'Dashed lines show the branches near a switch.')
+        return ('Source photon flux: integrated over the source emission angles in 0.1% BW. '
+                'This scan used that flux to select its harmonics.')
     if metadata.get('source_flux_model') == 'Internal detailed radiation packets':
         selection = metadata.get('source_selection', '')
         if selection.startswith('Exact RAY source flux'):
@@ -9232,7 +9262,7 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
                        edgecolors=color, linewidths=0.9, zorder=4, label='_nolegend_')
     profile = bundle['metadata'].get('source_profile') or {}
     if (field == 'source_flux' and
-            (profile.get('model') == _INTERNAL_SOURCE_PROFILE_MODEL or
+            (profile.get('model') in (_INTERNAL_SOURCE_PROFILE_MODEL, _CENTRAL_CONE_SOURCE_PROFILE_MODEL) or
              bundle['metadata'].get('source_flux_model') != 'Internal detailed radiation packets')):
         # Show both source branches around each switch using the available
         # source-only samples. No secondary optics traces are required.
@@ -9255,8 +9285,9 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
                     markeredgewidth=0.8, alpha=0.9, label='_nolegend_', zorder=4)
             overlap._workbench_csv_series = f'H{h:02d} overlap'
             overlap._workbench_csv_harmonic = h
-    ax.set(title=FIELD_SPECS[field]['label'], xlabel='Photon energy [eV]', ylabel='E/ΔE' if field == 'resolving_power' else FIELD_SPECS[field]['unit'])
-    quantity = 'Flux' if field == 'beamline_flux' else FIELD_SPECS[field]['label']
+    title = 'Central-cone source flux' if _central_cone_source_field(bundle,field) else FIELD_SPECS[field]['label']
+    ax.set(title=title, xlabel='Photon energy [eV]', ylabel='E/ΔE' if field == 'resolving_power' else FIELD_SPECS[field]['unit'])
+    quantity = 'Flux' if field == 'beamline_flux' else title
     unit = FIELD_SPECS[field]['unit']
     ax._workbench_csv_headers = ('Energy [eV]', f'{quantity} [{unit}]' if unit else quantity)
     _set_coordinate_scale(ax,energies,x_scale,'x')
@@ -9269,7 +9300,7 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
         ax.set_ylim(*limits)
     ax.grid(True, which='both', color=PLOT_THEME['grid'], alpha=0.8, linewidth=0.6)
     _set_energy_limits(ax, energies, pad_fraction=.025 if on_bragg else 0.)
-    if show_point and point.get('overlay',True):
+    if show_point and point.get('overlay',True) and not _central_cone_source_field(bundle,field):
         _mark_experiment_point(ax,point,field,compact=compact,log=log)
         if fixed_limits is not None:
             ax.set_ylim(*fixed_limits)
@@ -10499,6 +10530,8 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
             heading = 'Energy curve · On Bragg'
         else:
             heading = 'DCM · energy dependence' if energy_only else f"Energy curve · c = {section['c_value']:g}"
+        if (bundle['metadata'].get('edge_refinement') or {}).get('added_points'):
+            heading += ' · absorption-edge refinement'
         title=heading+'\n'+_figure_note(bundle)
         source_note = (_bragg_unavailable_note(bundle) if _on_bragg_result(bundle)
                        else _source_selection_note(bundle))
@@ -10558,7 +10591,9 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
             order = f" · order +{component_maps['grating_order']}" if grating else ''
             title = f"{FIELD_SPECS[metric]['label']}" + (f' · {optic}' if optic else '') + f'\n{name}{order}'
         else:
-            title=f"{FIELD_SPECS[metric]['label']}\n{_figure_note(bundle)}"
+            quantity = ('Central-cone source flux' if _central_cone_source_field(bundle,metric)
+                        else FIELD_SPECS[metric]['label'])
+            title=f"{quantity}\n{_figure_note(bundle)}"
         if state is not None:
             # The map's data rectangle is intentionally offset left to reserve
             # its colourbar. Centre multi-line provenance on the whole Figure.
@@ -12068,7 +12103,7 @@ def _layout_density_data(raw):
     return result
 
 
-def _layout_prepare_traced_data(traced_data):
+def _layout_prepare_traced_data(traced_data, *, show_faint_tails=False):
     """Validate compact exported-ray profiles without inventing missing spans.
 
     The capture worker reduces each free drift separately.  ``centers_mm`` and
@@ -12141,10 +12176,10 @@ def _layout_prepare_traced_data(traced_data):
         # Keep a common absolute scale, including the weakest stored drift.
         minimum = min(maximum*1.e-5, min(positive_peaks)*.1)
         prepared['_density_norm'] = LogNorm(minimum,maximum)
-        cmap = colormaps['turbo'].copy()
-        cmap.set_bad((0,0,0,0))
-        cmap.set_under(cmap(0.))
-        prepared['_density_cmap'] = cmap
+        cmap = colormaps['turbo']
+        transparent = (0.,0.,0.,0.)
+        prepared['_density_cmap'] = cmap.with_extremes(
+            bad=transparent, under=cmap(0.) if show_faint_tails else transparent)
     else:
         notes.append('This snapshot contains RMS moments only. Select Trace beam again to capture projected intensity histograms.')
     layout = traced_data.get('layout') or {}
@@ -12298,8 +12333,9 @@ def _layout_traced_surface_clip(axis,segment,faces,transverse):
     return _LayoutPolygon(vertices,closed=True,transform=axis.transData)
 
 
-def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_reference=True,*,faces=None):
-    """Draw measured centroids and a labelled, magnified ±2 RMS envelope."""
+def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_reference=True,*,
+                        faces=None,magnify_widths=False):
+    """Draw measured centroids and the weighted envelope in transverse millimetres."""
     profiles=_layout_traced_profiles(traced_data,transverse,scope)
     width_points=axis.get_position().width*axis.figure.get_figwidth()*72.
     compact=width_points<230.
@@ -12311,7 +12347,7 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         return
     maximum=max(float(np.max(profile['sigma_mm'])) for profile in profiles)
     span=axis.get_ylim()[1]-axis.get_ylim()[0]
-    gain=max(1.,span*.065/(2.*maximum)) if not faces and maximum>1e-15 else 1.
+    gain=max(1.,span*.065/(2.*maximum)) if magnify_widths and not faces and maximum>1e-15 else 1.
     axis.format_coord=_layout_traced_coordinate_formatter(profiles,transverse,gain)
     coloured=traced_data.get('_density_norm') is not None
     minima=[]
@@ -12363,9 +12399,9 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         summary=axis.text(.01,.095,detail,transform=axis.transAxes,ha='left',va='bottom',
                   fontsize=6,color='#3f5e77',bbox=dict(fc='white',ec='none',alpha=.88,pad=1))
         summary.set_gid('traced-profile-summary')
-    width_label=axis.text(.01,.025,
-              (f'Intensity · width ×{gain:.3g}' if compact else f'Projected intensity · width ×{gain:.3g}') if coloured else
-              (f'±2σ width ×{gain:.3g}' if compact else f'Weighted ±2σ envelope · width ×{gain:.3g}'),
+    band_label = 'Intensity' if coloured else '±2σ envelope'
+    scale_label = f'width ×{gain:.3g}' if gain > 1. else 'physical width'
+    width_label=axis.text(.01,.025, f'{band_label} · {scale_label}',
               transform=axis.transAxes,ha='left',va='bottom',fontsize=6,color='#217aa9',
               bbox=dict(fc='white',ec='none',alpha=.88,pad=1))
     width_label.set_gid('traced-width-gain')
@@ -12425,7 +12461,7 @@ def _layout_draw_optic_symbol(axis,component,transverse,color,*,outline_only=Fal
 
 
 def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,traced_data=None,*,
-                            contact_optic=None):
+                            contact_optic=None,magnify_widths=False):
     colors={'source':'#8b5cf6','mirror':'#4263eb','grating':'#a855b5','crystal':'#b86b18','foil':'#a68a64','slit':'#d99321','aperture':'#64748b','unknown':'#c02626'}
     axis.set_title(title,loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
     axis.set_facecolor('#fbfdff')
@@ -12480,13 +12516,16 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
     if traced_data is None:_layout_draw_guide(axis,layout,transverse,scope,metric_faces=metric_faces)
     else:_layout_draw_traced(axis,traced_data,transverse,scope,
             show_legend=not (getattr(axis.figure,'_beamline_compact_layout',False)
-                             and (detail or transverse==0)),show_reference=show_reference,faces=metric_faces)
+                             and (detail or transverse==0)),show_reference=show_reference,faces=metric_faces,
+                             magnify_widths=magnify_widths)
     for c in layout['components']:
         if c['kind'] in ('mirror','grating','crystal'):
             outline_only = (c['name'] in metric_faces and
                             abs(c['basis']['y'][transverse])<abs(c['basis']['y'][1-transverse]))
             _layout_draw_optic_symbol(axis,c,transverse,colors[c['kind']],outline_only=outline_only)
         elif c['kind']=='slit' and c.get('position_mm') is not None:
+            if c is contact_optic:
+                continue
             hit=c.get('hit_mm') or c['position_mm']
             direction=(c.get('incident_direction') or c.get('exit_direction') or
                        (c.get('basis') or {}).get('z') or [0.,0.,1.])
@@ -12497,6 +12536,19 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
             symbol=_LayoutSlitSymbol(axis,center,tangent,colors['slit'])
             symbol.set_gid('slit-plane-'+c['name'])
             axis.add_line(symbol)
+    if contact_optic is not None and contact_optic['kind'] in ('slit','aperture'):
+        opening = contact_optic['dimensions']
+        prefix = 'opening_' if contact_optic['kind'] == 'slit' else ''
+        width, height = (opening.get(prefix+key) for key in ('width_mm','height_mm'))
+        if width is not None and height is not None and contact_optic.get('basis'):
+            center = np.asarray(contact_optic['position_mm'])
+            x = np.asarray(contact_optic['basis']['x']) * width / 2.
+            y = np.asarray(contact_optic['basis']['y']) * height / 2.
+            corners = np.asarray([center+x+y, center+x-y, center-x+y, center-x-y])
+            edges = corners[[np.argmin(corners[:,transverse]),np.argmax(corners[:,transverse])]]
+            marks, = axis.plot(edges[:,2]/1000.,edges[:,transverse], marker='_', linestyle='none',
+                               color='#ad660c', markersize=8, markeredgewidth=1.6,zorder=6)
+            marks.set_gid('projected-opening-edges')
     axis.set_xlabel('World Z [m]',fontsize=8,color='#52657c',labelpad=3)
     axis.set_ylabel('Vertical Y [mm]' if transverse==1 else 'Horizontal X [mm]',fontsize=8,color='#52657c',labelpad=3)
     previous_x=None;row=0
@@ -12524,8 +12576,7 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
     width_points=box.width*fig.get_figwidth()*72.
     width_label=getattr(axis,'_layout_trace_width_label',None) if traced_data is not None else None
     if width_label is not None and width_points<230.:
-        intensity=traced_data.get('_density_norm') is not None
-        width_label.set_text(f'{"Width" if intensity else "±2σ"} ×{axis._layout_trace_width_gain:.3g} · transverse ×{amplification:.1f}')
+        width_label.set_text(f'{width_label.get_text()} · transverse ×{amplification:.1f}')
     else:
         axis.text(.99,.025,f'Transverse scale ×{amplification:.1f}',transform=axis.transAxes,
                   ha='right',va='bottom',fontsize=6.5,color='#64748b',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
@@ -12594,7 +12645,20 @@ def _layout_detail_elements(layout):
             if optic['kind']!='source' and _layout_element_scope(optic) is not None}
 
 
-def _layout_draw_element_face(axis,optic):
+def _layout_opening_transmission(snapshot,name):
+    """Photon-weighted transmission across an opening in an Internal snapshot."""
+    if not snapshot or snapshot.get('engine') != 'internal':
+        return None
+    before = next((segment.get('sum_weights') for segment in snapshot.get('segments', ())
+                   if segment.get('to') == name), None)
+    after = next((stream.get('sum_weights') for stream in snapshot.get('streams', ())
+                  if stream.get('element') == name and stream.get('stream') == 'incoming'), None)
+    if before and after is not None:
+        return 100. * after / before
+    return None
+
+
+def _layout_draw_element_face(axis,optic,*,transmission=None):
     dimensions = optic['dimensions']
     reflecting = optic['kind'] in ('mirror','grating','crystal')
     aperture = optic['kind'] in ('slit','aperture')
@@ -12633,6 +12697,10 @@ def _layout_draw_element_face(axis,optic):
         label += ' · bounding extents'
     axis.text(.98,.04,label,transform=axis.transAxes,ha='right',va='bottom',
               fontsize=6.5,color='#52657c',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+    if transmission is not None:
+        axis.text(.02,.97,f'{transmission:.1f}% of incident photon flux transmitted',
+                  transform=axis.transAxes,ha='left',va='top',fontsize=7,color='#173e54',
+                  bbox=dict(fc='white',ec='none',alpha=.9,pad=2))
 
 
 def _layout_draw_slit(axis,layout):
@@ -12691,12 +12759,16 @@ def _layout_component_key_lines(layout):
     return lines
 
 
-def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data=None,*,detail_element=None):
+def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data=None,*,
+                          detail_element=None,magnify_widths=False,show_faint_tails=False):
     """Side/top metric projections, PGM/DCM detail, and the exit-slit gap."""
     figure=Figure(figsize=(10.8,7.8),dpi=100) if figure is None else figure
     figure.clear();figure.set_facecolor('#f4f8fc')
     summary=layout.get('summary',{});reference=layout.get('reference',{})
-    trace=_layout_prepare_traced_data(traced_data) if traced_data is not None else None
+    trace = (_layout_prepare_traced_data(traced_data, show_faint_tails=show_faint_tails)
+             if traced_data is not None else None)
+    aperture_detail = detail_element is not None and detail_element['kind'] in ('slit','aperture')
+    magnify_widths = magnify_widths and not aperture_detail
     intensity=trace is not None and trace.get('_density_norm') is not None
     unit=trace['weight_unit'] if trace is not None else 'S0'
     figure._beamline_trace_notes=list(trace.get('notes',[])) if trace is not None else []
@@ -12740,8 +12812,11 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
              'Fan: paraxial RMS guide. Width is true-scale in optic details and labelled where magnified. '+
              'Longitudinal / transverse scales differ.')
     if trace is not None:
+        tails_note = ('Faint tails below the scale are shown in the lowest colour. ' if show_faint_tails else
+                      'Faint tails below the scale are hidden in the plot. ')
         generic=((f'Colours show projected {unit}/mm, integrated over the other transverse coordinate. '
-                 'One common logarithmic scale; display magnification never changes intensity values. '
+                 'One common logarithmic scale; display magnification never changes intensity values. ' +
+                 tails_note +
                  'Widths as labelled; bins at reflecting faces are clipped for display. '
                  if intensity else
                  'Traced centroids are metric. Bands show weighted ±2 RMS widths, magnified as labelled. ')+
@@ -12769,7 +12844,9 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
                        'RML reference · RMS guide width is labelled · Independent scales · Key/notes: Geometry notes' if guide.get('available') else
                        'RML reference · Chief axis only · Key/notes: Geometry notes')]
         if intensity:
-            footer_lines=[f'Projected {unit}/mm · Common log colour scale · Widths magnified as labelled · Diamonds: RMS waists · Intensity/statistics: hover']
+            widths = 'Width magnification as labelled' if magnify_widths else 'Physical transverse widths'
+            tails = 'Faint tails shown' if show_faint_tails else 'Below scale hidden'
+            footer_lines=[f'Projected {unit}/mm · Common log scale · {widths} · {tails} · Diamonds: RMS waists · Hover for values']
         footer_font=5.5
         grid=figure.add_gridspec(2,2,width_ratios=[2.75,1.22],
                                left=.075,right=.975,top=1.-(62.+bar_space)/height_px,bottom=54./height_px,
@@ -12787,9 +12864,9 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
     if len(scope)!=2 or not all(math.isfinite(float(v)) for v in scope) or scope[1]<=scope[0]:
         raise ValueError('SideView longitudinal range must contain two increasing finite world Z coordinates in metres.')
     _layout_draw_projection(side,layout,1,scope,'Side view · Z / Y',traced_data=trace,
-                            contact_optic=detail_element)
+                            contact_optic=detail_element,magnify_widths=magnify_widths)
     _layout_draw_projection(top,layout,0,scope,'Top view · Z / X',traced_data=trace,
-                            contact_optic=detail_element)
+                            contact_optic=detail_element,magnify_widths=magnify_widths)
     detail=layout['range_hints_m'].get('mono') or layout['range_hints_m'].get('pgm') or layout['range_hints_m'].get('dcm')
     if (faces := _layout_pgm_projection_faces(layout,scope)):
         _layout_align_pgm_top_view(top,layout,scope,faces)
@@ -12799,7 +12876,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         turn = np.asarray(outgoing)-np.asarray(incident) if incident is not None and outgoing is not None else (0.,0.)
         transverse = int(abs(turn[1])>=abs(turn[0]))
         _layout_draw_projection(pgm,layout,transverse,scope,f'{detail_element["name"]} · detail',
-                                detail=True,traced_data=trace,contact_optic=detail_element)
+                                detail=True,traced_data=trace,contact_optic=detail_element,magnify_widths=magnify_widths)
     elif detail:
         mono_type=reference.get('monochromator_type') or ('DCM' if layout['range_hints_m'].get('dcm') else 'PGM')
         detail_transverse=1
@@ -12808,7 +12885,8 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
             displacement=np.asarray(crystal_pair[1]['position_mm'])-crystal_pair[0]['position_mm']
             detail_transverse=0 if abs(displacement[0])>abs(displacement[1]) else 1
         _layout_draw_projection(pgm,layout,detail_transverse,detail,
-            mono_type+(' · side detail' if detail_transverse==1 else ' · top detail'),detail=True,traced_data=trace)
+            mono_type+(' · side detail' if detail_transverse==1 else ' · top detail'),detail=True,traced_data=trace,
+            magnify_widths=magnify_widths)
         grating=next((c for c in layout['components'] if c['kind']=='grating' and c.get('hit_mm')),None)
         if grating is not None:
             index=layout['components'].index(grating)
@@ -12835,7 +12913,9 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
     if detail_element is None:
         _layout_draw_slit(slit,layout)
     else:
-        _layout_draw_element_face(slit,detail_element)
+        transmission = (_layout_opening_transmission(traced_data,detail_element['name'])
+                        if aperture_detail else None)
+        _layout_draw_element_face(slit,detail_element,transmission=transmission)
     if key is not None:
         key.axis('off')
         key.text(0,1.05,'Component key · physical active dimensions · preceding beam distance Δs',fontsize=7.3 if width_px<900 else 8,color='#10233f',weight='bold',transform=key.transAxes)
@@ -12848,7 +12928,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         from matplotlib.cm import ScalarMappable
         cax=figure.add_axes((.77,1.-25./height_px,.19,5./height_px))
         bar=figure.colorbar(ScalarMappable(norm=trace['_density_norm'],cmap=trace['_density_cmap']),
-                           cax=cax,orientation='horizontal',extend='min')
+                           cax=cax,orientation='horizontal',extend='min' if show_faint_tails else 'neither')
         bar.set_label(f'Projected {unit}/mm · common log scale',fontsize=5.5,labelpad=2)
         cax.xaxis.set_label_position('top');cax.tick_params(labelsize=5.2,length=2,pad=1)
         cax.set_gid('traced-intensity-colourbar')
@@ -15831,10 +15911,86 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
     return fig
 
 
+def _gap_tuning_figure(result):
+    md = result['metadata']
+    data = md.get('gap_tuning')
+    fig = Figure(figsize=(10., 6.), dpi=100, facecolor='white')
+    if data and 'markers' not in data:
+        selected = data['selected']
+        data = harmonic_operating_point(md['parameters'], md['energy_ev'], md['harmonic'],
+            selected, 0., lambda:None, plot=True, resonance_ev=data['presets'][selected]['resonance_ev'])
+    if not data:
+        ax = fig.add_subplot()
+        ax.set_axis_off()
+        ax.text(.5, .5, 'Calculate source to show the three operating points.', ha='center', va='center')
+        return fig
+    ax = fig.add_subplot()
+    fig.subplots_adjust(left=.12, right=.97, top=.83, bottom=.25)
+    mono = data['mono_ev']
+    chosen = data['selected']
+    markers = data['markers']
+    peak = data['peak_ev']
+    resonance = data['resonance_ev']
+    x = np.asarray(data['energy_ev'])
+    y = np.asarray(data['relative_intensity']) * 100.
+    ax.plot(x, y, color='#253f58', lw=2.4)
+    if data['k'] == 0.:
+        ax.text(.5, .47, 'Zero-field limit · no undulator emission', transform=ax.transAxes,
+                ha='center', color='#485f73', backgroundcolor='white')
+    colors = {PEAK:'#146957', BLUE_50:'#7747a6'}
+    names = {PEAK:'Peak', BLUE_50:'50% · blue flank', REMOVED_BLUE_80:'Saved monochromator'}
+    plotted = (PEAK, BLUE_50) if chosen in (PEAK, ON_AXIS, BLUE_50) else (PEAK, BLUE_50, chosen)
+    for mode in plotted:
+        position, fraction = markers[mode]
+        color = colors.get(mode, '#a35f19')
+        label = f'{names.get(mode, mode)}  ·  {position:.2f} eV  ({position - peak:+.2f} eV)'
+        if mode == CUSTOM:
+            label += f'  ·  {fraction:.0%}'
+        if mode == chosen and not data['limited']:
+            label += '  ·  active'
+        ax.axvline(position, color=color, lw=2 if mode == chosen else 1.25, ls='--', label=label)
+        ax.scatter(position, 100. * fraction, s=34, color=color, zorder=4)
+    resonance_label = f'On-axis resonance  ·  {resonance:.2f} eV  ({resonance - peak:+.2f} eV)'
+    if chosen == ON_AXIS and not data['limited']:
+        resonance_label += '  ·  active'
+    ax.axvline(resonance, color='#566172', lw=2.2 if chosen == ON_AXIS else 1.6, ls=':', label=resonance_label)
+    if data['limited']:
+        ax.axvline(mono, color='#a35f19', lw=2., label='Actual monochromator · K limit')
+    exit_peak = data.get('exit_flux_peak')
+    if exit_peak:
+        exit_energy = exit_peak['energy_ev']
+        ax.axvline(exit_energy, color='#b64c39', lw=2., ls='-.',
+                   label=f'Exit-slit flux peak  ·  ≈{exit_energy:.1f} eV  ({exit_energy - peak:+.1f} eV)')
+    half_width = markers[BLUE_50][0] - peak
+    left = min(mono, resonance, exit_peak['energy_ev'] if exit_peak else peak, peak - 3.8 * half_width)
+    right = max(mono, resonance, exit_peak['energy_ev'] if exit_peak else peak, peak + 2.7 * half_width)
+    padding = .065 * (right - left)
+    ax.set(xlabel='Photon energy [eV]', ylabel='On-axis intensity [% of peak]',
+           xlim=(left - padding, right + padding), ylim=(0., 108.))
+    ax.grid(axis='y', color='#d7e1e9')
+    ax.legend(loc='upper center', bbox_to_anchor=(.5, -.21), ncols=2, frameon=False, fontsize=9)
+    fig.suptitle(f'{md["source_name"]} · H{data["harmonic"]} · fixed K = {data["k"]:.5f}', fontsize=14)
+    subtitle = f'Monochromator {mono:g} eV · {chosen}'
+    if data['limited']:
+        subtitle += f' · K limit · actual offset {data["offset_ev"]:+.2f} eV'
+    if exit_peak:
+        if exit_peak.get('c_factor') is not None:
+            subtitle += f" · c = {exit_peak['c_factor']:g}"
+        if exit_peak.get('gap_mm') is not None:
+            subtitle += f" · exit slit {1000. * exit_peak['gap_mm']:g} µm"
+    ax.set_title(subtitle, fontsize=10, color='#485f73', loc='left')
+    if exit_peak and (opening := exit_peak.get('front_aperture')):
+        fig.text(.12, .035, f"Entrance aperture {opening['width_mm']:g} × {opening['height_mm']:g} mm² · "
+                 "Exit flux model uses the 0.1% source band", color='#485f73', fontsize=9)
+    return fig
+
+
 def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',quantity='Photon density',include_table=False,
                          view='2D / 3D',spectrum_range='Full spectrum',*,show_kim=False):
     """One large Source view at a time; view changes never trace or recalculate."""
     if 'phase' in result:return create_source_phase_figure(result,0. if distance_m is None else distance_m,scale,aspect)
+    if view == 'Gap tuning':
+        return _gap_tuning_figure(result)
     md=result['metadata'];p=md['parameters'];x=result['x'];y=result['y'];coord=md['coordinate_unit']
     if quantity=='Broadband power':z=result['power_density'];unit=md['power_density_unit'];name='Broadband power density'
     elif quantity=='Spectral power':z=result['density']*md['energy_ev']*_SR_E;unit=md['power_density_unit']+'/0.1% BW';name='Spectral power density'
@@ -15929,13 +16085,15 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         reference = p['harmonic'] * p['fundamental_ev'] if undulator else md['energy_ev']
         marker = f'On-axis energy · H{p["harmonic"]} = {reference:.8g} eV' if undulator else 'Selected energy'
         ax.axvline(reference,color='#c27612',linestyle='--',linewidth=1.4,label=marker)
+        if undulator and not math.isclose(reference, md['energy_ev'], abs_tol=1.e-7):
+            ax.axvline(md['energy_ev'], color='#127c75', lw=1.5, label=f"Monochromator {md['energy_ev']:g} eV")
         ax.set(title=label,xlabel='Photon energy [eV]',ylabel=flux_unit+('/A' if p['current_A'] is None else ''));ax.grid(True,which='both',alpha=.2);ax.legend(fontsize=9)
     elif view=='Flux vs energy':
         ax=fig.add_subplot(grid[0,0]);axes=[ax]
         if p['kind']=='dipole':
             ax.loglog(result['spectrum_energy'],result['spectrum'],linewidth=1.6,label='Accepted dipole fan');label='Dipole photon flux vs energy'
         else:
-            curves=md.get('tuning_curves',[]);label='Central-cone flux vs resonant energy · gap tuning'
+            curves=md.get('tuning_curves',[]);label='Central-cone flux at on-axis resonance'
             draw_kim = show_kim and bool(curves) and source_has_kim_reference(p)
             maximum = 0.
             for curve in curves:
@@ -15961,7 +16119,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
                         maximum = max(maximum, float(kim[visible].max()))
                 if harmonic==md['harmonic'] and mask.any():
                     value=float(np.interp(md['energy_ev'],en,flux))
-                    if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color='#1c4969',zorder=5,label='Selected operating point')
+                    if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color='#1c4969',zorder=5,label='On-axis reference at selected energy')
             if maximum>0:ax.set_ylim(maximum*1.e-4,maximum*1.4)
             if not curves:ax.text(.5,.5,'Recalculate the source to generate tuning curves.\nThe RML must define its first-harmonic minimum energy / K max.',ha='center',va='center',transform=ax.transAxes)
         ax.set(title=label,xlabel='Photon energy [eV]',ylabel='Photon flux [ph/s'+('/A' if p['current_A'] is None else '')+'/0.1% BW]')
@@ -15986,11 +16144,11 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
     else:fig.suptitle(f'{md["source_name"]} — {md["energy_ev"]:.5g} eV{h}\n{plane}',fontsize=13,y=.96)
     for ax in axes:
         ax.tick_params(labelsize=9);ax.xaxis.label.set_size(10);ax.yaxis.label.set_size(10);ax.title.set_fontsize(11)
-    footer=('Gap tuning: finite-N circular central cone to its first minimum; filament-beam reference. Even harmonics included when selected.'
+    footer=('LW filament reference at ΔE = 0, circular central cone to its first minimum. See Gap tuning for the selected preset.'
         if view=='Flux vs energy' and p['kind']=='undulator' else 'Detailed radiation from RML source parameters. Spectral normalization: 0.1% BW.')
     if draw_kim:
-        footer = ('Gap tuning · LW integrates the angular intensity to the first minimum. '
-                  'Dashed: Kim on-axis central-cone approximation for odd harmonics.')
+        footer = ('Both at ΔE = 0 and per 0.1% BW. LW integrates to the first minimum. '
+                  'Kim estimates cone flux from the on-axis intensity and cone solid angle.')
     if view=='On-axis spectrum' and p['kind']=='undulator' and spectrum_range=='Selected harmonic' and p['harmonic']%2==0:
         footer='Even harmonics cancel on axis at resonance in this ideal sinusoidal field. The curve includes the finite-length side lobes.'
     if view!='Accepted spectrum':
@@ -17423,19 +17581,21 @@ def _heat_undulator_amplitude(p, slopes, energy, turns, valid, one, cancel):
     return amplitude
 
 
-def _heat_undulator_sample(p, u, energy_scale, setting_ev, cancel, design_order=1, electron_angle=None, point_band=False):
+def _heat_undulator_sample(p, u, energy_scale, setting_ev, cancel, design_order=1, electron_angle=None,
+                           point_band=False, proposal=None, proposal_energy_ev=None):
     from scipy.special import stdtrit
     gamma, n = p['gamma'], p['periods']
     # All proposal scales depend on the source and operating point only.
     # Moving a front-end jaw must clip the very same incident phase space.
-    broad = np.array([.65*(1.+abs(p['kx'])), .65*(1.+abs(p['ky']))])/gamma
-    fundamental_cone = math.sqrt((1.+p['k']**2/2.)/n)/gamma
+    proposal = p if proposal is None else proposal
+    broad = np.array([.65*(1.+abs(proposal['kx'])), .65*(1.+abs(proposal['ky']))])/gamma
+    fundamental_cone = math.sqrt((1.+proposal['k']**2/2.)/n)/gamma
     narrow = np.clip(fundamental_cone, .08*broad, broad)
     # Near the working photon energy an additional small-angle proposal
     # resolves the on-axis harmonic. This matters after a narrow DCM.
     target_branch = np.ones(len(u), bool) if point_band else u[:, 3] < .52
-    hint = max(1., setting_ev/p['fundamental_ev'])
-    cone = 1.15*math.sqrt((1.+p['k']**2/2.)/(n*hint))/gamma
+    hint = max(1., (setting_ev if proposal_energy_ev is None else proposal_energy_ev) / proposal['fundamental_ev'])
+    cone = 1.15*math.sqrt((1.+proposal['k']**2/2.)/(n*hint))/gamma
     central = np.minimum(narrow, max(7.e-6, cone))
     scales = np.where((u[:, 0] < .46)[:, None], narrow, broad)
     # A photon from an electron in the angular tails can reach the axis
@@ -17578,6 +17738,11 @@ def _heat_source_blocks(document, geometry, options, cancel, notify, summary):
     if p['kind'] == 'undulator':
         harmonic = options.get('harmonic') or p['reference_harmonic']
         k = options.get('k')
+        synchronization = None
+        if k is None:
+            synchronization = _resolve_undulator_sync(document, geometry, options, p, harmonic, cancel, notify)
+            if synchronization:
+                k = synchronization['k']
         if k is None:
             p = _sr_tune(p, setting, harmonic)
         else:
@@ -17609,11 +17774,18 @@ def _heat_source_blocks(document, geometry, options, cancel, notify, summary):
             cancel()
             u = generator.random(min(chunk, per_replicate-start))
             u = np.clip(u, 1.e-12, 1.-1.e-12)
+            sample_ids = np.arange(start, start+len(u), dtype=np.uint64) + np.uint64((stream << 48) % (1 << 64))
+            if (survivors := options.get('_gap_survivors')) is not None:
+                keep = np.isin(sample_ids, survivors)
+                u, sample_ids = u[keep], sample_ids[keep]
+                if not len(u):
+                    continue
             delta, offsets, electron_angle, electron_weight = _heat_electron_phase_space(p, u)
             scale = 1.+delta
             if p['kind'] == 'undulator':
                 energy, slopes, watts, stokes, position = _heat_undulator_sample(
-                    p, u, scale, setting, cancel, design_order, electron_angle, bool(requested))
+                    p, u, scale, setting, cancel, design_order, electron_angle, bool(requested),
+                    options.get('_gap_proposal'), options.get('_gap_proposal_energy_ev'))
             else:
                 energy, slopes, watts, stokes, position = _heat_dipole_sample(p, u, scale, setting, design_order, bool(requested))
             position[:, :2] += offsets
@@ -17622,7 +17794,6 @@ def _heat_source_blocks(document, geometry, options, cancel, notify, summary):
             direction = _heat_rows_unit(np.column_stack((slopes, np.ones(len(slopes)))))
             s_axis = _heat_s_axis(direction, np.array([0., -1., 0.]))
             mask = (watts > 0.) & np.isfinite(watts) & np.isfinite(energy)
-            sample_ids = np.arange(start, start+len(u), dtype=np.uint64) + np.uint64((stream << 48) % (1 << 64))
             weights = watts/count
             estimated += float(weights[mask].sum())
             in_band = (energy >= _HEAT_MIN_EV) & (energy <= _HEAT_MAX_EV)
@@ -17639,6 +17810,13 @@ def _heat_source_blocks(document, geometry, options, cancel, notify, summary):
                 analytic_W=exact, integrated_W=estimated, sample_count=count,
                 outside_band_W=outside, transported_W=transported,
                 power_relative_difference=(estimated/exact-1. if exact > 0. else 0.))
+    if p['kind'] == 'undulator':
+        meta['synchronization'] = (options.get('undulator_sync', PEAK) if options.get('k') is None
+                                   else 'Fixed K')
+        meta['detuning_ev'] = setting - meta['resonance_ev']
+        if synchronization and 'peak_ev' in synchronization:
+            meta.update(peak_ev=synchronization['peak_ev'], offset_ev=synchronization['offset_ev'],
+                        sync_limited=synchronization['limited'])
     if (not requested and exact > 0. and abs(meta['power_relative_difference']) > .20):
         raise ValueError(f'Broadband sampling differs by {meta["power_relative_difference"]:+.0%} from the independent source power integral. Increase Heatload sampling.')
     summary.update(source=meta, notes=p['notes'])
@@ -17778,6 +17956,56 @@ def scan_absorption_edges(bundle, current_rml=None):
             for symbol, _ in formula:
                 materials_by_element.setdefault(symbol,set()).add(material)
     return material_edges(materials_by_element,float(energies.min()),float(energies.max()))
+
+
+def _edge_curve_config(config, document, engine):
+    if not config.get('refine_absorption_edges'):
+        return config
+    controls = document['pgm_controls']
+    dcm = controls['dcm_available'] and not controls['pgm_available']
+    if engine != _SCAN_INTERNAL or (not dcm and len(cff_grid(values=config['c_values'])) != 1):
+        raise ValueError('Refine near absorption edges requires an Internal energy curve.')
+    return dict(config,mode='PRECISION',optics_mode='accurate')
+
+
+def edge_refinement_candidate(bundle):
+    if not bundle:
+        return False
+    metadata = bundle['metadata']
+    return (metadata.get('engine') == _SCAN_INTERNAL and len(bundle['energies']) > 1
+            and len(bundle['c_values']) == 1 and np.any(bundle['exact_mask'])
+            and not _on_bragg_result(bundle) and not metadata.get('thermal_comparison')
+            and not metadata.get('partial') and not metadata.get('preview'))
+
+
+def _scan_energy_sampling(config, document, *, base_energies=None):
+    """Keep the base raster and add exact points on both sides of material edges."""
+    low, high, step = (config[key] for key in ('energy_min_ev','energy_max_ev','energy_step_ev'))
+    base = make_energy_grid(low, high, step) if base_energies is None else np.asarray(base_energies)
+    if not config.get('refine_absorption_edges'):
+        return base, None
+    edges = scan_absorption_edges(dict(energies=(low,high),
+                                       metadata=dict(beamline=document,engine=_SCAN_INTERNAL)))
+    points = []
+    for edge in edges:
+        for before, after, spacing in ((8.,30.,1.), (3.,3.,.1)):
+            if step <= spacing * (1. + 1.e-10):
+                continue
+            start = max(low,edge.energy_ev-before)
+            stop = min(high,edge.energy_ev+after)
+            # Anchor local spacing to the scan start so overlapping windows
+            # share the same points and a uniform reference can reuse them.
+            first = math.ceil((start-low)/spacing-1.e-9)
+            last = math.floor((stop-low)/spacing+1.e-9)
+            points.append(low+spacing*np.arange(first,last+1))
+    additions = np.unique(np.round(np.concatenate(points),9)) if points else np.empty(0)
+    additions = additions[~np.isin(additions, np.round(base,9))]
+    energies = np.union1d(base, additions)
+    detail = dict(base_points=len(base), added_points=len(energies)-len(base),
+                  edges=[dict(label=edge.label,energy_eV=edge.energy_ev) for edge in edges],
+                  core_step_eV=.1, core_half_width_eV=3.,
+                  shoulder_step_eV=1., shoulder_span_eV=[-8.,30.])
+    return energies, detail
 
 
 def _heat_atomic_scattering(symbol, energy):
@@ -18557,13 +18785,21 @@ def _heat_configuration(document, options, *, scan_ml=False):
         source = source_radiation_parameters(document)
         if mode == _HEAT_TUNE_GAP:
             cfg['energy_eV'] = cfg['harmonic'] * source['zero_field_fundamental_ev'] / (1.+cfg['k']**2/2.)
-        actual_k = (_sr_tune(source, cfg['energy_eV'], cfg['harmonic'])['k']
-                    if mode == _HEAT_TUNE_ENERGY else cfg['k'])
-        if calibration is not None and cfg['gap_mm'] is None:
+        actual_k = cfg['k']
+        if mode == _HEAT_TUNE_ENERGY and cfg.get('undulator_sync', PEAK) == ON_AXIS:
+            actual_k = _sr_tune(source, cfg['energy_eV'], cfg['harmonic'])['k']
+        if calibration is not None and cfg['gap_mm'] is None and actual_k is not None:
             curve = _gap_curve(calibration)
             if curve[-1, 1] <= actual_k <= curve[0, 1]:
                 cfg['gap_mm'] = _gap_interpolate(curve, actual_k, from_gap=False)
     cfg['crystal_retune'] = bool(cfg.get('crystal_retune'))
+    cfg.setdefault('undulator_sync', PEAK)
+    if cfg['undulator_sync'] == REMOVED_BLUE_80:
+        cfg['undulator_sync'] = ON_AXIS
+    if cfg['undulator_sync'] not in (*PRESETS, *LEGACY_PRESETS):
+        raise ValueError('Unknown undulator synchronization preset.')
+    if cfg['undulator_sync'] == CUSTOM:
+        cfg['undulator_offset_ev'] = custom_offset(cfg.get('undulator_offset_ev', 0.))
     cfg['controls'] = _heat_controls(document, cfg)
     return cfg
 
@@ -18572,6 +18808,12 @@ def _heat_cache_key(document, cfg):
     controls = cfg['controls']
     setting = {k:cfg[k] for k in ('energy_eV','c_factor','current_mA','k','sampling','source_setting','harmonic','crystal_retune')}
     setting['gap_mm'] = cfg.get('gap_mm')
+    if cfg.get('undulator_sync', PEAK) != ON_AXIS and cfg['k'] is None:
+        setting['undulator_sync'] = cfg['undulator_sync']
+        if cfg['undulator_sync'] in PRESETS:
+            setting['harmonic_position_model'] = 'angular-spectrum-v1'
+        if cfg['undulator_sync'] == CUSTOM:
+            setting['undulator_offset_ev'] = cfg['undulator_offset_ev']
     identity = (_HEAT_MODEL_VERSION, _HEAT_SCHEMA, document['rml_sha256'], setting,
                 controls.get('grating_name'), controls.get('exit_slit_name'), controls['effective'])
     if optical_data := _optical_data_identity():
@@ -19259,6 +19501,10 @@ def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache
     caches = {'materials': {}}
     summaries, results = [], []
     source['gap_mm'] = cfg.get('gap_mm')
+    if source['gap_mm'] is None and cfg.get('gap_calibration') and source['k'] is not None:
+        curve = _gap_curve(cfg['gap_calibration'])
+        if curve[-1, 1] <= source['k'] <= curve[0, 1]:
+            source['gap_mm'] = _gap_interpolate(curve, source['k'], from_gap=False)
     source['operating_mode'] = cfg['source_setting'] if source['kind']=='undulator' else None
     # The source spectrum is integrated only over the transported material band.
     gratings = [g for g in geometry if g['kind'] == 'grating']
@@ -20458,7 +20704,7 @@ _SCAN_ENGINE_HELP = ('Both tracers support Fast/Accurate optics and adaptive sam
                      'and 0.1% full source bandwidth.')
 _SCAN_RAY = 'RayUI (RML optics)'
 _SCAN_INTERNAL = 'Internal (spectral)'
-_FOOTPRINT_VIEW = 'Experiment footprint (X/Y)'
+_FOOTPRINT_VIEW = 'Footprint'
 _WEIGHTED_FOOTPRINT_VIEW = 'Footprint (weighted rays)'
 _THERMAL_DISPLAY_RAYS = 4096
 _THERMAL_COMPARISON_STAGES = ('Source / scan grid','Heatload','Cooling FEM',
@@ -20546,31 +20792,47 @@ def _internal_launch(document, cfg, energy, cff, harmonic, cancel, notify, scram
             if (element['kind'] == 'grating' and element.get('reference_eV') == energy
                     and (fine_scan or _active_contamination(element.get('contamination')))):
                 element['fine_energy_scan'] = True
-    packets, _, _ = _heat_source(document, geometry, options, cancel, notify)
+    packets, source, _ = _heat_source(document, geometry, options, cancel, notify)
+    options['source_operating_point'] = {key:source[key] for key in
+        ('k','harmonic','resonance_ev','detuning_ev','synchronization','peak_ev','offset_ev','sync_limited')
+        if key in source}
     return geometry, options, packets
 
 
-def _internal_point(document, cfg, energy, cff, harmonic, experiment, cancel, notify, *, statistics=False, scramble=0):
+def _internal_point(document, cfg, energy, cff, harmonic, experiment, cancel, notify, *, statistics=False, scramble=0,
+                    observe=None):
     geometry, options, packets = _internal_launch(document,cfg,energy,cff,harmonic,cancel,notify,scramble)
     return _internal_transport(geometry,options,packets,experiment,Path(cfg['output_dir'])/'rcwa_cache',
-                               cancel,notify,statistics=statistics)
+                               cancel,notify,statistics=statistics,observe=observe,
+                               continue_after_target=observe is not None)
 
 
 def _internal_transport(geometry, options, packets, experiment, cache_dir, cancel, notify,
                         *, statistics=False, thermal=None, observe=None, rcwa_tables=None, before_target=None,
-                        surface_shapes=None, observe_target_incident=None):
+                        surface_shapes=None, observe_target_incident=None, continue_after_target=False):
     emitted = float(np.sum(packets.watts/(packets.energy*_SR_E)))
     cache = {'materials': {}, 'rcwa_tables':rcwa_tables}
     if observe is not None:
         observe(geometry[0],'outgoing',packets)
-    for element in geometry[1:experiment+1]:
+    if experiment == 0:
+        source = geometry[0]
+        local = (packets.position - source['origin']) @ source['basis']
+        hits = np.column_stack((local[:, :2], packets.energy, packets.watts / (packets.energy * _SR_E)))
+        return (hits, emitted, packets.replicate) if statistics else (hits, emitted)
+    result = None
+    elements = geometry[1:] if continue_after_target else geometry[1:experiment+1]
+    for element in elements:
         cancel()
         if before_target is not None and element['index']==experiment:
             return before_target(element,packets)
         kind = element['kind']
         if kind not in (*_HEAT_REFLECTORS, 'foil', 'slit', 'aperture', 'imageplane'):
+            if result is not None:
+                break
             raise ValueError(f"{element['name']}: unsupported internal optical element ({element['type']}).")
         if not len(packets.energy):
+            if result is not None:
+                break
             empty=np.empty((0,4))
             return (empty,emitted,np.array([],dtype=int)) if statistics else (empty,emitted)
         if surface_shapes and element['index'] in surface_shapes:
@@ -20588,7 +20850,9 @@ def _internal_transport(geometry, options, packets, experiment, cache_dir, cance
             observe(element,'incoming',packets)
         if element['index'] == experiment:
             hits=np.column_stack((x, y, packets.energy, packets.watts/(packets.energy*_SR_E)))
-            return (hits,emitted,packets.replicate) if statistics else (hits,emitted)
+            result = (hits,emitted,packets.replicate) if statistics else (hits,emitted)
+            if not continue_after_target or experiment == len(geometry) - 1:
+                return result
         if not len(packets.energy):
             continue
         if kind == 'slit':
@@ -20604,7 +20868,213 @@ def _internal_transport(geometry, options, packets, experiment, cache_dir, cance
             packets = packets.subset(keep)
         if observe is not None:
             observe(element,'outgoing',packets)
+    if result is not None:
+        return result
     raise ValueError('Experiment plane is missing from the internal propagation sequence.')
+
+
+_GAP_POINT_CACHE = {}
+_GAP_POINT_CACHE_LOCK = threading.Lock()
+
+
+def _gap_slit_response(document, geometry, pilot, target, cache_dir, cancel):
+    """Trace the common phase space once per polarization basis state.
+
+    The selected diffracted order and all intersections depend on photon
+    phase space, not K. The exit flux is a linear function of the incident
+    Stokes vector at each phase-space sample.
+    """
+    quiet = lambda *_:None
+    packets, _, _ = _heat_source(document, geometry, pilot, cancel, quiet)
+    if not len(packets.energy):
+        return packets.sample_id, np.empty((0, 4))
+    basis = np.array(((1., 1., 1.), (1., -1., -1.), (-1., 1., -1.), (-1., -1., 1.))) / math.sqrt(3.)
+    weights = np.zeros((len(packets.energy), len(basis)))
+    optical_tables = {}
+    source_order = np.argsort(packets.sample_id)
+    ids = packets.sample_id[source_order]
+    for i, state in enumerate(basis):
+        trial = replace(packets, watts=packets.energy * _SR_E,
+                        stokes=np.broadcast_to(state, packets.stokes.shape))
+
+        def capture(element, stage, arriving):
+            if element['index'] == target and stage == 'incoming':
+                rows = source_order[np.searchsorted(ids, arriving.sample_id)]
+                weights[rows, i] = arriving.watts / (arriving.energy * _SR_E)
+
+        _internal_transport(geometry, pilot, trial, target, cache_dir, cancel, quiet,
+                            observe=capture, rcwa_tables=optical_tables)
+    keep = weights.any(axis=1)
+    weights = weights[keep]
+    return packets.sample_id[keep], np.column_stack((weights.mean(axis=1), .75 * (weights @ basis)))
+
+
+def _gap_operating_points(document, geometry, options, source, harmonic, modes, cancel, notify,
+                          *, samples=16384, intervals=16):
+    """Evaluate the same monochromator geometry at each trial undulator K."""
+    energy = options['energy_eV']
+    proposal = _sr_tune(source, energy, harmonic)
+    objectives = {}
+    target_name = None
+    notify('Synchronize undulator and monochromator', 2.)
+    if BRILLIANCE in modes:
+        objectives[BRILLIANCE] = lambda tuned: spectral_brilliance(tuned, energy, cancel)
+    if SLIT_FLUX in modes:
+        slit = options['controls'].get('exit_slit_name')
+        target = next((item['index'] for item in geometry if item['name'] == slit), None)
+        if target is None:
+            target, _ = _experiment_point(document)
+        target_name = geometry[target]['name']
+        pilot = dict(options, point_samples=samples, point_optics='accurate', point_scramble=0,
+                     undulator_sync=ON_AXIS, _gap_proposal=proposal)
+        pilot.pop('broadband_comparison', None)
+        cache_dir = Path(options.get('output_dir') or DEFAULT_CONFIG['output_dir']) / 'rcwa_cache'
+        surviving_ids, response = _gap_slit_response(document, geometry, pilot, target, cache_dir, cancel)
+        pilot['_gap_survivors'] = surviving_ids
+        order = np.argsort(surviving_ids)
+
+        def slit_flux(tuned):
+            packets, _, _ = _heat_source(document, geometry, dict(pilot, k=tuned['k']), cancel, lambda *_:None)
+            transfer = response[order[np.searchsorted(surviving_ids[order], packets.sample_id)]]
+            fraction = np.maximum(0., transfer[:, 0] + np.sum(transfer[:, 1:] * packets.stokes, axis=1))
+            return float(np.sum(fraction * packets.watts / (packets.energy * _SR_E)))
+
+        objectives[SLIT_FLUX] = slit_flux
+    result = tune_operating_points(source, energy, harmonic, objectives, intervals=intervals, cancel=cancel)
+    result.update(target_name=target_name, pilot_rays=samples if target_name else None,
+                  c_factor=options.get('c_factor'))
+    return result
+
+
+def _resolve_undulator_sync(document, geometry, options, source, harmonic, cancel, notify):
+    mode = options.get('undulator_sync', PEAK)
+    if mode == ON_AXIS:
+        return None
+    # Warm and cold traces, statistical repeats and preview/precise passes
+    # select the same setting from the reference optical geometry.
+    energy = options['energy_eV']
+    controls = options.get('controls', {})
+    optics = (options.get('c_factor'), options.get('crystal_retune'),
+              controls.get('exit_slit_name'), controls.get('grating_name'), controls['effective'],
+              [element.get('reference_eV') for element in geometry]) if mode == SLIT_FLUX else None
+    offset = options.get('undulator_offset_ev', 0.) if mode == CUSTOM else 0.
+    key = json.dumps([mode, document.get('rml_sha256'), energy, harmonic, source['current_A'], optics, offset],
+                     sort_keys=True)
+    with _GAP_POINT_CACHE_LOCK:
+        cached = _GAP_POINT_CACHE.get(key)
+    if cached is None:
+        if mode in PRESETS:
+            cached = harmonic_operating_point(source, energy, harmonic, mode, offset, cancel)
+        else:
+            point = _gap_operating_points(document, geometry, options, source, harmonic, (mode,), cancel, notify)
+            cached = point['presets'][mode]
+        with _GAP_POINT_CACHE_LOCK:
+            if len(_GAP_POINT_CACHE) >= 128:
+                _GAP_POINT_CACHE.pop(next(iter(_GAP_POINT_CACHE)))
+            _GAP_POINT_CACHE[key] = cached
+    return cached
+
+
+def calculate_gap_tuning(document, config, energy, cff, harmonic, cancel, notify):
+    """Source view of one fixed-gap harmonic and the attainable mono positions."""
+    mode = config.get('undulator_sync', PEAK)
+    source = source_radiation_parameters(document, current_mA=config.get('current_mA'))
+    notify('Find the selected position on the harmonic', 2.)
+    resonance = None
+    if mode in (SLIT_FLUX, BRILLIANCE):
+        options = dict(config, energy_eV=energy, c_factor=cff)
+        geometry = []
+        if mode == SLIT_FLUX:
+            options = _heat_configuration(document, dict(options, harmonic=harmonic,
+                source_setting=_HEAT_TUNE_ENERGY, crystal_retune=True), scan_ml=True)
+            geometry, _ = _heat_geometry(document, options['controls'], energy, options['c_factor'],
+                                         True, [], cancel, notify, scan_ml=True)
+        resonance = _resolve_undulator_sync(document, geometry, options, source, harmonic, cancel, notify)['resonance_ev']
+    return harmonic_operating_point(source, energy, harmonic, mode, config.get('undulator_offset_ev', 0.),
+                                    cancel, plot=True, resonance_ev=resonance)
+
+
+def gap_flux_obstruction(controls):
+    """Return a user-facing reason when the exit flux peak cannot be calculated."""
+    slit_name = controls.get('exit_slit_name')
+    if not slit_name:
+        return 'Select an exit slit in Energy Plots.'
+    effective = controls['effective']
+    if effective.get('exit_slit_height_mm') == 0.:
+        return 'The exit slit is closed.'
+    opening = effective.get('front_aperture')
+    if opening and min(opening['width_mm'], opening['height_mm']) <= 0.:
+        return 'The entrance aperture is closed.'
+    return None
+
+
+def _gap_flux_scan(flux, lower, upper, fine_rays):
+    """Bracket the peak, expanding the fine window if the pilot missed its centre."""
+    coarse = np.linspace(lower, upper, 9)
+    if lower >= upper:
+        raise ValueError('The harmonic is outside the optical model energy range.')
+    pilot = [flux(energy, min(16384, fine_rays)) for energy in coarse]
+    index = int(np.argmax(pilot))
+    if pilot[index] <= 0.:
+        raise ValueError('The pilot scan transmitted no photons through the exit slit.')
+    left, right = max(0, index - 1), min(len(coarse) - 1, index + 1)
+    fine = np.linspace(coarse[left], coarse[right], 7)
+    values = np.asarray([flux(energy, fine_rays) for energy in fine])
+    index = int(np.argmax(values))
+    if index == 0 and left > 0:
+        extra = np.linspace(coarse[left - 1], fine[0], 4)[:-1]
+        fine, values = np.r_[extra, fine], np.r_[[flux(x, fine_rays) for x in extra], values]
+    elif index == len(fine) - 1 and right < len(coarse) - 1:
+        extra = np.linspace(fine[-1], coarse[right + 1], 4)[1:]
+        fine, values = np.r_[fine, extra], np.r_[values, [flux(x, fine_rays) for x in extra]]
+    index = int(np.argmax(values))
+    if index in (0, len(fine) - 1) or values[index] <= 0.:
+        raise ValueError('The scan could not bracket an exit-flux maximum in this harmonic window.')
+    lo, hi = max(0, index - 2), min(len(fine), index + 3)
+    centre = fine[index]
+    a, b, _ = np.polyfit(fine[lo:hi] - centre, values[lo:hi] / values[index], 2)
+    shift = float(np.clip(-b / (2. * a), fine[index - 1] - centre, fine[index + 1] - centre)) if a < 0. else 0.
+    return float(centre + shift), fine, values
+
+
+def gap_exit_flux_peak(document, config, profile, cancel, *, fine_rays=131072, scramble=0):
+    """Scan the monochromator across this harmonic with the magnetic K held fixed."""
+    peak = profile['peak_ev']
+    if profile['k'] == 0.:
+        raise ValueError('The zero-field undulator does not emit a harmonic.')
+    controls = _heat_controls(document, config)
+    if reason := gap_flux_obstruction(controls):
+        raise ValueError(reason)
+    slit_name = controls['exit_slit_name']
+    base = dict(config, k=profile['k'], harmonic=profile['harmonic'],
+                source_setting=_HEAT_INDEPENDENT, crystal_retune=True,
+                point_optics='accurate', point_scramble=scramble, undulator_sync=ON_AXIS,
+                _gap_proposal_energy_ev=peak,
+                sampling='Standard')
+    cache_dir = Path(config['output_dir']) / 'rcwa_cache'
+    tables = {}
+    quiet = lambda *_:None
+
+    def flux(energy, samples):
+        cancel()
+        options = _heat_configuration(document, dict(base, energy_eV=float(energy), point_samples=samples), scan_ml=True)
+        geometry, _ = _heat_geometry(document, options['controls'], float(energy), options['c_factor'],
+                                     True, [], cancel, quiet, scan_ml=True)
+        target = next(item['index'] for item in geometry if item['name'] == slit_name)
+        packets, _, _ = _heat_source(document, geometry, options, cancel, quiet)
+        hits, _ = _internal_transport(geometry, options, packets, target, cache_dir,
+                                      cancel, quiet, rcwa_tables=tables)
+        return float(np.sum(hits[:, 3]))
+
+    span = 3. * (profile['markers'][BLUE_50][0] - peak)
+    lower = max(_HEAT_MIN_EV / .9995, peak - span)
+    upper = min(_HEAT_MAX_EV / 1.0005, peak + span)
+    energy, fine, values = _gap_flux_scan(flux, lower, upper, fine_rays)
+    effective = _heat_configuration(document, dict(base, energy_eV=energy), scan_ml=True)
+    return dict(energy_ev=energy, flux=flux(energy, fine_rays), c_factor=effective['c_factor'],
+                gap_mm=controls['effective'].get('exit_slit_height_mm'), slit_name=slit_name,
+                front_aperture=controls['effective'].get('front_aperture'),
+                step_ev=float(fine[1] - fine[0]), energy_scan_ev=fine.tolist(), flux_scan=values.tolist())
 
 
 def _misalignment_rml_values(component):
@@ -21009,7 +21479,8 @@ def trace_pgm_incident_profile(request, energy, c, cancel, notify):
         raise ValueError('The RML changed before calculating the incident profile.')
     harmonic = None
     if source_kind(document['source']['type'])=='undulator':
-        jobs,_ = _internal_source_profile_jobs(document,cfg,[energy],cfg['harmonics'],lambda _event:None,cancel=cancel)
+        jobs,_ = _internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=c),[energy],cfg['harmonics'],
+                                               lambda _event:None,cancel=cancel)
         if not jobs:
             raise ValueError('No selected harmonic reaches the profile reference energy.')
         harmonic = jobs[0].harmonic
@@ -21127,7 +21598,8 @@ def capture_internal_sideview(config, energy_eV, c_factor, number_rays, output_p
     harmonic=None
     source_selection='Internal dipole spectrum in a 0.1% full energy band'
     if source_kind(document['source']['type'])=='undulator':
-        jobs,_=_internal_source_profile_jobs(document,cfg,[energy],cfg['harmonics'],emit,cancel=cancel)
+        jobs,_=_internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=cff),[energy],cfg['harmonics'],
+                                             emit,cancel=cancel)
         if not jobs or jobs[0].source_flux<=0.:
             raise ValueError('No configured undulator harmonic reaches this Side view energy.')
         harmonic=jobs[0].harmonic
@@ -21216,6 +21688,7 @@ def capture_internal_sideview(config, energy_eV, c_factor, number_rays, output_p
         raise RuntimeError('The input RML changed while tracing the Side view.')
     return dict(schema=2,application=SCRIPT_VERSION,engine='internal',layout=layout,rml_document=document,
         controls=options['controls'],energy_ev=energy,cff=cff,number_rays=rays,harmonic=harmonic,
+        source_operating_point=options['source_operating_point'],
         optics_mode=cfg['optics_mode'],source_flux=source_flux,sample_flux=float(hits[:,3].sum()),
         segments=profiles,streams=streams,notes=notes,seconds=time.perf_counter()-started,
         provenance=dict(rml_path=cfg['rml_path'],rml_sha256=document['rml_sha256'],config=cfg,
@@ -21256,6 +21729,7 @@ def _native_xy_raw(ray, element, folder, binary):
 
 
 def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=True):
+    _require_native_resonance(document, cfg)
     original = Path(cfg['rml_path'])
     source = document['source']['name']
     controls = _native_scan_controls(document, cfg)
@@ -21508,13 +21982,15 @@ def _thermal_optics_caption(elements):
     return ', '.join(labels)
 
 
-def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None):
+def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element=None):
     # Keep the footprint maps physically scaled (equal mm per screen unit),
     # while centring their square axes in the available viewport.  Letting
     # constrained_layout place an equal-aspect imshow in a very wide Tk figure
     # can anchor the small map against the colourbar and leave most of the
     # window blank on its left.
     point = bundle['metadata'].get('experiment_point')
+    if point and (selected := point.get('element_footprints', {}).get(str(element))):
+        point = dict(point, **selected)
     thermal = (point or {}).get('thermal')
     polished = thermal and 'spectrum' in thermal
     fig = figure if figure is not None else Figure(figsize=(12,6.5) if polished else (10,5),dpi=100)
@@ -21530,11 +22006,10 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None):
             axis._workbench_csv_harmonic = point.get('harmonic')
         return fig
     fig.set_facecolor('#f3f6fb')
-    point = bundle['metadata'].get('experiment_point')
     if point is None:
         note=bundle['metadata'].get('footprint_note','')
         fig.text(.5,.5,('Footprint unavailable: '+note+'\n' if note else '')+'Choose E and c above, then select Trace point or Compare.',
-                 ha='center',va='center',wrap=True,fontsize=11,color='#506683')
+                     ha='center',va='center',wrap=True,fontsize=11,color='#506683')
         return fig
     maps = point['footprint']
     names = list(maps['density'])
@@ -21562,12 +22037,15 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None):
         summary_y=min(.78,trace_y-13./height_pt)
         plot_top=min(.74,summary_y-11./height_pt)
     axes=[]
+    vertical = point.get('local_vertical', 'Y')
+    vertical_label = f'Local {vertical} [mm]'
+    spectral_label = 'Ray energy' if point.get('observation') else 'Transmitted energy'
     for index,name in enumerate(names):
         axes_box = ((.08+.40*index,.30,.34,plot_top-.30) if thermal else
                     ((left+index*(side+.24))/width,bottom/height,side/width,side/height))
         ax=fig.add_axes(axes_box)
         ax._workbench_csv_harmonic = point.get('harmonic')
-        ax._workbench_csv_headers=('Local X [mm]','Local Y [mm]')
+        ax._workbench_csv_headers=('Local X [mm]',vertical_label)
         if len(names)>1:
             ax._workbench_csv_value_label=f'Photon flux density [ph/s/mm²] · {name}'
         axes.append(ax)
@@ -21591,28 +22069,42 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None):
             if index:
                 ax.tick_params(labelleft=False)
         else:
-            ax.set_title(f"{name} · {values['beamline_flux']:.4g} ph/s · {point['hits'][name]:,} hits",
+            count = point['hits'][name]
+            summary = f"{values['beamline_flux']:.4g} ph/s · {count:,} hits" if count else 'No ray hits recorded'
+            ax.set_title(f"{name} · {summary}",
                          fontsize=9,pad=8,color='#182942')
-            ax.set_xlabel('Local X [mm]\nFWHM X × Y  '+widths(('spot_hor_um','spot_ver_um'))+
-                          ' µm   |   RMS  '+widths(('rms_x_um','rms_y_um'))+' µm',fontsize=8,labelpad=7)
+            resolving_power = values.get('resolving_power', math.nan)
+            spectral_width = (f'{1000. * point["energy"] / resolving_power:.3g} meV'
+                              if math.isfinite(resolving_power) and resolving_power > 0 else '—')
+            ax.set_xlabel(f'Local X [mm]\nFWHM X × {vertical}  '+widths(('spot_hor_um','spot_ver_um'))+
+                          ' µm   |   RMS  '+widths(('rms_x_um','rms_y_um'))+' µm\n'+
+                          f'{spectral_label} FWHM within input band  {spectral_width}',fontsize=8,labelpad=7)
         ax.tick_params(axis='both',labelsize=8,colors='#4a5e78')
         ax.set_xlim(maps['extent'][0],maps['extent'][1])
         ax.set_ylim(maps['extent'][2],maps['extent'][3])
-    axes[0].set_ylabel('Local Y [mm]',fontsize=8,labelpad=7)
+    axes[0].set_ylabel(vertical_label,fontsize=8,labelpad=7)
     cbar_x=(left+len(names)*side+.24*(len(names)-1)+.08)/width
     cax=fig.add_axes((.865,.37,.017,.35) if thermal else
                      (min(.97,cbar_x),bottom/height,.18/width,side/height))
     fig.colorbar(im,cax=cax,label='Photon flux density [ph/s/mm²]')
     c = '' if point['cff'] is None else f" · c = {point['cff']:g}"
     h = f" · H{point['harmonic']}" if point.get('harmonic') else ''
-    band = point.get('band','0.1% full source band')
+    band = point.get('band', '0.1% full source band')
     effective = (bundle['metadata'].get('effective_controls') or {}).get('effective', {})
     opening = effective.get('front_aperture') or _front_aperture(bundle['metadata']['beamline'])
+    opening_label = ''
     if opening:
-        band += f" · {opening['name']} {opening['width_mm']:g} × {opening['height_mm']:g} mm"
+        opening_label = f"{opening['name']} {opening['width_mm']:g} × {opening['height_mm']:g} mm"
     title = f"{point['target']} · {point['energy']:g} eV{c}{h}"
     separator = '  ·  ' if compact_thermal else '\n'
-    fig.suptitle(title+separator+band,fontsize=8 if compact_thermal else 11,
+    if thermal:
+        subtitle = ' · '.join(filter(None, (band, opening_label)))
+    else:
+        subtitle = ' · '.join(filter(None, (point.get('observation'), opening_label)))
+        if band == '0.1% full source band':
+            band = f'0.1% ΔE/E · {0.001 * point["energy"]:.4g} eV full width'
+        fig.text(.5,.035,f'Ray-trace input energy window · {band}',ha='center',fontsize=8,color='#4a5e78')
+    fig.suptitle(separator.join(filter(None,(title,subtitle))),fontsize=8 if compact_thermal else 11,
                  color='#182942',weight='bold',y=.97)
     if thermal:
         detail=fig.add_axes((.035,.035,.93,.20))
@@ -21680,7 +22172,8 @@ def _internal_batch_limit(cfg):
     return max(524288, _HEAT_REPLICATES * math.ceil(pilot / _HEAT_REPLICATES))
 
 
-def _internal_sample_batches(document, cfg, energy, cff, harmonic, experiment, cancel, count, pass_index):
+def _internal_sample_batches(document, cfg, energy, cff, harmonic, experiment, cancel, count, pass_index,
+                             element_footprints=None):
     limit = _internal_batch_limit(cfg)
     remaining = count
     part = 0
@@ -21690,15 +22183,16 @@ def _internal_sample_batches(document, cfg, energy, cff, harmonic, experiment, c
         if 0 < remaining-size < _HEAT_REPLICATES:
             size -= _HEAT_REPLICATES
         # Pass count is bounded at eight by validate_config. Each chunk has disjoint streams.
+        capture = {'observe': element_footprints.observer(size)} if element_footprints is not None else {}
         hit, source, group = _internal_point(
             document, dict(cfg, rays_per_point=size), energy, cff, harmonic, experiment,
-            cancel, lambda *args: cancel(), statistics=True, scramble=pass_index + 8*part)
+            cancel, lambda *args: cancel(), statistics=True, scramble=pass_index + 8*part, **capture)
         yield size, hit, source, group
         remaining -= size
         part += 1
 
 
-def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, cancel):
+def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, cancel, element_footprints=None):
     """Pool independently scrambled batches using the launched sample count as their weight."""
     from types import SimpleNamespace
     adaptive = cfg['adaptive_rays']
@@ -21720,8 +22214,9 @@ def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, ca
         cancel()
         batch_parts = []
         source_flux = 0.
+        capture = {'element_footprints': element_footprints} if element_footprints is not None else {}
         for size, batch, source, groups in _internal_sample_batches(
-                document, cfg, energy, cff, harmonic, experiment, cancel, added, number-1):
+                document, cfg, energy, cff, harmonic, experiment, cancel, added, number-1, **capture):
             group_sums += np.bincount(groups.astype(int), weights=batch[:, 3],
                                       minlength=_HEAT_REPLICATES) * size
             group_counts += size // _HEAT_REPLICATES
@@ -21784,16 +22279,82 @@ def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, ca
         return hits, metrics, stats
 
 
-def _trace_operating_point(job, document, cfg, experiment, target, engines, cancel, announce=None):
+def _element_footprint_labels(component, index):
+    kind = _heat_kind(component, index)
+    if index == 0:
+        observation = 'Source emission'
+    elif kind in ('aperture', 'slit'):
+        observation = 'Through the opening'
+    elif kind in (*_HEAT_REFLECTORS, 'foil'):
+        observation = 'Incident on the optical surface'
+    else:
+        observation = 'At the observation plane'
+    return dict(observation=observation, local_vertical='Z' if kind in _HEAT_REFLECTORS else 'Y')
+
+
+class _ElementFootprints:
+    """Keep transient ray batches on disk so RAM does not scale with the number of optics."""
+
+    def __init__(self, directory, experiment):
+        self.directory = Path(directory)
+        self.experiment = experiment
+        self.batches = {}
+
+    def observer(self, samples):
+        def capture(element, stream, packets):
+            index = element['index']
+            if index == self.experiment or stream != ('outgoing' if index == 0 else 'incoming') or not len(packets.energy):
+                return
+            axis = 2 if element['kind'] in _HEAT_REFLECTORS else 1
+            local = (packets.position - element['origin']) @ element['basis'][:, (0, axis)]
+            weights = samples * packets.watts / (packets.energy * _SR_E)
+            table = np.column_stack((local, packets.energy, weights))
+            batches = self.batches.setdefault(index, [])
+            path = self.directory / f'{index}-{len(batches)}.npy'
+            np.save(path, table, allow_pickle=False)
+            batches.append((path, len(table)))
+        return capture
+
+    def figures(self, document, energy, samples, emitted, cancel):
+        result = {}
+        for index, component in enumerate(document['components']):
+            cancel()
+            if index == self.experiment:
+                continue
+            batches = self.batches.get(index, ())
+            hits = np.empty((sum(count for _, count in batches), 4))
+            start = 0
+            for path, count in batches:
+                cancel()
+                hits[start:start+count] = np.load(path, allow_pickle=False)
+                start += count
+            hits[:, 3] /= samples
+            result[str(index)] = dict(target=component['name'], **_element_footprint_labels(component, index),
+                footprint=_point_maps({_SCAN_INTERNAL: hits}), hits={_SCAN_INTERNAL: len(hits)},
+                metrics={_SCAN_INTERNAL: _point_metrics(hits, emitted, energy, _RUN_DIODE_DATA)})
+        return result
+
+
+def _trace_operating_point(job, document, cfg, experiment, target, engines, cancel, announce=None, *,
+                           all_element_footprints=False):
     j,i,energy,cff,harmonic,keep_hits = job
     started = time.monotonic()
     metrics, tables, stats = {}, {}, {}
+    element_footprints = None
     for engine in engines:
         cancel()
         if announce is not None:
             announce(engine)
         if engine == _SCAN_INTERNAL:
-            hits,metrics[engine],stats=_internal_sample_passes(document,cfg,energy,cff,harmonic,experiment,cancel)
+            if all_element_footprints:
+                with tempfile.TemporaryDirectory(prefix='beamline-footprints-', dir=cfg['output_dir']) as directory:
+                    capture = _ElementFootprints(directory, experiment)
+                    hits, metrics[engine], stats = _internal_sample_passes(
+                        document, cfg, energy, cff, harmonic, experiment, cancel, element_footprints=capture)
+                    element_footprints = capture.figures(document, energy, stats['actual_number_rays'],
+                                                        metrics[engine]['source_flux'], cancel)
+            else:
+                hits,metrics[engine],stats=_internal_sample_passes(document,cfg,energy,cff,harmonic,experiment,cancel)
         else:
             hits, emitted = _native_point(document,cfg,energy,cff,harmonic,target)
             metrics[engine] = _point_metrics(hits,emitted,energy,_RUN_DIODE_DATA)
@@ -21802,6 +22363,8 @@ def _trace_operating_point(job, document, cfg, experiment, target, engines, canc
     footprint = None
     if keep_hits:
         footprint = dict(footprint=_point_maps(tables),hits={key:len(table) for key,table in tables.items()})
+        if element_footprints is not None:
+            footprint.update(element_footprints=element_footprints, experiment_element=experiment)
     return metrics, footprint, started, time.monotonic(), os.getpid(), stats
 
 
@@ -22085,13 +22648,21 @@ def _internal_batch_results(jobs, cfg, document, emit, evaluate, cancel, *,
 
 
 # Bump on changes to internal transport, source sampling, metrics or footprint binning.
-_INTERNAL_POINT_MODEL = 'spectral-band-0.1-v3'  # Preserve detailed internal source flux in scan results.
+_INTERNAL_POINT_MODEL = 'spectral-band-0.1-v4'
 _INTERNAL_METRICS = (*RESULT_FIELDS, 'centroid_x_um', 'centroid_y_um', 'rms_x_um', 'rms_y_um')
 
 
 def _fine_optical_energy_scan(config):
     step = config.get('energy_step_ev')
-    return step is not None and 0. < float(step) <= 0.10000001
+    return bool(config.get('refine_absorption_edges')) or (step is not None and 0. < float(step) <= 0.10000001)
+
+
+def _scan_gap_identity(config):
+    """The source tuning and signed detuning determine K at each E and harmonic."""
+    mode = config.get('undulator_sync', ON_AXIS)
+    if mode == REMOVED_BLUE_80:
+        mode = ON_AXIS
+    return mode, custom_offset(config.get('undulator_offset_ev', 0.)) if mode == CUSTOM else 0.
 
 
 def _internal_cache_scope(meta):
@@ -22100,12 +22671,21 @@ def _internal_cache_scope(meta):
     identity = [_INTERNAL_POINT_MODEL, meta['beamline']['rml_sha256'], meta['optics_mode'],
                 meta['source_band'], controls['effective'], controls['grating_name'], controls['exit_slit_name'],
                 [cfg.get(k) for k in ('current_mA','front_width_mm','front_height_mm')]]
+    identity.extend((_scan_gap_identity(cfg), meta.get('footprint_element')))
+    if meta.get('all_element_footprints'):
+        identity.append('all-element-footprints-v1')
     if meta.get('ml_scan'):
         identity.append('fixed-c-ml-optics-v1')
     if optical_data := meta.get('optical_data_id'):
         identity.append(optical_data)
     if _fine_optical_energy_scan(cfg):
-        identity.append('point-band-rcwa-v1')
+        components = meta['beamline'].get('components')
+        gratings = [component for index,component in enumerate(components or ())
+                    if _heat_kind(component,index) == 'grating']
+        already_fine = components is not None and all(
+            _active_contamination(component.get('contamination')) for component in gratings)
+        if not (already_fine or (meta.get('ml_scan') and len(gratings) == 1)):
+            identity.append('point-band-rcwa-v1')
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -22165,12 +22745,13 @@ def scan_preflight(config, engine):
     cfg = validate_config(config, require_files=native)
     rml = resolve_rml_path(cfg['rml_path'])
     document = inspect_rml(rml)
-    work = estimate_scan_work(cfg, document)
+    cfg = _edge_curve_config(cfg,document,engine)
+    sampling = _scan_energy_sampling(cfg,document)
+    work = estimate_scan_work(cfg, document, energy_sampling=sampling)
     dcm = document['pgm_controls']['dcm_available']
     kind = source_kind(document['summary']['source_type'])
     bounded = cfg['mode'] == 'SURVEY' and not dcm
-    grid_energies = {round(float(e),9) for e in make_energy_grid(
-        cfg['energy_min_ev'], cfg['energy_max_ev'], cfg['energy_step_ev'])}
+    grid_energies = {round(float(e),9) for e in sampling[0]}
     grid_focus = {None} if dcm else {round(float(c),9) for c in cfg['c_values']}
     selected_harmonics = set(cfg['harmonics']) if kind=='undulator' else {None}
     output = Path(cfg['output_dir']).expanduser().resolve()
@@ -22263,11 +22844,11 @@ class _InternalPointCache:
                 continue
         return None
 
-    def import_results(self, root, emit):
+    def import_results(self, root, emit, *, extra=()):
         # Older GUI versions wrote a finished NPZ in run_*/ plus JSON and CSV sidecars.
         import itertools
         import zipfile
-        for path in itertools.chain(root.glob('beamline_*.npz'),root.glob('run_*/beamline_*.npz')):
+        for path in itertools.chain(extra,root.glob('beamline_*.npz'),root.glob('run_*/beamline_*.npz')):
             _check_cancelled()
             try:
                 info = path.stat()
@@ -22300,6 +22881,9 @@ class _InternalPointCache:
                                     and fp.get('cff')==cff and fp.get('harmonic')==row['harmonic']
                                     and set(fp.get('hits',{}))=={_SCAN_INTERNAL}):
                                 footprint = {k:fp[k] for k in ('footprint','hits')}
+                                if meta.get('all_element_footprints') and 'element_footprints' in fp:
+                                    footprint.update(element_footprints=fp['element_footprints'],
+                                                     experiment_element=fp['experiment_element'])
                             self.put(key,metrics,stats,footprint)
                             count += 1
                     self.db.execute('INSERT OR REPLACE INTO imports VALUES (?,?)',(str(path),stamp))
@@ -23372,13 +23956,14 @@ def _engine_scan(request, cfg, emit, preview):
 
 _INTERNAL_SOURCE_PROFILE_MODEL = 'internal-detailed-source-band-v2'
 _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL = 'internal-detailed-source-band-v1'
+_CENTRAL_CONE_SOURCE_PROFILE_MODEL = 'internal-central-cone-selection-v1'
 
 
 def _evaluate_legacy_internal_source_profile(job,document,cfg,cancel):
     _,_,energy,_,harmonic,sample_count,source_name = job
     geometry = [dict(kind='source',name=source_name,basis=np.eye(3),origin=np.zeros(3))]
     options = _heat_configuration(document,dict(cfg,energy_eV=energy,c_factor=1.5,harmonic=harmonic,
-        source_setting=_HEAT_TUNE_ENERGY,crystal_retune=True,sampling='Standard'),scan_ml=True)
+        source_setting=_HEAT_TUNE_ENERGY,crystal_retune=True,sampling='Standard',undulator_sync=ON_AXIS),scan_ml=True)
     options['point_samples'] = sample_count
     options['point_scramble'] = 0
     packets,_,_ = _heat_source(document,geometry,options,cancel,lambda *_:None)
@@ -23392,7 +23977,22 @@ def _evaluate_internal_source_profile(job,document,cfg,cancel):
     from scipy.special import ndtri
     from scipy.stats import qmc
 
-    p = _sr_tune(source_radiation_parameters(document,current_mA=cfg.get('current_mA')),energy,harmonic)
+    source = source_radiation_parameters(document,current_mA=cfg.get('current_mA'))
+    mode = cfg.get('undulator_sync', PEAK)
+    resonance = energy
+    if mode != ON_AXIS:
+        options = dict(cfg, energy_eV=energy, c_factor=cfg.get('_gap_profile_c'))
+        geometry = []
+        if mode == SLIT_FLUX:
+            options = _heat_configuration(document, dict(options, harmonic=harmonic, crystal_retune=True,
+                source_setting=_HEAT_TUNE_ENERGY), scan_ml=True)
+            geometry, _ = _heat_geometry(document, options['controls'], energy, options['c_factor'],
+                                         True, [], cancel, lambda *_:None, scan_ml=True)
+        else:
+            options['controls'] = {}
+        resonance = _resolve_undulator_sync(document, geometry, options, source, harmonic, cancel,
+                                           lambda *_:None)['resonance_ev']
+    p = _sr_tune(source,resonance,harmonic)
     if p['current_A'] is None:
         raise ValueError('Enter ring current in mA to calculate absolute source photon flux.')
     if p['k'] == 0. or p['current_A'] == 0.:
@@ -23443,8 +24043,18 @@ def _evaluate_internal_source_profile(job,document,cfg,cancel):
     return flux if math.isfinite(flux) and flux>0. else 0.
 
 
+def _evaluate_central_cone_source_profile(job,document,cfg,cancel):
+    _,_,energy,_,harmonic,_,_ = job
+    source = source_radiation_parameters(document,current_mA=cfg.get('current_mA'))
+    point = _sr_tune(source,energy,harmonic)
+    orbit = _sr_orbit(point,order=max(72,8*(max(cfg['harmonics'])+2)),periods=1)
+    cone_flux = _sr_central_cone_flux(point,energy,harmonic,orbit,cancel)
+    full_flux = _evaluate_internal_source_profile(job,document,cfg,cancel)
+    return full_flux, cone_flux
+
+
 def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, emit, *, cancel=_check_cancelled,
-                                  tuning_ranges=None,pool_factory=None,legacy=False):
+                                  tuning_ranges=None,pool_factory=None,legacy=False,central_cone=False):
     """Choose each energy's harmonic from the detailed internal source model."""
     energies = np.asarray(sorted({float(value) for value in requested_energies}), dtype=float)
     harmonics = tuple(sorted({int(value) for value in harmonics}))
@@ -23454,10 +24064,21 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
     sample_limit = max(_HEAT_REPLICATES, min(int(cfg['rays_per_point']), 65536))
     per_replicate = max(1, 2 ** int(math.floor(math.log2(sample_limit / _HEAT_REPLICATES))))
     sample_count = _HEAT_REPLICATES * per_replicate
-    model = _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL if legacy else _INTERNAL_SOURCE_PROFILE_MODEL
+    mode = cfg.get('undulator_sync', PEAK)
+    legacy = legacy and mode == ON_AXIS
+    model = (_CENTRAL_CONE_SOURCE_PROFILE_MODEL if central_cone else
+             _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL if legacy else _INTERNAL_SOURCE_PROFILE_MODEL)
     context = dict(schema=1, model=model,
                    rml_sha256=document.get('rml_sha256'), harmonics=harmonics,
                    sample_count=sample_count, source=source)
+    if mode != ON_AXIS:
+        context.update(synchronization=mode)
+        if mode in PRESETS:
+            context['harmonic_position_model'] = 'angular-spectrum-v1'
+        if mode == CUSTOM:
+            context['undulator_offset_ev'] = cfg.get('undulator_offset_ev', 0.)
+        if mode == SLIT_FLUX:
+            context.update(controls=_heat_controls(document,cfg), c_factor=cfg.get('_gap_profile_c'))
     digest = hashlib.sha256(json.dumps(context, sort_keys=True, default=str).encode()).hexdigest()[:16]
     cache_context = json.loads(json.dumps(context, default=str))
     output_dir=Path(cfg['output_dir']).expanduser().resolve()
@@ -23500,7 +24121,8 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
           for energy,harmonic,key in missing]
     # A cold Windows process pool can cost more than a short source scan.
     enough_work=total>=16 and total*sample_count>=2_000_000
-    evaluate = _evaluate_legacy_internal_source_profile if legacy else _evaluate_internal_source_profile
+    evaluate = (_evaluate_central_cone_source_profile if central_cone else
+                _evaluate_legacy_internal_source_profile if legacy else _evaluate_internal_source_profile)
     results=_internal_batch_results(jobs,cfg,document,emit,evaluate,cancel,
                                     parallel=enough_work,ray_count=sample_count,pool_factory=pool_factory)
     cache_write_reported = False
@@ -23521,19 +24143,25 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
     # Candidates arrive in energy order. Compare (flux, harmonic) to keep the
     # same tie break as max() over the candidates for one energy.
     winners = {}
+    full_flux_by_energy = {}
     flux_by_harmonic = {}
     for energy, harmonic, key in candidates:
-        candidate = (values[key], harmonic)
+        full_flux, reference_flux = values[key] if central_cone else (values[key], values[key])
+        candidate = (reference_flux, harmonic)
         flux_by_harmonic.setdefault(harmonic,{})[energy] = candidate[0]
         if energy not in winners or candidate > winners[energy]:
             winners[energy] = candidate
-    selected_jobs = [ScanJob(harmonic=harmonic, energy_eV=energy, source_flux=float(flux))
-                     for energy, (flux, harmonic) in winners.items()]
-    return selected_jobs, dict(model=model, sample_count=sample_count,
+            full_flux_by_energy[energy] = full_flux
+    selected_jobs = [ScanJob(harmonic=harmonic, energy_eV=energy, source_flux=float(full_flux_by_energy[energy]))
+                     for energy, (_, harmonic) in winners.items()]
+    profile = dict(model=model, sample_count=sample_count,
                                candidate_pairs=len(candidates), newly_sampled=total,
                                cache_path=str(cache_path), selected_flux_is_estimate=True,
                                harmonic_overlap_curves=harmonic_overlap_curve_data(selected_jobs,flux_by_harmonic,
                                    cfg.get('harmonic_overlap_points_per_side',HARMONIC_OVERLAP_POINTS_PER_SIDE)))
+    if central_cone:
+        profile['selected_flux'] = [winners[e][0] if e in winners else None for e in energies]
+    return selected_jobs, profile
 
 
 _BRAGG_MAP_OUTER_OFFSET = .10
@@ -23932,15 +24560,39 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         cfg = dict(cfg, mode='PRECISION')
     if request['engine']=='Compare':
         cfg=dict(cfg,adaptive_rays=False)
+    document = inspect_rml(Path(cfg['rml_path']))
+    if request['engine'] != _SCAN_INTERNAL:
+        _require_native_resonance(document, cfg)
+    if on_bragg or request.get('point') or request.get('thermal_effects'):
+        cfg = dict(cfg,refine_absorption_edges=False)
+    cfg = _edge_curve_config(cfg,document,request['engine'])
     _apply_config(cfg)
     _CANCEL_FILE = Path(request['cancel_file']) if request.get('cancel_file') else None
     _EVENT_CALLBACK = emit
-    document = inspect_rml(Path(cfg['rml_path']))
     if request.get('thermal_effects') and request.get('rml_sha256') not in (None,document['rml_sha256']):
         raise ValueError('The RML changed after the Cooling optics were selected.')
-    experiment, target = _experiment_point(document)
     point = request.get('point')
     engine = request['engine']
+    all_element_footprints = bool(engine == _SCAN_INTERNAL and point and point.get('all_element_footprints')
+                                  and not request.get('thermal_effects'))
+    footprint_element = point.get('footprint_element') if point and not request.get('thermal_effects') else None
+    if footprint_element is None and all_element_footprints:
+        try:
+            _experiment_point(document)
+        except ValueError:
+            footprint_element = next((index - 1 for index, component in enumerate(document['components'][1:], 1)
+                                      if _heat_kind(component, index) not in (*_HEAT_REFLECTORS, 'foil', 'slit',
+                                                                                'aperture', 'imageplane')),
+                                     len(document['components']) - 1)
+    if footprint_element is None:
+        experiment, target = _experiment_point(document)
+    else:
+        if engine != _SCAN_INTERNAL:
+            raise ValueError('Select the Internal tracer for a footprint at a specific RML element.')
+        if not isinstance(footprint_element, int) or not 0 <= footprint_element < len(document['components']):
+            raise ValueError('The selected footprint element is missing from this RML.')
+        experiment = footprint_element
+        target = document['components'][experiment]['name']
     internal_pool=None
 
     def scan_pool():
@@ -23958,10 +24610,29 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         raise ValueError('On Bragg requires an ML-PGM with a multilayer premirror and grating.')
     dcm = document['pgm_controls']['dcm_available'] and not document['pgm_controls']['pgm_available'] and ml_pair is None
     component_candidate = engine==_SCAN_INTERNAL and point is None and not on_bragg and not thermal and not dcm
+    edge_refinement = None
+    previous_curve = None
     if thermal and point and 'energies_eV' in point:
         energies = np.array(comparison_energies(point['energies_eV']))
+    elif point:
+        energies = np.array([point['energy']])
+    elif cfg.get('refine_absorption_edges'):
+        edge_path = request.get('edge_refinement')
+        previous_curve = load_result(edge_path) if edge_path else None
+        if previous_curve is not None:
+            if not edge_refinement_candidate(previous_curve):
+                raise ValueError('Open a completed Internal energy curve to refine its absorption edges.')
+            if previous_curve['metadata']['beamline'].get('rml_sha256') != document['rml_sha256']:
+                raise ValueError('The RML revision must match the curve being refined.')
+        energies, edge_refinement = _scan_energy_sampling(cfg,document,
+            base_energies=previous_curve['energies'] if previous_curve is not None else None)
+        if previous_curve is not None:
+            if not edge_refinement['added_points']:
+                raise ValueError('No additional absorption-edge points are needed in this curve.')
+            if cache is not None:
+                cache.import_results(Path(cfg['output_dir']).expanduser().resolve(),emit,extra=(Path(edge_path),))
     else:
-        energies = np.array([point['energy']]) if point else energy_grid()
+        energies = energy_grid()
     cs = np.array([1.]) if dcm or auto_bragg or on_bragg else np.array([point['cff']]) if point else cff_grid()
     rcwa_maps = component_candidate and len(cs)>1
     bragg_map = rcwa_maps and ml_pair is not None
@@ -23997,10 +24668,18 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                     effective_controls=controls,reference_c=None if dcm else float(cs[0]),
                     source_flux_model=('Internal detailed radiation packets' if engine==_SCAN_INTERNAL else 'RayUI native RML source'),
                     source_band='0.1% full width',number_rays=cfg['rays_per_point'])
+    if footprint_element is not None:
+        metadata['footprint_element'] = footprint_element
+    if all_element_footprints:
+        metadata['all_element_footprints'] = True
     if engine != _SCAN_RAY:
         metadata['optical_data_id'] = _optical_data_identity()
         if cfg['optics_mode'] == 'accurate' or metadata['optical_data_id']:
             metadata['optical_data_label'] = _optical_data_label()
+    if edge_refinement is not None:
+        metadata['edge_refinement'] = edge_refinement
+        emit(dict(type='message',message=f"Absorption edge refinement · {edge_refinement['base_points']:,} base energies "
+                                        f"and {edge_refinement['added_points']:,} additional trace energies."))
     bundle = dict(energies=energies,c_values=cs,harmonic=np.zeros(len(energies),int),fields=fields,exact_mask=done,
                   validation_mask=np.zeros(shape,bool),allowed_mask=np.zeros(shape,bool),uncertainty=np.full(shape,np.nan),
                   exact_values=[],metadata=metadata,validation=None)
@@ -24039,14 +24718,22 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         profile_energies = np.unique(np.concatenate((energies, midpoint_energies)))
     if is_undulator and engine != _SCAN_RAY:
         if engine == _SCAN_INTERNAL:
+            previous_profile = (previous_curve['metadata'].get('source_profile') or {}) if previous_curve else {}
+            central_cone = not (point or previous_curve) or previous_profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+            profile_c = point.get('cff') if point else float(cs[0]) if len(cs) == 1 and not dcm else None
             selected_profile_jobs, profile_meta = _internal_source_profile_jobs(
-                document,cfg,profile_energies,cfg['harmonics'],emit,pool_factory=scan_pool)
+                document,dict(cfg,_gap_profile_c=profile_c),profile_energies,cfg['harmonics'],emit,
+                pool_factory=scan_pool,central_cone=central_cone,
+                legacy=previous_profile.get('model') == _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL)
             metadata['source_profile'] = profile_meta
-            metadata['source_selection'] = ('Internal detailed source flux selects the highest-flux reachable harmonic; '
-                                            'selection uses the 0.1% source band.')
+            metadata['source_selection'] = (
+                'Highest LW central-cone reference flux at on-axis resonance'
+                if central_cone else 'Internal detailed source flux selects the highest-flux reachable harmonic; '
+                                     'selection uses the 0.1% source band.')
             metadata['source_flux_model'] = 'Internal detailed radiation packets'
+            selection = 'LW central-cone reference' if central_cone else 'detailed source-flux estimates'
             emit(dict(type='message', message=(
-                f"Internal harmonic choice: detailed source-flux estimates across {len(cfg['harmonics'])} configured harmonics; "
+                f"Internal harmonic choice: {selection} across {len(cfg['harmonics'])} configured harmonics; "
                 f"maximum selected at each of {len(profile_energies)} requested/refinement energies.")))
         else:
             # Compare deliberately selects with RayUI and traces both models at
@@ -24156,7 +24843,12 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         emit(dict(type='message',message=f'On Bragg guide · {outside} outside the common half-power band · '
                   f"{len(track['failures'])} unavailable settings."))
     if engine==_SCAN_INTERNAL and is_undulator and not point:
-        selected_flux = {key:job.source_flux for key,job in source_jobs_by_energy.items()}
+        profile = metadata['source_profile']
+        if profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL:
+            selected_flux = {round(float(energy),9):flux
+                             for energy,flux in zip(profile_energies,profile['selected_flux'])}
+        else:
+            selected_flux = {key:job.source_flux for key,job in source_jobs_by_energy.items()}
         metadata['source_profile']['selected_flux'] = [
             selected_flux.get(round(float(energy),9)) for energy in energies]
     jobs = []
@@ -24205,7 +24897,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         jobs[nearest_index]=(*jobs[nearest_index][:-1],True)
     grid = engine==_SCAN_INTERNAL and point is None
     requested_footprint = jobs[nearest_index][:2]
-    checked_archives = False
+    checked_archives = previous_curve is not None and cache is not None
     completed = 0
     # SURVEY is adaptive even when the entered raster happens to fit below the
     # point cap. Otherwise a 459-cell raster under a 500-point limit is traced
@@ -24300,8 +24992,10 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                 c_label='' if job[3] is None else f' · c={job[3]:g}'
                 def announce(name):
                     stage='Internal spectral trace' if name==_SCAN_INTERNAL else 'RayUI point trace'
-                    emit(dict(type='stage',stage=stage,message=f'{name} · E={job[2]:g} eV{c_label} · {target}'))
-                yield job,_trace_operating_point(job,document,cfg,experiment,target,engines,_check_cancelled,announce),1
+                    destination = 'All element footprints' if all_element_footprints else target
+                    emit(dict(type='stage',stage=stage,message=f'{name} · E={job[2]:g} eV{c_label} · {destination}'))
+                capture = {'all_element_footprints': True} if all_element_footprints else {}
+                yield job,_trace_operating_point(job,document,cfg,experiment,target,engines,_check_cancelled,announce,**capture),1
         if ceiling>1:
             emit(dict(type='message',message=f'Internal grid · {len(jobs)} points to trace · {target}'))
             results=_internal_grid_results(jobs,cfg,_CANCEL_FILE,ceiling,selection,emit,shared_pool=scan_pool())
@@ -24339,8 +25033,11 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                               (f" · c={cff:g}" if cff is not None else '')+
                               f" · {stats['actual_number_rays']:,} samples · {stats['adaptive_passes']} passes · {stats['statistics_status']}"))
                 if footprint is not None and job[:2]==requested_footprint:
-                    metadata['experiment_point']=dict(overlay=bool(point),cache_hit=workers==0,energy=energy,cff=cff,harmonic=harmonic,
+                    metadata['experiment_point']=dict(overlay=bool(point) and footprint_element is None,cache_hit=workers==0,energy=energy,cff=cff,harmonic=harmonic,
                                                       target=target,metrics=metrics,**footprint)
+                    if footprint_element is not None:
+                        metadata['experiment_point'].update(_element_footprint_labels(document['components'][experiment],
+                                                                                    experiment))
                 completed+=1
                 metadata.update(completed_points=completed,total_points=total_points)
                 if not workers and workers_cached<len(cached):
@@ -24824,11 +25521,14 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         oldmeta = old['metadata']
         previous_cfg = oldmeta['config']
         compatible = (oldmeta.get('beamline',{}).get('rml_sha256') == document['rml_sha256']
+            and _scan_gap_identity(previous_cfg) == _scan_gap_identity(cfg)
+            and oldmeta.get('footprint_element') == metadata.get('footprint_element')
             and all(previous_cfg.get(k)==cfg.get(k) for k in ('exit_slit_height_mm','exit_slit_element','grating_line_density_l_mm','harmonics','diode_dir','optics_mode'))
             and np.any(np.isclose(old['c_values'],cs[0],rtol=1.e-10,atol=1.e-10))
             and old['energies'][0] <= energies[0] <= old['energies'][-1]
             and oldmeta.get('beamline',{}).get('components',[{}])[-1].get('name')==target)
-        if compatible:
+        grid_has_multiple_positions = len(old['energies']) * len(old['c_values']) > 1
+        if compatible and grid_has_multiple_positions and metadata.get('experiment_point') is not None:
             metadata['experiment_point']['optics_mode']=cfg['optics_mode']
             oldmeta['experiment_point'] = metadata['experiment_point']
             oldmeta['scan_stages']=stage_record
@@ -24860,18 +25560,24 @@ def _run_map_refinement(request, cfg, emit):
     energy,c_grid = refine_map_axes(bundle,field,level)
     new_e = energy[~np.isin(energy,old_e)]
     source_flux = {}
+    reference_flux = {}
     if len(new_e) and source_kind(document['source']['type'])=='undulator':
         output = Path(cfg['output_dir']).expanduser().resolve()
         output.mkdir(parents=True,exist_ok=True)
-        legacy = (meta.get('source_profile') or {}).get('model') != _INTERNAL_SOURCE_PROFILE_MODEL
-        source_jobs,_ = _internal_source_profile_jobs(document,cfg,new_e,cfg['harmonics'],emit,legacy=legacy)
+        model = (meta.get('source_profile') or {}).get('model')
+        central_cone = model == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+        legacy = model not in (_INTERNAL_SOURCE_PROFILE_MODEL, _CENTRAL_CONE_SOURCE_PROFILE_MODEL)
+        source_jobs, profile = _internal_source_profile_jobs(
+            document,cfg,new_e,cfg['harmonics'],emit,legacy=legacy,central_cone=central_cone)
+        if central_cone:
+            reference_flux = dict(zip(new_e,profile['selected_flux']))
         for job in source_jobs:
             right = np.searchsorted(old_e,job.energy_eV)
             if job.harmonic==bundle['harmonic'][right-1]==bundle['harmonic'][right]:
                 source_flux[job.energy_eV] = job.source_flux
         energy = np.union1d(old_e,list(source_flux))
         new_e = energy[~np.isin(energy,old_e)]
-    expand_map_energies(bundle,energy,source_flux)
+    expand_map_energies(bundle,energy,source_flux,reference_flux=reference_flux)
     c_grid,base = refinement_grid(bundle,field,target_c=c_grid)
     planned = pick_refinement_points(bundle,c_grid,base,field,REFINEMENT_LEVELS[level],
                                      new_e=new_e,new_c=c_grid[~np.isin(c_grid,old_c)])
@@ -24970,6 +25676,7 @@ def run_calculation_worker(request_file):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace', line_buffering=True, write_through=True)
     preview_publisher=None
+    fresh_cache=None
     try:
         request = json.loads(Path(request_file).read_text(encoding='utf-8'))
         settings=request['config']
@@ -24978,6 +25685,13 @@ def run_calculation_worker(request_file):
         if request.get('engine')=='Compare':
             settings=dict(settings,adaptive_rays=False)
         config = validate_config(settings, require_files=request.get('engine')!=_SCAN_INTERNAL)
+        output = request.get('result_dir') or config['output_dir']
+        configured_output = config['output_dir']
+        if request.get('fresh_calculation') and not request.get('refinement'):
+            fresh_cache = tempfile.TemporaryDirectory(prefix='fresh-cache-', dir=Path(request_file).resolve().parent)
+            config = dict(config, output_dir=fresh_cache.name)
+            request = dict(request, previous=None, ml_survey_guide=None)
+            _worker_event(dict(type='message', message='Fresh calculation · ignoring saved points and source profiles.'))
         input_path = resolve_rml_path(config['rml_path'])
         input_rml = input_path.read_bytes()
         cancel_file = request.get('cancel_file')
@@ -24994,7 +25708,9 @@ def run_calculation_worker(request_file):
             bundle=run_scan(config,event_callback=_worker_event,cancel_file=cancel_file,preview_callback=preview_publisher)
             _attach_native_scan_footprint(bundle,config,cancel_file,_worker_event)
         preview_publisher.close()
-        output = request.get('result_dir') or config['output_dir']
+        if fresh_cache is not None:
+            bundle['metadata']['config']['output_dir'] = configured_output
+            bundle['metadata']['fresh_calculation'] = True
         attach_result_rml(bundle['metadata'],input_path,input_rml)
         result_path = save_result(bundle, output)
         _worker_event({'type': 'finished', 'result_path': str(result_path), 'message': 'Calculation complete'})
@@ -25004,10 +25720,14 @@ def run_calculation_worker(request_file):
         cancelled_class = globals().get('ScanCancelled', ())
         cancelled = isinstance(error, (KeyboardInterrupt, SystemExit, CalculationCancelled)) or (bool(cancelled_class) and isinstance(error, cancelled_class))
         if cancelled:
-            _worker_event({'type': 'cancelled', 'message': 'Calculation cancelled; completed exact points remain cached.'})
+            _worker_event({'type': 'cancelled', 'message': 'Fresh calculation cancelled.' if fresh_cache is not None
+                           else 'Calculation cancelled; completed exact points remain cached.'})
             return 130
         _worker_event({'type': 'error', 'message': str(error), 'traceback': traceback.format_exc()})
         return 1
+    finally:
+        if fresh_cache is not None:
+            fresh_cache.cleanup()
 
 
 def run_sideview_trace_worker(request_file, output_path):
@@ -25024,10 +25744,17 @@ def run_sideview_trace_worker(request_file, output_path):
             raise ValueError(f'Unknown Side view tracer: {engine}.')
         input_path = resolve_rml_path(request['config']['rml_path'])
         input_rml = input_path.read_bytes()
-        data = captures[engine](request['config'], energy_eV=request['energy_eV'],
-            c_factor=request['c_factor'], number_rays=request['number_rays'],
-            output_path=output_path, event_callback=_worker_event,
-            cancel_file=request.get('cancel_file'))
+        config = request['config']
+        cache = (tempfile.TemporaryDirectory(prefix='fresh-cache-', dir=Path(request_file).resolve().parent)
+                 if request.get('fresh_calculation') else contextlib.nullcontext(None))
+        with cache as folder:
+            settings = dict(config, output_dir=folder) if folder else config
+            data = captures[engine](settings, energy_eV=request['energy_eV'],
+                c_factor=request['c_factor'], number_rays=request['number_rays'],
+                output_path=output_path, event_callback=_worker_event,
+                cancel_file=request.get('cancel_file'))
+        if request.get('fresh_calculation'):
+            data['provenance']['config']['output_dir'] = config['output_dir']
         # Publish only a complete compact result, never an incomplete export.
         destination = Path(output_path).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -25062,10 +25789,32 @@ def run_source_trace_worker(request_file, output_path):
             raise ValueError('Source model must be detailed, rayui or compare.')
         common=dict(energy_ev=request['energy_eV'],harmonic=request.get('harmonic'),distance_m=request.get('distance_m',10.),
                     current_mA=request.get('current_mA'),event_callback=_worker_event,cancel_file=request.get('cancel_file'))
+        config = request['config']
+        mode = config.get('undulator_sync', PEAK)
+        if model in ('rayui','compare'):
+            _require_native_resonance(document, config)
         detailed=None;rayui=None
         if model in ('detailed','compare'):
+            synchronization = None
+            resonance = None
+            if source_kind(document['source']['type']) == 'undulator':
+                def cancel():
+                    if request.get('cancel_file') and Path(request['cancel_file']).is_file():
+                        raise CalculationCancelled('Gap tuning cancelled.')
+
+                def notify(message, percent):
+                    _worker_event(dict(type='stage', stage='Gap tuning', message=message, percent=percent))
+
+                energy, harmonic = common['energy_ev'], common['harmonic']
+                options = dict(config, current_mA=common['current_mA'])
+                synchronization = calculate_gap_tuning(document, options, energy, request.get('gap_c'), harmonic,
+                                                       cancel, notify)
+                resonance = synchronization['resonance_ev']
             detailed=calculate_source_radiation(document,grid_size=request.get('grid_size',181),
-                half_angle_mrad=request.get('half_angle_mrad'),tuning_cache_directory=request.get('tuning_cache_directory'),**common)
+                half_angle_mrad=request.get('half_angle_mrad'),tuning_cache_directory=request.get('tuning_cache_directory'),
+                resonance_ev=resonance, **common)
+            if synchronization:
+                detailed['metadata']['gap_tuning'] = synchronization
         if model in ('rayui','compare'):
             rayui=capture_source_phase_space(request['config'],request['energy_eV'],request.get('harmonic'),
                 number_rays=request.get('ray_rays',100000),current_mA=request.get('current_mA'),
@@ -25111,7 +25860,7 @@ def run_heatload_worker(request_file, output_path):
         # The GUI uses a file name derived from the RML hash, all numerical
         # inputs and script/schema version. Arbitrary CLI destinations are
         # always calculated unless their options explicitly request that key.
-        if request.get('reuse_cache') and path.is_file():
+        if request.get('reuse_cache') and not request.get('fresh_calculation') and path.is_file():
             try:
                 result = load_heatload_result(path)
                 key = _heat_cache_key(document,_heat_configuration(document,request.get('options',{})))
@@ -25125,8 +25874,11 @@ def run_heatload_worker(request_file, output_path):
             except (OSError,ValueError,KeyError,BadZipFile):
                 pass
         options = request.get('options',{})
-        result = calculate_heatload(document,event_callback=_worker_event,
-            cancel_file=request.get('cancel_file'),cache_directory=request.get('rcwa_cache'),**options)
+        cache = (tempfile.TemporaryDirectory(prefix='fresh-cache-', dir=Path(request_file).resolve().parent)
+                 if request.get('fresh_calculation') else contextlib.nullcontext(request.get('rcwa_cache')))
+        with cache as folder:
+            result = calculate_heatload(document,event_callback=_worker_event,
+                cancel_file=request.get('cancel_file'),cache_directory=folder,**options)
         if request.get('cancel_file') and Path(request['cancel_file']).exists():
             raise CalculationCancelled('Heatload cancelled.')
         result['transport_options'] = options

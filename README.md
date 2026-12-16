@@ -127,6 +127,20 @@ Install RAY-UI separately to use the external tracer. Select its launcher under 
 
 Open **Side view**, select **Internal**, and click **Trace beam** at **800 eV** and **c = 1.5**. The display switches to **Traced rays**. To create a figure for a slide, select **Schematic** under **Beam display** and click **Export figure**. Press **F1** to see help for the active tab.
 
+### Set the undulator operating point
+
+Open **Gap** in the header or choose **Gap tuning** in **Source**. Set the monochromator energy and harmonic, then choose **Harmonic peak**, **On-axis resonance**, **Blue flank · 50%**, or **Custom**. The spectrum shows the markers at the selected undulator strength K. Positive Custom offsets place the monochromator on the higher-energy side of the harmonic peak. The preset applies to internal calculations that tune the undulator by energy. A fixed K in Heatload and Broadband takes precedence. RayUI accepts the centred operating points.
+
+When an exit slit is available, the red marker comes from a background monochromator scan at fixed K. It uses the c value from the RML, the current entrance-aperture and exit-slit openings, and accurate optics in the 0.1% source band. Edit the apertures in **Energy Plots**. The 50% marker refers to the source spectrum in the plot.
+
+### Resolve narrow absorption features
+
+In **Energy Plots → Energy curves**, run or open an **Internal (spectral)** energy curve, then click **Refine near absorption edges** below **Compare tracers**. The refinement uses the saved curve settings and accurate optics, keeps the original energy grid, and adds exact trace points at intervals down to 0.1 eV around the material edges. Compatible points are reused. Use **Absorption edges** above the plot to show or hide their labels.
+
+With the Internal tracer, click **Trace point** to record footprints throughout the RML at one operating point. Use **Footprint at** to switch between the recorded source, optical surfaces, apertures, slits and image planes. The input energy window is listed below the figure. The energy FWHM beside the spatial widths is calculated from the weighted rays recorded at the selected element within that window.
+
+Use **Clear cache** beside a calculation's result controls to run the next calculation with fresh inputs to its solver. The current result, saved runs and exports remain available. A fresh Energy scan skips both the point cache and archived points. In Cooling & deformation, the next FEM run also recalculates its absorbed-power map.
+
 ## Results and tests
 
 Set the output directory under **Settings → Files** or with `--output`. The default directory is `results/`. Git ignores both `results/` and `beamline_results/`. Open a saved calculation from **History**, or use the open button in the relevant calculation tab. [Example SOTEXS plots](figures/sotexs) are included separately.

@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .json_io import _atomic_json
+from .gap_tuning import CUSTOM, LEGACY_PRESETS, ON_AXIS, PEAK, PRESETS, REMOVED_BLUE_80, custom_offset
 from .ray_paths import default_ray_launcher, resolve_rayui_executable
 from .version import BASE_DIR, PORTABLE, SCRIPT_VERSION
 
@@ -39,12 +40,20 @@ _setting('mode', 'Calculation method', 'Scan', 'str', 'PRECISION',
          'PGM: PRECISION traces every available energy/c grid point; SURVEY interpolates between selected exact support points. DCM: both modes trace every available energy exactly, without a c axis. Adaptive ray counts remain available. The optical reflectivity model is a separate choice.', choices=('PRECISION', 'SURVEY'))
 _setting('optics_mode', 'Optical reflectivity', 'Scan', 'str', 'fast',
          'For an internal ML-PGM scan, fast calculates the ML mirror reflectivity per ray and the ML grating efficiency for the central energy and design angle. Otherwise fast gives mirrors and gratings 100% reflection probability while retaining geometric clipping, apertures and slits. The Internal tracer uses the material response on optics with an enabled, positive-thickness contamination film in both modes. Crystal diffraction and foil attenuation remain active in either tracer. accurate uses the material/coating models defined in the RML. Existing active RML layer models are preserved.', choices=('fast', 'accurate'))
+_setting('undulator_sync', 'Undulator synchronization', 'Source', 'str', PEAK,
+         'Global position of the monochromator on the harmonic. RayUI uses the centre of its native source at Harmonic peak or On-axis resonance.',
+         choices=(*PRESETS, *LEGACY_PRESETS))
+_setting('undulator_offset_ev', 'Custom offset from peak [eV]', 'Source', 'float', 0.,
+         'Used with Custom. Positive values are on the high-energy flank of the source harmonic. Range −20 to +20 eV.')
 _setting('energy_min_ev', 'Photon energy start [eV]', 'Scan', 'float', 50.0,
          'First photon energy in electronvolts. Use a positive value; this is the lower boundary of the energy scan.')
 _setting('energy_max_ev', 'Photon energy stop [eV]', 'Scan', 'float', 2000.0,
          'Upper photon-energy boundary in electronvolts. The last point is the last complete energy increment that does not exceed this boundary.')
 _setting('energy_step_ev', 'Energy increment [eV]', 'Scan', 'float', 10.0,
          'Spacing between successive photon-energy points. Smaller increments give finer curves and maps but require more exact traces in PRECISION and more source-spectrum queries in exact mode.')
+_setting('refine_absorption_edges', 'Refine near absorption edges', 'Scan', 'bool', False,
+         'Use accurate Internal optics and add exact energy points near absorption edges in the active RML. '
+         'The base energy step still applies outside the edge windows.')
 _setting('grating_line_density_l_mm', 'Grating line density [l/mm]', 'Scan', 'optional_float', None,
          'Read from the PGM grating lineDensity in the RML. Enter a positive groove density in lines per millimetre to override it for this scan. Leave blank to use the current RML value. The original RML remains unchanged; modified optics settings have a separate point cache.')
 _setting('c_values', 'c factors', 'Scan', 'float_list',
@@ -216,6 +225,8 @@ def validate_config(raw, require_files=False):
     raw.pop('source_profile_points',None)
     if raw.get('diode_dir') is None:
         raw['diode_dir']=''
+    if raw.get('undulator_sync') == REMOVED_BLUE_80:
+        raw['undulator_sync'] = ON_AXIS
     unknown=set(raw)-_CONFIG_KEYS
     if unknown: raise ValueError('Unknown configuration parameters: '+', '.join(sorted(unknown)))
     cfg={}
@@ -235,6 +246,8 @@ def validate_config(raw, require_files=False):
                     if not math.isfinite(value): raise ValueError('Must be finite or empty.')
             elif kind in ('int_list','float_list'): value=_as_sequence(value,int if kind=='int_list' else float)
             elif kind in ('float','int'):
+                if key == 'undulator_offset_ev' and isinstance(value, str):
+                    value = value.replace(',', '.')
                 number=float(value)
                 if not math.isfinite(number): raise ValueError('Must be finite.')
                 if kind=='int' and number!=int(number): raise ValueError('Must be an integer.')
@@ -242,8 +255,13 @@ def validate_config(raw, require_files=False):
             else: value=str(value).strip()
             if 'choices' in row and value not in row['choices']: raise ValueError('Choose '+', '.join(row['choices']))
         except (TypeError,ValueError,OverflowError) as error:
+            if key == 'undulator_offset_ev' and raw.get('undulator_sync', PEAK) != CUSTOM:
+                cfg[key] = row['default']
+                continue
             raise ValueError(f"{row['label']}: {error}") from error
         cfg[key]=value
+    if cfg['undulator_sync'] == CUSTOM:
+        cfg['undulator_offset_ev'] = custom_offset(cfg['undulator_offset_ev'])
     positive=('energy_min_ev','energy_max_ev','energy_step_ev','rays_per_point','source_selection_max_queries','survey_max_ray_points','survey_batch_size','survey_convergence_patience','survey_target_log10_error','checkpoint_interval','startup_timeout_s','command_timeout_s','export_timeout_s','trace_timeout_s','quit_timeout_s','flux_map_decades_below_max','adaptive_target_error_pct','adaptive_min_rays','adaptive_max_rays','adaptive_max_passes','adaptive_metric_tolerance_pct','adaptive_max_point_time_s','ml_bragg_wing_span_c','ml_bragg_wing_step_c')
     nonnegative=('undulator_flux_range_decades','harmonic_overlap_points_per_side','survey_initial_ray_points','survey_validation_points','survey_min_adaptive_rounds','survey_rbf_smoothing','max_ray_processes','ray_threads_per_worker','max_jobs_per_ray_process','max_retries_per_point','ray_start_stagger_s')
     for key in positive:

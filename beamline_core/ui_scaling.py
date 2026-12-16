@@ -1,5 +1,6 @@
 """Refresh Tk widgets whose fonts were realized at a previous monitor DPI."""
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ class WindowsWindowIcons:
         self.path = str(path)
         self.handles = {}
         self.metrics = getattr(user32, 'GetSystemMetricsForDpi', None)
+        self.windows_11 = sys.getwindowsversion().platform_version[2] >= 22000
         get_ancestor = user32.GetAncestor
         get_ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
         get_ancestor.restype = wintypes.HWND
@@ -58,10 +60,14 @@ class WindowsWindowIcons:
     def apply(self, dpi):
         if self.metrics is None or not self.window:
             return
-        # ICON_SMALL and ICON_BIG with their matching SM_CX/CY icon metrics.
+        # Windows 11 uses a 24 px taskbar icon at 96 DPI. Use that size for
+        # the large window icon so the shell can display it at native size.
         for kind, width_metric, height_metric in ((0, 49, 50), (1, 11, 12)):
-            width = self.metrics(width_metric, dpi)
-            height = self.metrics(height_metric, dpi)
+            if kind == 1 and self.windows_11:
+                width = height = (24 * dpi + 48) // 96
+            else:
+                width = self.metrics(width_metric, dpi)
+                height = self.metrics(height_metric, dpi)
             handle = self.load(None, self.path, 1, width, height, 0x0010)  # IMAGE_ICON, LR_LOADFROMFILE
             if handle:
                 self.send(self.window, 0x0080, kind, handle)  # WM_SETICON

@@ -3235,7 +3235,10 @@ class SX700App:
             style.layout('Design.Plot.TNotebook.Tab', [])
             style.configure('Design.Plot.TNotebook', background='white', borderwidth=0, tabmargins=0)
         if not self.embedded:
-            style.configure(".", font=(font, 10), foreground=self.INK, background=self.BG)
+            from beamline_core.ui_controls import configure_workbench_fonts
+
+            configure_workbench_fonts(self.root, font)
+            style.configure(".", font="TkDefaultFont", foreground=self.INK, background=self.BG)
         style.configure("Mono.Card.TFrame", background="white")
         style.configure("Mono.Card.TLabel", background="white", foreground=self.INK)
         style.configure("Mono.Muted.TLabel", background="white", foreground=self.MUTED, font=(font,9))
@@ -3253,13 +3256,13 @@ class SX700App:
         style.configure("Mono.TCheckbutton", background="white", padding=3)
         style.configure("Mono.TButton", padding=(10,7), background="#f5f8fb", bordercolor="#d6dfe8")
         style.map("Mono.TButton", background=[("active","#e6eef7"),("disabled","#eef2f6")])
-        style.configure("Mono.Auto.Toolbutton", padding=(5,3), font=(font,9))
+        style.configure("Mono.Auto.Toolbutton", padding=(5,3))
         style.map("Mono.Auto.Toolbutton", background=[("selected", "#dceaf8"), ("disabled", "#eef2f6")],
                   foreground=[("disabled", "#97a4b0"), ("selected", self.BLUE)])
         style.configure("Mono.Preview.TEntry", padding=(5,2))
         style.configure("Mono.Preview.TButton", padding=(8,4))
-        style.configure("Mono.Compact.Preview.TEntry", padding=(4,1), font=(font,8))
-        style.configure("Mono.Compact.Preview.TButton", padding=(6,2), font=(font,8))
+        style.configure("Mono.Compact.Preview.TEntry", padding=(4,1))
+        style.configure("Mono.Compact.Preview.TButton", padding=(6,2))
         style.configure("Mono.Help.TButton", padding=(2,1), font=(font,9,"bold"), foreground=self.BLUE)
         style.configure("Mono.Calc.TButton", background=self.BLUE, foreground="white", padding=(14,11),
                         font=(font,11,"bold"), borderwidth=0)
@@ -3805,6 +3808,7 @@ class SX700App:
         self.check_map_button = ttk.Button(main, text='Check Map', command=self.check_map, state='disabled')
         self.save_plot_button = ttk.Button(main, text='Export figure…', command=self.save_plot, state='disabled')
         self.export_button = ttk.Button(main, text='Export data…', command=self.export_data, state='disabled')
+        self.workbench._result_cache_button(main, 'monodesign').pack(side='right', padx=(6,0))
         self.design_result_caption = tk.StringVar(value='Run Design to calculate the E/c maps.')
         result = ttk.Label(self.right, textvariable=self.design_result_caption, style='Mono.Muted.TLabel',
                            padding=(14,4,12,6))
@@ -3895,7 +3899,7 @@ class SX700App:
                 self.metric_cards.append(card)
                 card.grid(row=0,column=index,sticky="nsew",padx=4)
                 self.metrics_frame.columnconfigure(index,weight=1)
-                tk.Label(card,text=label,bg="#f3f6fa",fg=self.MUTED,font=(self.ui_font,8,"bold")).pack(anchor="w")
+                tk.Label(card,text=label,bg="#f3f6fa",fg=self.MUTED,font=(self.ui_font,9,"bold")).pack(anchor="w")
                 value=tk.StringVar(value="--")
                 self.metric_values[key]=value
                 value_label=tk.Label(card,textvariable=value,bg="#f3f6fa",fg=self.INK,font=(self.ui_font,19,"bold"))
@@ -4386,12 +4390,11 @@ class SX700App:
             self.progress.pack_configure(pady=2 if compact else 4)
             self.run_time_line.pack_configure(pady=(2 if compact else 4,0))
             for entry in self.side_entries.values():
-                entry.configure(style="Mono.Compact.Preview.TEntry" if compact else "Mono.Preview.TEntry",
-                                font=(self.ui_font,8 if compact else 10))
+                entry.configure(style="Mono.Compact.Preview.TEntry" if compact else "Mono.Preview.TEntry")
                 entry.grid_configure(pady=1 if compact else 2)
             for button in (self.side_reset_button,self.side_fit_button,self.side_range_button):
                 button.configure(style="Mono.Compact.Preview.TButton" if compact else "Mono.Preview.TButton")
-            self.side_status.configure(font=(self.ui_font,8 if compact else 9),pady=3 if compact else 5)
+            self.side_status.configure(pady=3 if compact else 5)
             if hasattr(self,"_side_status_text"):
                 self.side_status.configure(text=self._side_compact_status if compact else self._side_status_text)
             if compact:
@@ -4875,6 +4878,7 @@ class SX700App:
 
     def start_calculation(self, *, refine=None, trace_incident=False):
         if self._controls_busy() or self._closing:return
+        fresh = self.embedded and 'monodesign' in self.workbench._fresh_results and not refine
         try:
             context = self.workbench._mono_design_inputs() if self.embedded else None
             if context is not None:
@@ -4912,11 +4916,11 @@ class SX700App:
                     precise = grid_detail == 'Precise'
                     energies,c = self._workbench_grid_data(precise=precise)
                     values = self.collect_parameters(self._grid_settings(energies,c))
-                    if not precise:
+                    if not precise and not fresh:
                         seed,energy_map,seed_bragg_resolved = self._workbench_optics_seed(grid_detail)
                     if self.beam_profile_source.get()=='RML profile':
                         profile_request = self.beam_profile_request()
-                        if previous is not None:
+                        if previous is not None and not fresh:
                             incident_from = str(previous['directory'])
                 scan_grid = dict(energy_eV=energies.tolist(),c=c.tolist())
             else:
@@ -4935,6 +4939,8 @@ class SX700App:
                 values["henke_cache_dir"]=str(Path(values["henke_cache_dir"]).expanduser().resolve())
             if seed is not None:
                 _atomic_npz(run_dir/'workbench_optics.npz',**seed)
+            if fresh and profile_request is not None:
+                profile_request['config'] = dict(profile_request['config'], output_dir=str(run_dir/'cache'))
             _write_json(run_dir/"request.json",dict(schema="sx700-gui-request",version=APP_VERSION,
                         parameters=values,optics_source=source,energy_map=energy_map,incident_profile=profile_request,
                         rml=context['rml'] if context is not None else None,workbench_config=config,scan_grid=scan_grid,
@@ -4944,9 +4950,9 @@ class SX700App:
         except Exception as exc:
             self.show_error("Cannot start calculation",exc)
             return
-        self._launch_calculation(run_dir)
+        self._launch_calculation(run_dir, fresh_cache=fresh)
 
-    def _launch_calculation(self, run_dir):
+    def _launch_calculation(self, run_dir, *, fresh_cache=False):
         self.run_id+=1
         rid=self.run_id
         self.run_dir=run_dir
@@ -4968,7 +4974,7 @@ class SX700App:
             self.log.configure(state="normal");self.log.delete("1.0","end");self.log.configure(state="disabled")
         env=os.environ.copy()
         env.update({"MPLBACKEND":"Agg","PYTHONIOENCODING":"utf-8","PYTHONUNBUFFERED":"1"})
-        env['BEAMLINE_MONODESIGN_CACHE'] = str(run_dir.parent/'cache')
+        env['BEAMLINE_MONODESIGN_CACHE'] = str((run_dir if fresh_cache else run_dir.parent)/'cache')
         # Apply only to this numerical driver and its children, not the GUI.
         for key in ("OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","OMP_NUM_THREADS",
                     "NUMEXPR_NUM_THREADS","VECLIB_MAXIMUM_THREADS","BLIS_NUM_THREADS"):
@@ -4996,6 +5002,8 @@ class SX700App:
             return
         process=self.process
         if self.embedded:
+            if fresh_cache:
+                self.workbench._fresh_run_started('monodesign')
             self.workbench._mono_design_started(process,run_dir/'cancel.requested')
         if self._map_check_temp is None:
             self._append_log(f"MonoDesign run directory: {run_dir}\n")

@@ -1,6 +1,7 @@
 """Workbench styling for native Tk controls and Matplotlib navigation."""
 
 import tkinter as tk
+from tkinter import font as tkfont
 
 from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
 from PIL import Image, ImageDraw, ImageTk
@@ -12,6 +13,23 @@ _EDGE = '#cadbd2'
 _INK = '#294a3e'
 _ACCENT = '#216747'
 _SELECTED = '#dcefe5'
+
+
+def configure_workbench_fonts(root, family):
+    """Keep Tk's native editor and menu fonts in step with the ttk controls."""
+    for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont'):
+        tkfont.nametofont(name, root=root).configure(family=family, size=10)
+    root.option_add('*TCombobox*Listbox.font', 'TkTextFont')
+
+
+def open_file_icon(widget):
+    """Folder symbol for the labelled Open RML action."""
+    size = int(widget.winfo_fpixels('13p'))
+    image = Image.new('RGBA', (72, 72))
+    draw = ImageDraw.Draw(image)
+    draw.line([(7, 54), (7, 22), (25, 22), (32, 29), (62, 29), (62, 54), (7, 54)],
+              fill='#ffffff', width=5, joint='curve')
+    return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=widget)
 
 
 def use_workbench_theme(style, root):
@@ -79,7 +97,8 @@ def style_workbench_dropdowns(style):
                   lightcolor=_EDGE, darkcolor=_EDGE, relief='flat')
     style.configure('TCombobox', **colors)
     style.map('TCombobox', fieldbackground=[('disabled', '#ebf0ed'), ('readonly', _SURFACE)],
-              foreground=[('disabled', '#73867e')], bordercolor=[('focus', _ACCENT)])
+              foreground=[('disabled', '#52665e')],
+              bordercolor=[('invalid', '#a54132'), ('focus', _ACCENT)])
     style.configure('TMenubutton', **colors)
     style.map('TMenubutton', background=[('disabled', '#ebf0ed'), ('active', _SELECTED)],
               foreground=[('disabled', '#73867e')], bordercolor=[('focus', _ACCENT)])

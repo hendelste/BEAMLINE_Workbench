@@ -4,6 +4,7 @@ import json
 import math
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 import numpy as np
 
@@ -464,7 +465,7 @@ def _sr_odd_harmonic_moments(p, half_angle, order, energy_nodes, selected, cance
     for index,harmonic in enumerate(sorted(harmonics)):
         energy = p['fundamental_ev']*harmonic
         statistics = selected
-        if harmonic != p['harmonic']:
+        if harmonic != p['harmonic'] or not math.isclose(energy,p.get('energy_ev',energy),rel_tol=1.e-10):
             notify(f'Calculate X/Y angular widths · H{harmonic} at {energy:g} eV',
                    89.+2.*index/len(harmonics))
             spectral_spread = harmonic*p['periods']*p['energy_spread']
@@ -653,7 +654,8 @@ def _sr_undulator_spectrum(p, quadrature, cancel=None):
 
 
 def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_size=181,
-        current_mA=None,half_angle_mrad=None,event_callback=None,cancel_file=None,tuning_cache_directory=None):
+        current_mA=None,half_angle_mrad=None,event_callback=None,cancel_file=None,tuning_cache_directory=None,
+        resonance_ev=None):
     """Deterministic detailed radiation, completely independent of RAY.
 
     No electron-emittance convolution is applied to amplitudes: electrons
@@ -662,7 +664,12 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
     harmonics. A screen inside a finite undulator is replaced, explicitly,
     by the far-field angular distribution (never a Gaussian source image).
     """
-    started=time.perf_counter();p=_sr_tune(source_radiation_parameters(document,current_mA),energy_ev,harmonic)
+    started=time.perf_counter()
+    p=_sr_tune(source_radiation_parameters(document,current_mA),
+               energy_ev if resonance_ev is None else resonance_ev,harmonic)
+    if p['kind']=='undulator':
+        p['resonance_ev']=p['energy_ev']
+        p['energy_ev']=float(energy_ev)
     d=float(distance_m);n=int(grid_size)
     if not math.isfinite(d) or not 0<=d<=10:raise ValueError('Source distance must be in [0, 10] m.')
     if n not in (121,181,241,321):raise ValueError('Source grid must be 121, 181, 241 or 321.')
@@ -862,8 +869,8 @@ def calculate_source_radiation(document,energy_ev,harmonic,distance_m=10.,grid_s
     notes.append('Accepted spectrum integrates photon flux over the same far-field half angle in X and Y. The selected harmonic view crops the total spectrum and includes overlapping undulator harmonics.' if p['kind']=='undulator' else
                  'Accepted spectrum integrates the dipole fan through the selected far-field half angle in X and Y.')
     if p['kind']=='undulator' and angular_statistics['flux']>0.:
-        at_resonance = float(np.interp(p['energy_ev'], accepted_energy, accepted_flux))
-        mismatch = abs(at_resonance/angular_statistics['flux'] - 1.)
+        at_requested_energy = float(np.interp(p['energy_ev'], accepted_energy, accepted_flux))
+        mismatch = abs(at_requested_energy/angular_statistics['flux'] - 1.)
         notes.append(f'Accepted spectral flux at the requested energy differs by {mismatch:.2%} from the independent angular quadrature.')
     result_extra['tuning_curves']=source_tuning_curves(p,tuning_cache_directory,cancel,event_callback)
     result_extra['seconds']=time.perf_counter()-started
@@ -903,6 +910,32 @@ def source_kim_flux(parameters, harmonic, energy_ev):
     return math.pi * alpha * parameters['periods'] * .001 * current / _SR_E * q_n
 
 
+@lru_cache(maxsize=1)
+def _central_cone_quadrature():
+    nodes, weights = np.polynomial.legendre.leggauss(20)
+    radius = (nodes+1.)/2.
+    phi = (np.arange(32)+.5)*2.*math.pi/32.
+    return (radius[:,None]*np.cos(phi), radius[:,None]*np.sin(phi),
+            (weights/2.*radius)[:,None]*(2.*math.pi/32.))
+
+
+def _sr_central_cone_flux(p, energy, harmonic, orbit, cancel):
+    """LW flux per 0.1% bandwidth in the on-axis harmonic's central cone."""
+    if p['k'] == 0.:
+        return 0.
+    x, y, angular_weights = _central_cone_quadrature()
+    theta = math.sqrt((1.+p['k']**2/2.)/(harmonic*p['periods']))/p['gamma']
+    tx, ty = theta*x, theta*y
+    amp, _ = _sr_lw_direct(orbit,tx,ty,energy,cancel=cancel)
+    norm = np.sqrt(1.+tx*tx+ty*ty)
+    delay = orbit['period_slip']+(tx*tx+ty*ty)/(norm*(norm+1.))*p['period_m']/_SR_C
+    turns = energy*_SR_E/_SR_HBAR*delay/(2.*math.pi)
+    rem = turns-np.rint(turns)
+    interference = np.square(p['periods']*np.sinc(p['periods']*rem)/np.sinc(rem))
+    rate = (p['current_A'] if p['current_A'] is not None else 1.)/_SR_E
+    return float(np.sum(amp*interference*angular_weights*theta*theta/(norm**3))*_SR_PREF*rate*.001/_SR_HBAR)
+
+
 def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callback=None):
     """Gap-tuning curves at exact resonance; finite-N circular central cone.
 
@@ -927,12 +960,8 @@ def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callb
             if data['identity']==identity:
                 cancel();return data['curves']
         except (OSError,ValueError,KeyError):pass
-    nodes,weights=np.polynomial.legendre.leggauss(20);radius=(nodes+1.)/2.;radial_weights=weights/2.*radius
-    phi=(np.arange(32)+.5)*2.*math.pi/32.
-    U,V=np.meshgrid(radius,phi,indexing='ij');angular_weights=radial_weights[:,None]*(2.*math.pi/32.)
     K_values=p['kmax']*np.linspace(0.,1.,81)**1.6
     curves={h:dict(harmonic=h,energy_ev=[],flux=[]) for h in harmonics}
-    rate=(p['current_A'] if p['current_A'] is not None else 1.)/_SR_E
     for index,K in enumerate(K_values):
         cancel()
         if event_callback and index%10==0:event_callback(dict(type='progress',stage='Source tuning curves',percent=94.+5.*index/len(K_values),message=f'Central-cone flux curves · gap point {index+1}/{len(K_values)}'))
@@ -940,16 +969,7 @@ def source_tuning_curves(parameters,cache_directory=None,cancel=None,event_callb
         orbit=_sr_orbit(pp,order=max(72,8*(max(harmonics)+2)),periods=1)
         for h in harmonics:
             energy=h*p['zero_field_fundamental_ev']/(1.+K*K/2.)
-            theta=math.sqrt((1.+K*K/2.)/(h*p['periods']))/p['gamma']
-            tx=theta*U*np.cos(V);ty=theta*U*np.sin(V)
-            if K==0:flux=0.
-            else:
-                amp,_=_sr_lw_direct(orbit,tx,ty,energy,cancel=cancel)
-                norm=np.sqrt(1.+tx*tx+ty*ty)
-                delay=orbit['period_slip']+(tx*tx+ty*ty)/(norm*(norm+1.))*p['period_m']/_SR_C
-                turns=energy*_SR_E/_SR_HBAR*delay/(2.*math.pi);rem=turns-np.rint(turns)
-                interference=np.square(p['periods']*np.sinc(p['periods']*rem)/np.sinc(rem))
-                flux=float(np.sum(amp*interference*angular_weights*theta*theta/(norm**3))*_SR_PREF*rate*.001/_SR_HBAR)
+            flux = _sr_central_cone_flux(pp,energy,h,orbit,cancel)
             curves[h]['energy_ev'].append(float(energy));curves[h]['flux'].append(flux)
     output=[]
     for h in harmonics:

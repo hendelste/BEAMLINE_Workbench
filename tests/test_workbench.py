@@ -1816,6 +1816,29 @@ class WorkbenchTests(unittest.TestCase):
         for axis in ('x','y'):
             integrated = np.asarray(density[axis]['values'])*np.diff(density[axis]['bin_edges_mm'],axis=1)
             np.testing.assert_allclose(integrated.sum(axis=1),trace['source_flux'],rtol=2.e-8)
+        layout = trace['layout']
+        plain = workbench.build_sideview_figure(layout, traced_data=trace)
+        self.assertEqual(plain.axes[0]._layout_trace_width_gain, 1.)
+        self.assertEqual(plain.axes[1]._layout_trace_width_gain, 1.)
+        enlarged = workbench.build_sideview_figure(layout, traced_data=trace, magnify_widths=True,
+                                                   show_faint_tails=True)
+        self.assertGreater(max(axis._layout_trace_width_gain for axis in enlarged.axes[:2]), 1.)
+        regular_mesh, tails_mesh = (next(mesh for mesh in plot.axes[0].collections
+                                       if mesh.get_gid() == 'traced-intensity-0')
+                                   for plot in (plain, enlarged))
+        under_range = regular_mesh.norm.vmin / 2.
+        self.assertEqual(regular_mesh.get_cmap()(regular_mesh.norm(under_range))[3], 0.)
+        self.assertEqual(tails_mesh.get_cmap()(tails_mesh.norm(under_range))[3], 1.)
+        np.testing.assert_array_equal(regular_mesh.get_array(), tails_mesh.get_array())
+        aperture = next(item for item in layout['components'] if item['name'] == source['to'])
+        detail = workbench.build_sideview_figure(layout, traced_data=trace, detail_element=aperture,
+            longitudinal_range=workbench._layout_element_scope(aperture), magnify_widths=True)
+        self.assertEqual(detail.axes[1]._layout_trace_width_gain, 1.)
+        self.assertTrue(any(line.get_gid() == 'projected-opening-edges' for line in detail.axes[1].lines))
+        transmitted = workbench._layout_opening_transmission(trace, aperture['name'])
+        self.assertGreater(transmitted, 0.)
+        self.assertLessEqual(transmitted, 100.)
+        self.assertIn(f'{transmitted:.1f}%', ' '.join(text.get_text() for text in detail.axes[3].texts))
 
     def test_slit_limited_focus_width_uses_empty_edge_bins(self):
         y = np.linspace(-9.e-3, 9.e-3, 18001)
@@ -2176,7 +2199,7 @@ class WorkbenchTests(unittest.TestCase):
         rml = ROOT/'files/NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(rml)
         with tempfile.TemporaryDirectory() as output:
-            cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=8192)
+            cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=8192,undulator_sync=workbench.ON_AXIS)
             jobs,profile = workbench._internal_source_profile_jobs(
                 document,cfg,[270.,280.,530.],[1,3,5],lambda _:None,cancel=lambda:None)
             self.assertEqual(profile['model'],workbench._INTERNAL_SOURCE_PROFILE_MODEL)
@@ -2199,6 +2222,24 @@ class WorkbenchTests(unittest.TestCase):
             cached,_ = workbench._internal_source_profile_jobs(
                 document,cfg,[530.],[1,3,5],lambda _:None,cancel=lambda:None)
             self.assertEqual(cached,jobs[-1:])
+
+    def test_ue48_scan_selects_harmonics_from_central_cone(self):
+        rml = ROOT/'files/EMIL/UE48-PGM-CAT.rml'
+        document = workbench.inspect_rml(rml)
+        with tempfile.TemporaryDirectory() as output:
+            cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=2048,
+                       harmonics=[1,3,5,7],undulator_sync=workbench.ON_AXIS)
+            jobs,profile = workbench._internal_source_profile_jobs(
+                document,cfg,[280.,480.,680.,880.],cfg['harmonics'],lambda _:None,
+                cancel=lambda:None,central_cone=True)
+            self.assertEqual([job.harmonic for job in jobs],[1,3,3,5])
+            self.assertEqual(profile['model'],workbench._CENTRAL_CONE_SOURCE_PROFILE_MODEL)
+            self.assertTrue(all(job.source_flux > flux for job,flux in zip(jobs,profile['selected_flux'])))
+            cached,cached_profile = workbench._internal_source_profile_jobs(
+                document,cfg,[280.,480.,680.,880.],cfg['harmonics'],lambda _:None,
+                cancel=lambda:None,central_cone=True)
+            self.assertEqual(cached,jobs)
+            self.assertEqual(cached_profile['newly_sampled'],0)
 
     def test_internal_plan_reads_cache_without_modifying_it(self):
         with tempfile.TemporaryDirectory() as tmp:
