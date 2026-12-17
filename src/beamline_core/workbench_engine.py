@@ -17911,8 +17911,7 @@ def _heat_formula(name):
     return result
 
 
-def scan_absorption_edges(bundle, current_rml=None):
-    """Find reference edges of materials identified in the calculated scan's RML."""
+def _scan_absorption_materials(bundle, current_rml=None):
     metadata = bundle.get('metadata') or {}
     document = metadata.get('beamline') or metadata.get('rml_document') or {}
     if not isinstance(document,dict):
@@ -17921,11 +17920,6 @@ def scan_absorption_edges(bundle, current_rml=None):
         _,digest,_ = _result_rml_identity(metadata)
         if digest and digest == current_rml.get('rml_sha256'):
             document = current_rml
-    energies = np.asarray(bundle['energies'], dtype=float)
-    energies = energies[np.isfinite(energies)]
-    if not energies.size:
-        return ()
-    materials_by_element = {}
     for index, component in enumerate(document.get('components', ())):
         kind = _heat_kind(component,index)
         p = _layout_parameters(component)
@@ -17937,25 +17931,48 @@ def scan_absorption_edges(bundle, current_rml=None):
             substrate = _heat_text(p,'material') or substrate
         elif kind not in _HEAT_REFLECTORS:
             continue
-        names = [substrate]
+        materials = [substrate]
         code = _layout_scalar(p,'surfaceCoating',0.)
         layers = {1.: ('Coating1',), 2.: ('Coating1','Coating2','TopLayer'),
                   3.: ('Coating1','Coating2','TopLayer')}.get(code,())
-        names.extend(_heat_text(p,'material'+suffix) for suffix in layers
-                     if _layout_scalar(p,'thickness'+suffix,1.) > 0.)
+        materials.extend(_heat_text(p,'material'+suffix) for suffix in layers
+                         if _layout_scalar(p,'thickness'+suffix,1.) > 0.)
         if (metadata.get('engine') != _SCAN_RAY and kind in ('mirror','grating')
                 and _active_contamination(film := component.get('contamination'))):
-            names.append(film['material'])
-        for material in names:
+            materials.append(film['material'])
+        for material in materials:
             if not material:
                 continue
             try:
                 formula = _heat_formula(material)
             except ValueError:
                 continue
-            for symbol, _ in formula:
-                materials_by_element.setdefault(symbol,set()).add(material)
+            yield material, tuple(symbol for symbol,_ in formula)
+
+
+def scan_absorption_edges(bundle, current_rml=None):
+    """Find reference edges of materials identified in the calculated scan's RML."""
+    energies = np.asarray(bundle['energies'], dtype=float)
+    energies = energies[np.isfinite(energies)]
+    if not energies.size:
+        return ()
+    materials_by_element = {}
+    for material,symbols in _scan_absorption_materials(bundle,current_rml):
+        for symbol in symbols:
+            materials_by_element.setdefault(symbol,set()).add(material)
     return material_edges(materials_by_element,float(energies.min()),float(energies.max()))
+
+
+def edge_refinement_targets(bundle, current_rml=None):
+    """List the materials with edges within the existing curve."""
+    low, high = float(np.min(bundle['energies'])), float(np.max(bundle['energies']))
+    materials = dict(_scan_absorption_materials(bundle,current_rml))
+    targets = {}
+    for material in sorted(materials,key=str.casefold):
+        edges = material_edges({symbol:{material} for symbol in materials[material]},low,high)
+        if edges:
+            targets[material] = edges
+    return targets
 
 
 def _edge_curve_config(config, document, engine):
@@ -17978,14 +17995,18 @@ def edge_refinement_candidate(bundle):
             and not metadata.get('partial') and not metadata.get('preview'))
 
 
-def _scan_energy_sampling(config, document, *, base_energies=None):
+def _scan_energy_sampling(config, document, *, base_energies=None, edges=None):
     """Keep the base raster and add exact points on both sides of material edges."""
     low, high, step = (config[key] for key in ('energy_min_ev','energy_max_ev','energy_step_ev'))
     base = make_energy_grid(low, high, step) if base_energies is None else np.asarray(base_energies)
     if not config.get('refine_absorption_edges'):
         return base, None
-    edges = scan_absorption_edges(dict(energies=(low,high),
-                                       metadata=dict(beamline=document,engine=_SCAN_INTERNAL)))
+    if edges is None:
+        edges = scan_absorption_edges(dict(energies=(low,high),
+                                           metadata=dict(beamline=document,engine=_SCAN_INTERNAL)))
+    else:
+        # A follow-up action is bounded by the curve the user can see.
+        high = min(high,float(np.max(base)))
     points = []
     for edge in edges:
         for before, after, spacing in ((8.,30.,1.), (3.,3.,.1)):
@@ -24617,20 +24638,32 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
     elif point:
         energies = np.array([point['energy']])
     elif cfg.get('refine_absorption_edges'):
-        edge_path = request.get('edge_refinement')
+        edge_request = request.get('edge_refinement')
+        edge_path = edge_request['previous'] if isinstance(edge_request,dict) else edge_request
         previous_curve = load_result(edge_path) if edge_path else None
+        edge_target = edges = None
         if previous_curve is not None:
             if not edge_refinement_candidate(previous_curve):
                 raise ValueError('Open a completed Internal energy curve to refine its absorption edges.')
             if previous_curve['metadata']['beamline'].get('rml_sha256') != document['rml_sha256']:
                 raise ValueError('The RML revision must match the curve being refined.')
+            if isinstance(edge_request,dict):
+                targets = edge_refinement_targets(previous_curve,document)
+                edge_target = edge_request.get('material')
+                edges = targets.get(edge_target)
+                if edges is None:
+                    raise ValueError('Select a material with absorption edges in this energy curve.')
         energies, edge_refinement = _scan_energy_sampling(cfg,document,
-            base_energies=previous_curve['energies'] if previous_curve is not None else None)
+            base_energies=previous_curve['energies'] if previous_curve is not None else None,edges=edges)
         if previous_curve is not None:
             if not edge_refinement['added_points']:
                 raise ValueError('No additional absorption-edge points are needed in this curve.')
             if cache is not None:
                 cache.import_results(Path(cfg['output_dir']).expanduser().resolve(),emit,extra=(Path(edge_path),))
+            prior = previous_curve['metadata'].get('edge_refinement') or {}
+            edge_refinement['total_added_points'] = prior.get('total_added_points',prior.get('added_points',0)) + edge_refinement['added_points']
+            if edge_target is not None:
+                edge_refinement['target'] = edge_target
     else:
         energies = energy_grid()
     cs = np.array([1.]) if dcm or auto_bragg or on_bragg else np.array([point['cff']]) if point else cff_grid()

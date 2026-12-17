@@ -135,7 +135,7 @@ When an exit slit is available, the red marker comes from a background monochrom
 
 ### Resolve narrow absorption features
 
-In **Energy Plots → Energy curves**, run or open an **Internal (spectral)** energy curve, then click **Refine near absorption edges** below **Compare tracers**. The refinement uses the saved curve settings and accurate optics, keeps the original energy grid, and adds exact trace points at intervals down to 0.1 eV around the material edges. Compatible points are reused. Use **Absorption edges** above the plot to show or hide their labels.
+In **Energy Plots → Energy curves**, run or open an **Internal (spectral)** energy curve. Below **Compare tracers**, choose a material and click **Refine near absorption edges**. The panel shows how many energy points are added across the material's edges in the curve. You can then refine another material on the updated curve. The calculation uses the saved setup and accurate optics and reuses compatible trace points. Use **Absorption edges** above the plot to show or hide the edge labels.
 
 With the Internal tracer, click **Trace point** to record footprints throughout the RML at one operating point. Use **Footprint at** to switch between the recorded source, optical surfaces, apertures, slits and image planes. The input energy window is listed below the figure. The energy FWHM beside the spatial widths is calculated from the weighted rays recorded at the selected element within that window.
 

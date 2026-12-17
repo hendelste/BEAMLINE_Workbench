@@ -158,6 +158,8 @@ from beamline_core.workbench_engine import (
     STATISTIC_SPECS,
     RuntimeMonitor,
     edge_refinement_candidate,
+    edge_refinement_targets,
+    _scan_energy_sampling,
     _ai_provider_redact,
     _broadband_refinement_level,
     _broadband_side,
@@ -7391,11 +7393,23 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             buttons.append(button)
         _WorkbenchTooltip(buttons[0],'Trace one operating point. The Internal tracer records footprints at all elements. Blank E and c use RML reference values.')
         _WorkbenchTooltip(buttons[1],'Run both tracers at this point with the selected optics mode and equal fixed sample counts. Compare photon-weighted widths and absolute flux densities on common axes.')
+        ttk.Label(point_row,text='Material for edge refinement',style='Section.TLabel').pack(anchor='w',pady=(9,2))
+        self._edge_refine_material = ttk.Combobox(point_row,width=16,state='disabled')
+        self._edge_refine_material.pack(fill='x',pady=(0,3))
+        form.bind_combobox(self._edge_refine_material)
+        self._edge_refine_material.bind('<<ComboboxSelected>>',self._sync_edge_refinement)
+        _WorkbenchTooltip(self._edge_refine_material,'Select a material to refine all of its absorption edges in the displayed curve.')
+        self._edge_refine_hint = tk.StringVar()
+        hint = ttk.Label(point_row,textvariable=self._edge_refine_hint,style='Muted.TLabel',width=1,
+                         wraplength=230,justify='left')
+        hint.pack(fill='x')
+        hint.bind('<Configure>',lambda event:hint.configure(wraplength=max(100,event.width-4)))
+        self._edge_refine_bundle = None
         self._edge_refine_curve = ttk.Button(point_row,text='Refine near absorption edges',
             style='Action.TButton',command=self._start_edge_refinement,state='disabled')
         self._edge_refine_curve.pack(fill='x',pady=(3,0))
         _WorkbenchTooltip(self._edge_refine_curve,
-            'Run or open an Internal energy curve first. Add traces near the material edges at steps down to 0.1 eV. '
+            'Run or open an Internal energy curve and choose a material. Add traces at steps down to 0.1 eV. '
             'Uses the curve’s saved settings and accurate optics. Compatible trace points are reused.')
         self.point_controls.append((ebox,cbox,buttons))
         for field in ('energy_min_ev', 'energy_max_ev', 'energy_step_ev'):
@@ -10726,18 +10740,53 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             self.start_calculation(refinement=dict(level=level,field=self._map_refinement_field(),
                                                    previous=self._displayed_scan_path))
 
-    def _sync_edge_refinement(self):
+    def _sync_edge_refinement(self,_event=None):
         if not hasattr(self,'_edge_refine_curve'):
             return
-        enabled = (not self.busy and self._energy_result_view.get() == '2d' and self._displayed_scan_path
-                   and edge_refinement_candidate(self.result)
-                   and not self.result['metadata'].get('edge_refinement'))
-        self._edge_refine_curve.configure(state='normal' if enabled else 'disabled')
+        material = self._edge_refine_material
+        self._edge_refine_selection = None
+        self._edge_refine_curve.configure(state='disabled')
+        material.configure(state='disabled')
+        if self.busy:
+            return
+        if (self._energy_result_view.get() != '2d' or not self._displayed_scan_path
+                or not edge_refinement_candidate(self.result)):
+            self._edge_refine_hint.set('Run or open an Internal energy curve first.')
+            return
+        bundle = self.result
+        if self._edge_refine_bundle is not bundle:
+            self._edge_refine_options = edge_refinement_targets(bundle,self._scan_rml_document())
+            material.configure(values=tuple(self._edge_refine_options))
+            self._edge_refine_bundle = bundle
+        if not self._edge_refine_options:
+            material.set('No material edges in this curve')
+            self._edge_refine_hint.set('')
+            return
+        material.configure(state='readonly')
+        selected = material.get()
+        edges = self._edge_refine_options.get(selected)
+        if edges is None:
+            material.set('Select material')
+            self._edge_refine_hint.set('')
+            return
+        cfg = dict(bundle['metadata']['config'],refine_absorption_edges=True)
+        _, detail = _scan_energy_sampling(cfg,bundle['metadata']['beamline'],
+            base_energies=bundle['energies'],edges=edges)
+        count = detail['added_points']
+        if count:
+            hint = f'{count:,} new energy points'
+            if cfg['optics_mode'] != 'accurate':
+                hint += ' · switches to accurate optics'
+            self._edge_refine_hint.set(hint)
+            self._edge_refine_selection = dict(previous=self._displayed_scan_path,material=selected)
+            self._edge_refine_curve.configure(state='normal')
+        else:
+            self._edge_refine_hint.set('This selection is already covered by the curve grid.')
 
     def _start_edge_refinement(self):
         self._sync_edge_refinement()
-        if not self._edge_refine_curve.instate(('disabled',)):
-            self.start_calculation(edge_refinement=self._displayed_scan_path)
+        if self._edge_refine_selection:
+            self.start_calculation(edge_refinement=self._edge_refine_selection)
 
     def start_calculation(self,single=False,point_action=None,thermal_sweep=None,*,on_bragg=False,
                           refinement=None,edge_refinement=None):
@@ -10745,7 +10794,7 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
             return
         try:
             self._clear_scan_input_error()
-            previous_scan = refinement['previous'] if refinement else edge_refinement
+            previous_scan = (refinement or edge_refinement or {}).get('previous')
             if previous_scan:
                 original = self.result['metadata']
                 settings = dict(original['config'],output_dir=self.variables['output_dir'].get())
@@ -11994,7 +12043,10 @@ class BeamlineWorkbench(_WorkbenchAIMixin):
                 self.section_caption.set('On Bragg uses a separate RCWA setting at each energy. '
                                          'See Bragg setting c(E) for the trajectory.')
             elif edge_refinement := metadata.get('edge_refinement'):
-                self.section_caption.set(f"Absorption-edge refinement · {edge_refinement['added_points']:,} extra trace energies.")
+                target = edge_refinement.get('target')
+                total = edge_refinement.get('total_added_points',edge_refinement['added_points'])
+                caption = f'Absorption-edge refinement · {total:,} added energy points'
+                self.section_caption.set(f'{caption} · latest {target}' if target else caption)
             else:
                 if (metadata.get('ml_survey_focus') or {}).get('budget_limited'):
                     self.section_caption.set('Budgeted ML SURVEY · exact points at the selected c. Untraced points are blank.')

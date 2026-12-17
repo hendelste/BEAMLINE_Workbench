@@ -44,3 +44,27 @@ class EdgeCurveRefinementTests(unittest.TestCase):
             without_c, clean_detail = engine._scan_energy_sampling(config, original)
             np.testing.assert_array_equal(without_c, base)
             self.assertEqual(clean_detail['added_points'], 0)
+
+            wider = dict(config, energy_max_ev=360.)
+            base = engine.make_energy_grid(274., 360., 5.)
+            bundle = dict(energies=base, metadata=dict(beamline=document,engine=engine._SCAN_INTERNAL))
+            targets = engine.edge_refinement_targets(bundle)
+            self.assertEqual(list(targets), ['Au','C','Pt'])
+            carbon = targets['C']
+            platinum = targets['Pt']
+            self.assertEqual({edge.element for edge in platinum}, {'Pt'})
+            self.assertEqual(len(platinum), 2)
+
+            first, carbon_detail = engine._scan_energy_sampling(wider,document,base_energies=base,edges=carbon)
+            second, platinum_detail = engine._scan_energy_sampling(wider,document,
+                                                                    base_energies=first,edges=platinum)
+            self.assertEqual(carbon_detail['edges'], [dict(label='C 1s',energy_eV=284.2)])
+            self.assertEqual([edge['energy_eV'] for edge in platinum_detail['edges']], [314.6,331.6])
+            self.assertTrue(np.all(np.isin(first,second)))
+            self.assertIn(314.6, second)
+            self.assertIn(331.6, second)
+            self.assertNotIn(335.1, second)
+            self.assertGreater(platinum_detail['added_points'], 0)
+            repeated, detail = engine._scan_energy_sampling(wider,document,base_energies=second,edges=platinum)
+            np.testing.assert_array_equal(repeated,second)
+            self.assertEqual(detail['added_points'], 0)
