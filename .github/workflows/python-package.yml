@@ -1,11 +1,15 @@
 name: Python package
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 jobs:
   package:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-15-intel, windows-latest, ubuntu-latest]
         python: ['3.10', '3.11', '3.12', '3.13']
     runs-on: ${{ matrix.os }}
     env:
@@ -52,8 +56,9 @@ jobs:
       - name: Tk startup on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a python benchmarks/smoke_gui.py
-      - name: Tk startup on macOS and Windows
-        if: runner.os != 'Linux'
+      # The hosted macOS Python 3.10 build has mismatched Tk headers and libraries.
+      - name: Tk startup on macOS 3.11+ and Windows
+        if: runner.os == 'Windows' || (runner.os == 'macOS' && matrix.python != '3.10')
         run: python benchmarks/smoke_gui.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
