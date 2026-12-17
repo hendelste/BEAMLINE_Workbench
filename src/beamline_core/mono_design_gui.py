@@ -4987,7 +4987,7 @@ class SX700App:
             command = (workbench_command(self.worker_script,"--pgm-worker",str(run_dir/"request.json"))
                        if self.embedded else [str(executable),"-u","-m","beamline_core.mono_design","--worker",str(run_dir/"request.json")])
             self.process=subprocess.Popen(command,
-                                          cwd=str(BASE_DIR),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                          cwd=str(run_dir),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                           text=True,encoding="utf-8",errors="replace",bufsize=1,**options)
         except Exception as exc:
             self.busy=False

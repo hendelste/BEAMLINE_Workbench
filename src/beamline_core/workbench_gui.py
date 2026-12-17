@@ -1840,14 +1840,8 @@ def _workbench_field_label(key):
 
 def _workbench_settings_path():
     """Per-user preferences; explicit override makes desktop tests isolated."""
-    override = os.environ.get('BEAMLINE_WORKBENCH_SETTINGS')
-    if override:
-        return Path(override).expanduser()
-    if os.name == 'nt':
-        directory = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-    else:
-        directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
-    return directory / 'BEAMLINE_Workbench' / 'settings.json'
+    from beamline_core.paths import settings_path
+    return settings_path()
 
 
 def _workbench_cpu_list(values):
@@ -12670,13 +12664,25 @@ def _follow_windows_dpi(app, initial_dpi):
 def launch_gui(initial_config=None,result_path=None):
     """Start the desktop app; the computational module remains headless importable."""
     _set_windows_dpi_awareness()
+    if sys.platform == 'win32' and not getattr(sys,'frozen',False):
+        import ctypes
+
+        # A script has no Workbench executable resource for the taskbar to use.
+        set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_app_id.argtypes = [ctypes.c_wchar_p]
+        set_app_id.restype = ctypes.c_long
+        set_app_id('BEAMLINE.Workbench.Script')
     try:
         import tkinter as _tk
     except ImportError as exc:
         raise RuntimeError('Tkinter is missing. Install Python with Tcl/Tk support.') from exc
     root = _tk.Tk()
+    if sys.platform == 'win32':
+        root.withdraw()
     dpi = _apply_tk_window_dpi(root)
     app = BeamlineWorkbench(root,initial_config=initial_config,result_path=result_path)
     _follow_windows_dpi(app,dpi)
+    if sys.platform == 'win32':
+        root.deiconify()
     root.mainloop()
     return app

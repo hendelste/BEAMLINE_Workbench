@@ -35,7 +35,7 @@ def stage_source(commit, stage):
     archive_path = stage / 'source.zip'
     subprocess.run(
         ['git', 'archive', '--format=zip', '-o', str(archive_path), commit, '--',
-         'beamline_workbench.py', 'beamline_core', 'tools/windows/portable_entry.py', *inputs],
+         'beamline_workbench.py', 'src', 'tools/windows/portable_entry.py', *inputs],
         cwd=ROOT, check=True,
     )
     with ZipFile(archive_path) as archive:
@@ -53,7 +53,7 @@ def stage_runtime(stage, version, slug, commit):
     runtime = [f'BEAMLINE Workbench {version}', f'Source: {commit}',
                f'CPython {platform.python_version()} (64-bit)']
     datas = [(notices, 'licenses'), (stage / 'files', 'portable_files'),
-             (stage / 'beamline_core' / 'assets', 'beamline_core/assets')]
+             (stage / 'src' / 'beamline_core' / 'assets', 'beamline_core/assets')]
 
     # CPython on Windows can use DLL-embedded Tcl/Tk ZIPs. Explicitly collect
     # the matching script libraries so that initialization also works frozen.
@@ -148,8 +148,8 @@ def main():
             [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--console',
              '--hide-console', 'hide-early', '--noupx', '--name', name, '--version-file', str(version_file),
              '--specpath', str(stage), '--workpath', str(stage / 'work'), '--distpath', str(stage / 'dist'),
-             '--icon', str(stage / 'beamline_core' / 'assets' / 'workbench.ico'),
-             '--paths', str(stage),
+             '--icon', str(stage / 'src' / 'beamline_core' / 'assets' / 'workbench.ico'),
+             '--paths', str(stage / 'src'),
              *(arg for source, target in datas for arg in ('--add-data', f'{source}:{target}')),
              str(stage / 'tools' / 'windows' / 'portable_entry.py')],
             cwd=stage, check=True,

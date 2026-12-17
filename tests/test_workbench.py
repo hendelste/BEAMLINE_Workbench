@@ -2276,7 +2276,7 @@ class WorkbenchTests(unittest.TestCase):
             cfg = {'output_dir':tmp}
             environment = {'DISPLAY':':1'}
             spec = workbench.rayui_launch_spec(root,cfg,'linux',environment)
-            self.assertEqual(spec['command'], [str(wrapper),'-b'])
+            self.assertEqual(spec['command'], [str(wrapper.resolve()),'-b'])
             with patch('shutil.which', return_value=None):
                 with self.assertRaisesRegex(workbench.RayUIError, 'Qt display'):
                     workbench.rayui_launch_spec(wrapper,cfg,'linux',{})

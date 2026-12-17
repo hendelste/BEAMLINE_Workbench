@@ -1147,7 +1147,8 @@ _HENKE_MEMORY_CACHE = {}
 
 
 def _default_cache_root():
-    return Path(os.environ.get('BEAMLINE_MONODESIGN_CACHE',BASE_DIR/'results'/'monodesign_cache'))
+    from beamline_core.paths import cache_dir
+    return Path(os.environ.get('BEAMLINE_MONODESIGN_CACHE', cache_dir()/'monodesign'))
 
 
 def _henke_cache_path(element, p: SX700Parameters):
