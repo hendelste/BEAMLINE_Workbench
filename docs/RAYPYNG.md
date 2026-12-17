@@ -87,7 +87,9 @@ directions: `directions` is `None`, and the local frame is named explicitly.
 Point comparisons use a 0.1% full source energy band. Other bandwidths and
 explicit seeds are rejected rather than ignored. `replicate` chooses independent
 internal Sobol scrambles; external seeds remain controlled by RAY. Supported
-request overrides are `c_factor` and `optics_mode`. Multiple observation planes
+request overrides are `c_factor` and `optics_mode`. A harmonic must be a positive
+integer and can be selected only for an undulator source; dipole requests must
+leave `harmonic=None`. Multiple observation planes
 currently retrace independently, so their rays are not paired. Point requests
 use the existing internal and direct trace paths with the same shared analysis.
 

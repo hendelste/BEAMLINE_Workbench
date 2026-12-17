@@ -68,6 +68,28 @@ class TracingTests(unittest.TestCase):
             np.testing.assert_array_equal(loaded['fields']['beamline_flux'],bundle['fields']['beamline_flux'])
         self.assertTrue(events)
 
+    def test_harmonic_must_match_actual_source_type(self):
+        root=Path(__file__).resolve().parents[1]
+        request=tracing.TraceRequest(root/'files/ENERGIZE_SH.rml',500.,4096,
+                                     ('unused',),harmonic=1)
+        for backend in ('internal','rayui','raypyng'):
+            with self.subTest(backend=backend), patch.object(tracing,'require_raypyng'):
+                with self.assertRaisesRegex(ValueError,'this RML uses Dipole'):
+                    api.trace_point(request,engine=backend)
+        with patch.object(core,'_prepared_trace_rml') as prepare:
+            with self.assertRaisesRegex(ValueError,'undulator source'):
+                core._native_point(api.inspect_rml(request.rml_path),{},500.,2.25,1,'unused')
+            prepare.assert_not_called()
+        tracing.validate_harmonic('Undulator',1)
+        tracing.validate_harmonic('Dipole',None)
+
+    def test_comparison_cases_match_their_source_types(self):
+        root=Path(__file__).resolve().parents[1]
+        manifest=json.loads((root/'benchmarks/tracing_cases.json').read_text())
+        for case in manifest['cases']:
+            document=api.inspect_rml(root/'files'/case['input'])
+            tracing.validate_harmonic(document['source']['type'],case.get('harmonic'))
+
     def test_trace_normalization_and_missing_absolute_flux(self):
         result=tracing.TraceResult([[1,2]],[[0,0,2]],[500],[.5],10,'local XY',{'id':'test'})
         np.testing.assert_array_equal(result.directions,[[0,0,1]])

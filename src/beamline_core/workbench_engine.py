@@ -21753,6 +21753,9 @@ def _native_xy_raw(ray, element, folder, binary):
 
 
 def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=True, timings=None):
+    from .tracing import validate_harmonic
+    validate_harmonic(document['source']['type'],harmonic)
+    kind = source_kind(document['source']['type'])
     timing = {} if timings is None else timings
     tick = time.perf_counter()
     _require_native_resonance(document, cfg)
@@ -21783,11 +21786,11 @@ def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=T
                 binary = ray.supports_raw_tables(src)
                 if harmonic is not None:
                     ray.setparam_numeric_if_needed(src, 'undulatorHarmonic', harmonic)
-                ray.setparam_numeric_if_needed(src,'photonEnergyAtNthHarmonic' if harmonic else 'photonEnergy',energy)
+                ray.setparam_numeric_if_needed(src,'photonEnergyAtNthHarmonic' if kind=='undulator' else 'photonEnergy',energy)
                 if controls.get('grating_name') and cff is not None:
                     ray.setparam_numeric_if_needed(aliases[controls['grating_name']], 'cFactor', cff)
                 ray.setparam_numeric_if_needed(src,'numberRays',cfg['rays_per_point'])
-                _verify_source_energy(ray,src,'undulator' if harmonic else 'dipole',energy)
+                _verify_source_energy(ray,src,kind,energy)
                 timing['preparation'] += time.perf_counter()-tick
                 tick = time.perf_counter()
                 ray.trace()

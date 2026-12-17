@@ -88,7 +88,7 @@ def trace_point(request, config=None, *, engine='rayui', cancel_file=None):
     import numpy as np
     from pathlib import Path
     from beamline_core import workbench_engine as core
-    from beamline_core.tracing import TraceRequest, TraceResult, backend_identity
+    from beamline_core.tracing import TraceRequest, TraceResult, backend_identity, validate_harmonic
     if not isinstance(request,TraceRequest):
         raise TypeError('request must be a TraceRequest.')
     _engine_label(engine)
@@ -101,9 +101,10 @@ def trace_point(request, config=None, *, engine='rayui', cancel_file=None):
     cfg = default_config() if config is None else deepcopy(config)
     cfg.update(rml_path=str(request.rml_path),rays_per_point=request.ray_count,adaptive_rays=False)
     cfg.update(request.optics)
+    document = inspect_rml(request.rml_path)
+    validate_harmonic(document['source']['type'],request.harmonic)
     cfg = validate_config(cfg,require_files=engine!='internal')
     cfg['_trace_replicate'] = request.replicate
-    document = inspect_rml(request.rml_path)
     names = [item['name'] for item in document['components']]
     for name in request.observation_planes:
         if name not in names:

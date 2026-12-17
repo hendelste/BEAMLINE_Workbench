@@ -3100,9 +3100,13 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 1.0105647079999471,
+      "wall_seconds": 1.6951570420005737,
       "status": "ok",
       "metrics": {
         "source_flux": 6790521730698.396,
@@ -3120,8 +3124,8 @@
         "auplate_current_A": null
       },
       "timings": {
-        "transport_and_analysis": 0.03936370799965516,
-        "total": 0.03936662499927479
+        "transport_and_analysis": 0.03566025000054651,
+        "total": 0.03566258299997571
       },
       "backend": {
         "id": "internal",
@@ -3130,9 +3134,9 @@
       "emitted_count": 4096,
       "surviving_count": 324,
       "frame": "RML element local transverse XY: Detector",
-      "peak_rss_bytes": 147423232,
+      "peak_rss_bytes": 145539072,
       "memory_errors": [],
-      "campaign": "raypyng-comparison"
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3140,9 +3144,13 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 1.0030848329997752,
+      "wall_seconds": 0.9614771249998739,
       "status": "ok",
       "metrics": {
         "source_flux": 6790697824898.764,
@@ -3160,8 +3168,8 @@
         "auplate_current_A": null
       },
       "timings": {
-        "transport_and_analysis": 0.03556054100045003,
-        "total": 0.035563416000513826
+        "transport_and_analysis": 0.03731462499945337,
+        "total": 0.037317249999432534
       },
       "backend": {
         "id": "internal",
@@ -3170,9 +3178,9 @@
       "emitted_count": 4096,
       "surviving_count": 331,
       "frame": "RML element local transverse XY: Detector",
-      "peak_rss_bytes": 144982016,
+      "peak_rss_bytes": 144834560,
       "memory_errors": [],
-      "campaign": "raypyng-comparison"
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3180,9 +3188,13 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 1.0184300419996362,
+      "wall_seconds": 0.9949120840001342,
       "status": "ok",
       "metrics": {
         "source_flux": 6790521730698.396,
@@ -3200,8 +3212,8 @@
         "auplate_current_A": null
       },
       "timings": {
-        "transport_and_analysis": 0.0376336250001259,
-        "total": 0.03763591699953395
+        "transport_and_analysis": 0.03551966699978948,
+        "total": 0.035521875000085856
       },
       "backend": {
         "id": "internal",
@@ -3210,9 +3222,9 @@
       "emitted_count": 4096,
       "surviving_count": 324,
       "frame": "RML element local transverse XY: Detector",
-      "peak_rss_bytes": 144769024,
+      "peak_rss_bytes": 146669568,
       "memory_errors": [],
-      "campaign": "raypyng-comparison"
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3220,9 +3232,13 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 1.038690208000844,
+      "wall_seconds": 0.9702187499997308,
       "status": "ok",
       "metrics": {
         "source_flux": 6790697824898.764,
@@ -3240,8 +3256,8 @@
         "auplate_current_A": null
       },
       "timings": {
-        "transport_and_analysis": 0.038038167000195244,
-        "total": 0.03804070899968792
+        "transport_and_analysis": 0.035346499999832304,
+        "total": 0.03534899999976915
       },
       "backend": {
         "id": "internal",
@@ -3250,9 +3266,9 @@
       "emitted_count": 4096,
       "surviving_count": 331,
       "frame": "RML element local transverse XY: Detector",
-      "peak_rss_bytes": 147161088,
+      "peak_rss_bytes": 144719872,
       "memory_errors": [],
-      "campaign": "raypyng-comparison"
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3260,12 +3276,47 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 6.3361596670001745,
-      "status": "error",
-      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 2.935269999999946,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.27,
+        "beamline_flux": 318325763400.20074,
+        "transmission_percent": 4.687500000000009,
+        "spot_hor_um": 94.85740998266012,
+        "spot_ver_um": null,
+        "resolving_power": 6654.471793704423,
+        "centroid_x_um": -2.621249581080589,
+        "rms_x_um": 44.95757145551121,
+        "centroid_y_um": 0.4397174112695073,
+        "rms_y_um": 13.291071785589397,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.677864833998683,
+        "startup": 0.02637783299996954,
+        "tracing": 0.20758704199943168,
+        "export": 0.08460308299981989,
+        "analysis": 0.00010487500003364403,
+        "total": 2.018783416999213
+      },
+      "backend": {
+        "id": "rayui",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 192,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 321634304,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3273,12 +3324,47 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 6.341121332999137,
-      "status": "error",
-      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 3.0683692910006357,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.29,
+        "beamline_flux": 323299603453.32886,
+        "transmission_percent": 4.760742187499995,
+        "spot_hor_um": 94.81507923668852,
+        "spot_ver_um": null,
+        "resolving_power": 5606.50941468034,
+        "centroid_x_um": 3.122310439328936,
+        "rms_x_um": 44.659037484521825,
+        "centroid_y_um": 0.7567602414309723,
+        "rms_y_um": 13.904442742654481,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.7075697500004026,
+        "startup": 0.015281624999261112,
+        "tracing": 0.21441516599952593,
+        "export": 0.09125016600046365,
+        "analysis": 0.00011958300001424504,
+        "total": 2.049117916000796
+      },
+      "backend": {
+        "id": "rayui",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 195,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 322846720,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3286,12 +3372,47 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 6.230538499999966,
-      "status": "error",
-      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 3.0140164160002314,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.27,
+        "beamline_flux": 333247283559.58514,
+        "transmission_percent": 4.90722656250001,
+        "spot_hor_um": 129.78742205830108,
+        "spot_ver_um": null,
+        "resolving_power": 5324.042772965975,
+        "centroid_x_um": -4.213287750776899,
+        "rms_x_um": 47.735880002290045,
+        "centroid_y_um": 1.3362835437988962,
+        "rms_y_um": 13.818911037134184,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.6658470820002549,
+        "startup": 0.027919791999920562,
+        "tracing": 0.21582541699990543,
+        "export": 0.09030437500041444,
+        "analysis": 0.000105915999483841,
+        "total": 2.023242749999554
+      },
+      "backend": {
+        "id": "rayui",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 201,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 324501504,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3299,12 +3420,47 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 6.324245333999897,
-      "status": "error",
-      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 3.135314291999748,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.29,
+        "beamline_flux": 313351923347.0726,
+        "transmission_percent": 4.614257812499995,
+        "spot_hor_um": 98.48814225545321,
+        "spot_ver_um": null,
+        "resolving_power": 6411.51392328585,
+        "centroid_x_um": -2.145833360261722,
+        "rms_x_um": 43.09152728019884,
+        "centroid_y_um": 1.6819915463821926,
+        "rms_y_um": 13.477731496809845,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.7843225409997103,
+        "startup": 0.01663995899980364,
+        "tracing": 0.21823487500023475,
+        "export": 0.08578012499947363,
+        "analysis": 0.00013166699955036165,
+        "total": 2.150820207999459
+      },
+      "backend": {
+        "id": "rayui",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 189,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 323469312,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3312,12 +3468,47 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 4.0998029580005095,
-      "status": "error",
-      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 4.202800458000638,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.29,
+        "beamline_flux": 359775150000.0,
+        "transmission_percent": 5.297862157342225,
+        "spot_hor_um": 107.32968960997178,
+        "spot_ver_um": null,
+        "resolving_power": 6197.869631425629,
+        "centroid_x_um": -2.6046234178440715,
+        "rms_x_um": 46.055477355483234,
+        "centroid_y_um": -1.3415199594659755,
+        "rms_y_um": 13.543561524315711,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.4886052910014769,
+        "startup": 1.233840333000444,
+        "tracing": 0.22591620799994416,
+        "export": 0.11318708399994648,
+        "analysis": 0.00010287500026606722,
+        "total": 3.204260417000114
+      },
+      "backend": {
+        "id": "raypyng",
+        "version": "2.0.0a3"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 217,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 460881920,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3325,12 +3516,47 @@
       "rays": 4096,
       "cache_condition": "cold",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 4.15414837499975,
-      "status": "error",
-      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 4.467013167000005,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.28,
+        "beamline_flux": 363091050000.0,
+        "transmission_percent": 5.346690379990548,
+        "spot_hor_um": 101.8230318041295,
+        "spot_ver_um": null,
+        "resolving_power": 5603.464951354357,
+        "centroid_x_um": -7.3156972537883345,
+        "rms_x_um": 44.69426912065725,
+        "centroid_y_um": -1.0008859986964722,
+        "rms_y_um": 12.856475306972667,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.5088018340002236,
+        "startup": 1.3849852089997512,
+        "tracing": 0.2139491670004645,
+        "export": 0.10566274999928282,
+        "analysis": 0.0001813750004657777,
+        "total": 3.3666113750005024
+      },
+      "backend": {
+        "id": "raypyng",
+        "version": "2.0.0a3"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 219,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 461832192,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3338,12 +3564,47 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 0,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 4.331026291999478,
-      "status": "error",
-      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 4.23563487499996,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.28,
+        "beamline_flux": 344853600000.0,
+        "transmission_percent": 5.078135155424812,
+        "spot_hor_um": 104.51797020019511,
+        "spot_ver_um": null,
+        "resolving_power": 5598.30027705508,
+        "centroid_x_um": -0.9866167753113755,
+        "rms_x_um": 45.94854666329518,
+        "centroid_y_um": 0.048093884976859,
+        "rms_y_um": 13.693447385868547,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.4981112909999865,
+        "startup": 1.2403625000006286,
+        "tracing": 0.1961341670003094,
+        "export": 0.10389420800038351,
+        "analysis": 8.979100039141485e-05,
+        "total": 3.189003500000581
+      },
+      "backend": {
+        "id": "raypyng",
+        "version": "2.0.0a3"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 208,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 461062144,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "energize",
@@ -3351,12 +3612,47 @@
       "rays": 4096,
       "cache_condition": "warm",
       "replicate": 1,
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      },
       "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
       "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
-      "wall_seconds": 4.379981417000636,
-      "status": "error",
-      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
-      "campaign": "raypyng-comparison"
+      "wall_seconds": 4.143259124999531,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790949619204.29,
+        "beamline_flux": 333247950000.0,
+        "transmission_percent": 4.907236376155701,
+        "spot_hor_um": 96.42409917227614,
+        "spot_ver_um": null,
+        "resolving_power": 8176.354614604488,
+        "centroid_x_um": 1.2939450999964635,
+        "rms_x_um": 47.348600422670295,
+        "centroid_y_um": 1.1748661061271135,
+        "rms_y_um": 14.48185328669384,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "preparation": 1.4994486250006958,
+        "startup": 1.1616210000001956,
+        "tracing": 0.21921041699988564,
+        "export": 0.10728512500008947,
+        "analysis": 9.966700054064859e-05,
+        "total": 3.1342180420006116
+      },
+      "backend": {
+        "id": "raypyng",
+        "version": "2.0.0a3"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 201,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 460947456,
+      "memory_errors": [],
+      "campaign": "raypyng-energize-latest-corrected"
     },
     {
       "case": "elisa_efficiency",
@@ -10106,6 +10402,816 @@
       "status": "inconclusive"
     },
     {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "source_flux",
+      "mean_a": 6790949619204.279,
+      "mean_b": 6790949619204.285,
+      "delta": 0.005859375,
+      "confidence_margin": 0.227530182020402,
+      "tolerance": 135818992384.08571,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "beamline_flux",
+      "mean_a": 320812683426.7648,
+      "mean_b": 361433100000.0,
+      "delta": 40620416573.23523,
+      "confidence_margin": 38245612547.85297,
+      "tolerance": 7228662000.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "transmission_percent",
+      "mean_a": 4.724121093750002,
+      "mean_b": 5.3222762686663865,
+      "delta": 0.5981551749163847,
+      "confidence_margin": 0.5631850432180929,
+      "tolerance": 0.10644552537332773,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "centroid_x_um",
+      "mean_a": 0.25053042912417345,
+      "mean_b": -4.960160335816203,
+      "delta": -5.210690764940377,
+      "confidence_margin": 39.32942747926015,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "centroid_y_um",
+      "mean_a": 0.5982388263502398,
+      "mean_b": -1.1712029790812237,
+      "delta": -1.7694418054314636,
+      "confidence_margin": 2.3293004003941915,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "rms_x_um",
+      "mean_a": 44.808304470016516,
+      "mean_b": 45.37487323807024,
+      "delta": 0.5665687680537275,
+      "confidence_margin": 31.439192537128267,
+      "tolerance": 0.9074974647614049,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "rms_y_um",
+      "mean_a": 13.597757264121938,
+      "mean_b": 13.20001841564419,
+      "delta": -0.3977388484777489,
+      "confidence_margin": 4.670064516657976,
+      "tolerance": 0.27195514528243875,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "spot_hor_um",
+      "mean_a": 94.83624460967431,
+      "mean_b": 104.57636070705064,
+      "delta": 9.74011609737633,
+      "confidence_margin": 175.19109824109032,
+      "tolerance": 2.0915272141410126,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "resolving_power",
+      "mean_a": 6130.490604192382,
+      "mean_b": 5900.667291389993,
+      "delta": -229.8233128023894,
+      "confidence_margin": 9459.218686980868,
+      "tolerance": 122.60981208384764,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "source_flux",
+      "mean_a": 6790609777798.58,
+      "mean_b": 6790949619204.279,
+      "delta": 339841405.69921875,
+      "confidence_margin": 5604791466.528445,
+      "tolerance": 135818992384.08559,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "beamline_flux",
+      "mean_a": 321712550510.2861,
+      "mean_b": 320812683426.7648,
+      "delta": -899867083.5213013,
+      "confidence_margin": 44731758310.51101,
+      "tolerance": 6434251010.205722,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "transmission_percent",
+      "mean_a": 4.73760854355636,
+      "mean_b": 4.724121093750002,
+      "delta": -0.013487449806357965,
+      "confidence_margin": 0.6575255494535531,
+      "tolerance": 0.0947521708711272,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "centroid_x_um",
+      "mean_a": -1.866575102651748,
+      "mean_b": 0.25053042912417345,
+      "delta": 2.1171055317759215,
+      "confidence_margin": 71.56838934364075,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "centroid_y_um",
+      "mean_a": 0.3903758930617252,
+      "mean_b": 0.5982388263502398,
+      "delta": 0.20786293328851463,
+      "confidence_margin": 19.809577920174505,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "rms_x_um",
+      "mean_a": 45.76438672365542,
+      "mean_b": 44.808304470016516,
+      "delta": -0.956082253638904,
+      "confidence_margin": 12.073932567979911,
+      "tolerance": 0.9152877344731084,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "rms_y_um",
+      "mean_a": 13.381848617357342,
+      "mean_b": 13.597757264121938,
+      "delta": 0.2159086467645963,
+      "confidence_margin": 4.382696253332352,
+      "tolerance": 0.27195514528243875,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "spot_hor_um",
+      "mean_a": 104.7702706695959,
+      "mean_b": 94.83624460967431,
+      "delta": -9.934026059921592,
+      "confidence_margin": 66.94888216540873,
+      "tolerance": 2.095405413391918,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "resolving_power",
+      "mean_a": 5681.157619818446,
+      "mean_b": 6130.490604192382,
+      "delta": 449.3329843739366,
+      "confidence_margin": 9861.170101143542,
+      "tolerance": 122.60981208384764,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "source_flux",
+      "mean_a": 6790609777798.58,
+      "mean_b": 6790949619204.285,
+      "delta": 339841405.7050781,
+      "confidence_margin": 5604791466.528445,
+      "tolerance": 135818992384.08571,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "beamline_flux",
+      "mean_a": 321712550510.2861,
+      "mean_b": 361433100000.0,
+      "delta": 39720549489.71393,
+      "confidence_margin": 64415652647.42269,
+      "tolerance": 7228662000.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "transmission_percent",
+      "mean_a": 4.73760854355636,
+      "mean_b": 5.3222762686663865,
+      "delta": 0.5846677251100267,
+      "confidence_margin": 0.9459545484046326,
+      "tolerance": 0.10644552537332773,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "centroid_x_um",
+      "mean_a": -1.866575102651748,
+      "mean_b": -4.960160335816203,
+      "delta": -3.0935852331644553,
+      "confidence_margin": 46.231936695198776,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "centroid_y_um",
+      "mean_a": 0.3903758930617252,
+      "mean_b": -1.1712029790812237,
+      "delta": -1.5615788721429489,
+      "confidence_margin": 18.548180993197185,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "rms_x_um",
+      "mean_a": 45.76438672365542,
+      "mean_b": 45.37487323807024,
+      "delta": -0.3895134855851765,
+      "confidence_margin": 11.695304088832708,
+      "tolerance": 0.9152877344731084,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "rms_y_um",
+      "mean_a": 13.381848617357342,
+      "mean_b": 13.20001841564419,
+      "delta": -0.18183020171315256,
+      "confidence_margin": 5.329538386582294,
+      "tolerance": 0.26763697234714684,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "spot_hor_um",
+      "mean_a": 104.7702706695959,
+      "mean_b": 104.57636070705064,
+      "delta": -0.19390996254526272,
+      "confidence_margin": 79.04589411838525,
+      "tolerance": 2.095405413391918,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "cold",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "resolving_power",
+      "mean_a": 5681.157619818446,
+      "mean_b": 5900.667291389993,
+      "delta": 219.5096715715472,
+      "confidence_margin": 4106.282662220625,
+      "tolerance": 118.01334582779987,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "source_flux",
+      "mean_a": 6790949619204.279,
+      "mean_b": 6790949619204.285,
+      "delta": 0.005859375,
+      "confidence_margin": 0.227530182020402,
+      "tolerance": 135818992384.08571,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "beamline_flux",
+      "mean_a": 323299603453.32886,
+      "mean_b": 339050775000.0,
+      "delta": 15751171546.671143,
+      "confidence_margin": 174138523614.51038,
+      "tolerance": 6781015500.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "transmission_percent",
+      "mean_a": 4.760742187500002,
+      "mean_b": 4.992685765790257,
+      "delta": 0.23194357829025503,
+      "confidence_margin": 2.564273531378748,
+      "tolerance": 0.09985371531580514,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "centroid_x_um",
+      "mean_a": -3.17956055551931,
+      "mean_b": 0.153664162342544,
+      "delta": 3.333224717861854,
+      "confidence_margin": 15.52353047895876,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "centroid_y_um",
+      "mean_a": 1.5091375450905444,
+      "mean_b": 0.6114799955519863,
+      "delta": -0.8976575495385581,
+      "confidence_margin": 20.306673484650585,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "rms_x_um",
+      "mean_a": 45.41370364124444,
+      "mean_b": 46.64857354298274,
+      "delta": 1.2348699017382998,
+      "confidence_margin": 85.04459516360723,
+      "tolerance": 0.9329714708596548,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "rms_y_um",
+      "mean_a": 13.648321266972015,
+      "mean_b": 14.087650336281193,
+      "delta": 0.4393290693091778,
+      "confidence_margin": 9.819933967785385,
+      "tolerance": 0.28175300672562387,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "spot_hor_um",
+      "mean_a": 114.13778215687714,
+      "mean_b": 100.47103468623563,
+      "delta": -13.66674747064151,
+      "confidence_margin": 649.2840017283446,
+      "tolerance": 2.2827556431375426,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "rayui",
+      "b": "raypyng",
+      "metric": "resolving_power",
+      "mean_a": 5867.778348125912,
+      "mean_b": 6887.327445829784,
+      "delta": 1019.5490977038717,
+      "confidence_margin": 33104.84428193209,
+      "tolerance": 137.74654891659569,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "source_flux",
+      "mean_a": 6790609777798.58,
+      "mean_b": 6790949619204.279,
+      "delta": 339841405.69921875,
+      "confidence_margin": 5604791466.528445,
+      "tolerance": 135818992384.08559,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "beamline_flux",
+      "mean_a": 321712550510.2861,
+      "mean_b": 323299603453.32886,
+      "delta": 1587052943.0427856,
+      "confidence_margin": 342341242216.0103,
+      "tolerance": 6465992069.066577,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "transmission_percent",
+      "mean_a": 4.73760854355636,
+      "mean_b": 4.760742187500002,
+      "delta": 0.023133643943642035,
+      "confidence_margin": 5.047227400588928,
+      "tolerance": 0.09521484375000004,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "centroid_x_um",
+      "mean_a": -1.866575102651748,
+      "mean_b": -3.17956055551931,
+      "delta": -1.312985452867562,
+      "confidence_margin": 16.961743392674943,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "centroid_y_um",
+      "mean_a": 0.3903758930617252,
+      "mean_b": 1.5091375450905444,
+      "delta": 1.1187616520288193,
+      "confidence_margin": 18.28621546168251,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "rms_x_um",
+      "mean_a": 45.76438672365542,
+      "mean_b": 45.41370364124444,
+      "delta": -0.35068308241098123,
+      "confidence_margin": 119.84105865824047,
+      "tolerance": 0.9152877344731084,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "rms_y_um",
+      "mean_a": 13.381848617357342,
+      "mean_b": 13.648321266972015,
+      "delta": 0.26647264961467343,
+      "confidence_margin": 3.208176267256773,
+      "tolerance": 0.2729664253394403,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "spot_hor_um",
+      "mean_a": 104.7702706695959,
+      "mean_b": 114.13778215687714,
+      "delta": 9.367511487281234,
+      "confidence_margin": 963.504619254488,
+      "tolerance": 2.2827556431375426,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "rayui",
+      "metric": "resolving_power",
+      "mean_a": 5681.157619818446,
+      "mean_b": 5867.778348125912,
+      "delta": 186.62072830746638,
+      "confidence_margin": 10684.165999297504,
+      "tolerance": 117.35556696251824,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "source_flux",
+      "mean_a": 6790609777798.58,
+      "mean_b": 6790949619204.285,
+      "delta": 339841405.7050781,
+      "confidence_margin": 5604791466.528445,
+      "tolerance": 135818992384.08571,
+      "status": "within criterion"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "beamline_flux",
+      "mean_a": 321712550510.2861,
+      "mean_b": 339050775000.0,
+      "delta": 17338224489.71393,
+      "confidence_margin": 107900004028.95967,
+      "tolerance": 6781015500.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "transmission_percent",
+      "mean_a": 4.73760854355636,
+      "mean_b": 4.992685765790257,
+      "delta": 0.25507722223389706,
+      "confidence_margin": 1.5911526365781075,
+      "tolerance": 0.09985371531580514,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "centroid_x_um",
+      "mean_a": -1.866575102651748,
+      "mean_b": 0.153664162342544,
+      "delta": 2.020239264994292,
+      "confidence_margin": 16.943609865758336,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "centroid_y_um",
+      "mean_a": 0.3903758930617252,
+      "mean_b": 0.6114799955519863,
+      "delta": 0.22110410249026108,
+      "confidence_margin": 7.740451797628169,
+      "tolerance": 2.0,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "rms_x_um",
+      "mean_a": 45.76438672365542,
+      "mean_b": 46.64857354298274,
+      "delta": 0.8841868193273186,
+      "confidence_margin": 12.398459115495815,
+      "tolerance": 0.9329714708596548,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "rms_y_um",
+      "mean_a": 13.381848617357342,
+      "mean_b": 14.087650336281193,
+      "delta": 0.7058017189238512,
+      "confidence_margin": 7.008776126156348,
+      "tolerance": 0.28175300672562387,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "spot_hor_um",
+      "mean_a": 104.7702706695959,
+      "mean_b": 100.47103468623563,
+      "delta": -4.299235983360276,
+      "confidence_margin": 166.92241744867883,
+      "tolerance": 2.095405413391918,
+      "status": "inconclusive"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "spot_ver_um",
+      "status": "insufficient samples"
+    },
+    {
+      "case": "energize",
+      "condition": "warm",
+      "rays": 4096,
+      "a": "internal",
+      "b": "raypyng",
+      "metric": "resolving_power",
+      "mean_a": 5681.157619818446,
+      "mean_b": 6887.327445829784,
+      "delta": 1206.169826011338,
+      "confidence_margin": 59086.65554331389,
+      "tolerance": 137.74654891659569,
+      "status": "inconclusive"
+    },
+    {
       "case": "elisa_efficiency",
       "condition": "cold",
       "rays": 4096,
@@ -13094,6 +14200,78 @@
       "engine": "raypyng",
       "check": "flux conservation",
       "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "check": "flux conservation",
+      "passed": true
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "check": "flux conservation",
+      "passed": true
     }
   ],
   "notes": [
@@ -13101,8 +14279,310 @@
     "Warm directories in the first campaigns were initially empty for their first trial; only later repetitions had warmed application caches. The current command reuses the first cold directory for every warm repetition.",
     "RAY-UI is identified by its executable SHA-256; no product version was returned by the background protocol.",
     "The 4096-ray focusing centroid flag was investigated at 65536 rays and did not persist. No optical model or tolerance changed.",
-    "ENERGIZE failed through both external transports: installed RAY-UI lacks photonEnergyAtNthHarmonic for its undulator source. No substitute source used.",
     "Windows/Linux external runs, longitudinal focus/dispersion sweeps, accuracy-matched scan throughput, and tighter confidence intervals remain outstanding.",
-    "Internal replicate indices repeat across cache conditions. Comparisons group by cache condition, so each confidence interval uses distinct scrambles without counting the repeated cache trials as independent samples."
-  ]
+    "Internal replicate indices repeat across cache conditions. Comparisons group by cache condition, so each confidence interval uses distinct scrambles without counting the repeated cache trials as independent samples.",
+    "Correction: ENERGIZE is a Dipole source. The original manifest erroneously set harmonic=1, causing the undulator-only photonEnergyAtNthHarmonic request. Earlier installation incompatibility attribution was wrong. Original twelve trials are superseded invalid-input diagnostics; twelve corrected trials with the user-selected latest installation succeed. No input beamline or solver physics changed."
+  ],
+  "superseded_measurements": [
+    {
+      "case": "energize",
+      "engine": "internal",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 1.0105647079999471,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790521730698.396,
+        "beamline_flux": 318506335249.36743,
+        "transmission_percent": 4.690454546511104,
+        "spot_hor_um": 103.71540908085686,
+        "spot_ver_um": null,
+        "resolving_power": 5967.645313741697,
+        "centroid_x_um": -3.108893154899621,
+        "rms_x_um": 46.16836440256685,
+        "centroid_y_um": 0.9241579507771501,
+        "rms_y_um": 13.155155166405839,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "transport_and_analysis": 0.03936370799965516,
+        "total": 0.03936662499927479
+      },
+      "backend": {
+        "id": "internal",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 324,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 147423232,
+      "memory_errors": [],
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 1.0030848329997752,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790697824898.764,
+        "beamline_flux": 324918765771.2047,
+        "transmission_percent": 4.784762540601616,
+        "spot_hor_um": 105.82513225833495,
+        "spot_ver_um": null,
+        "resolving_power": 5394.669925895195,
+        "centroid_x_um": -0.6242570504038752,
+        "rms_x_um": 45.360409044743996,
+        "centroid_y_um": -0.14340616465369968,
+        "rms_y_um": 13.608542068308845,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "transport_and_analysis": 0.03556054100045003,
+        "total": 0.035563416000513826
+      },
+      "backend": {
+        "id": "internal",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 331,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 144982016,
+      "memory_errors": [],
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 1.0184300419996362,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790521730698.396,
+        "beamline_flux": 318506335249.36743,
+        "transmission_percent": 4.690454546511104,
+        "spot_hor_um": 103.71540908085686,
+        "spot_ver_um": null,
+        "resolving_power": 5967.645313741697,
+        "centroid_x_um": -3.108893154899621,
+        "rms_x_um": 46.16836440256685,
+        "centroid_y_um": 0.9241579507771501,
+        "rms_y_um": 13.155155166405839,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "transport_and_analysis": 0.0376336250001259,
+        "total": 0.03763591699953395
+      },
+      "backend": {
+        "id": "internal",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 324,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 144769024,
+      "memory_errors": [],
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "internal",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 1.038690208000844,
+      "status": "ok",
+      "metrics": {
+        "source_flux": 6790697824898.764,
+        "beamline_flux": 324918765771.2047,
+        "transmission_percent": 4.784762540601616,
+        "spot_hor_um": 105.82513225833495,
+        "spot_ver_um": null,
+        "resolving_power": 5394.669925895195,
+        "centroid_x_um": -0.6242570504038752,
+        "rms_x_um": 45.360409044743996,
+        "centroid_y_um": -0.14340616465369968,
+        "rms_y_um": 13.608542068308845,
+        "axuv_current_A": null,
+        "gaasp_current_A": null,
+        "auplate_current_A": null
+      },
+      "timings": {
+        "transport_and_analysis": 0.038038167000195244,
+        "total": 0.03804070899968792
+      },
+      "backend": {
+        "id": "internal",
+        "version": "0.704"
+      },
+      "emitted_count": 4096,
+      "surviving_count": 331,
+      "frame": "RML element local transverse XY: Detector",
+      "peak_rss_bytes": 147161088,
+      "memory_errors": [],
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 6.3361596670001745,
+      "status": "error",
+      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 6.341121332999137,
+      "status": "error",
+      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 6.230538499999966,
+      "status": "error",
+      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "rayui",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 6.324245333999897,
+      "status": "error",
+      "error": "RayUIError: Could not read a numeric value for BW_DIAG_0000/photonEnergyAtNthHarmonic:\ngetparam failed: unknownParameter=photonEnergyAtNthHarmonic",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 4.0998029580005095,
+      "status": "error",
+      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "rays": 4096,
+      "cache_condition": "cold",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 4.15414837499975,
+      "status": "error",
+      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 0,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 4.331026291999478,
+      "status": "error",
+      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    },
+    {
+      "case": "energize",
+      "engine": "raypyng",
+      "rays": 4096,
+      "cache_condition": "warm",
+      "replicate": 1,
+      "input_sha256": "ab9c60ac3bf23f4ffab52433d1c96c8183e0b3e921623062b52337689dadfd6f",
+      "original_sha256": "6620a117c82f7196a0badb046723d957303a383ef89ed66d19eb0f428762cf04",
+      "wall_seconds": 4.379981417000636,
+      "status": "error",
+      "error": "RayUIProcessClosedError: RayPyNG worker closed: WORKBENCH_RPC {\"ok\": true, \"value\": [\"FootprintOutgoingRays\", \"FootprintAbsorbedRays\", \"FootprintWastedRays\", \"FootprintAllRays\", \"FluxDensityX\", \"FluxDensityYZ\", \"FluxDensity2D\", \"EnergyDistribution\", \"PathlengthDistribution\", \"AnglePhiDistribution\", \"AnglePsiDistribution\", \"ScalarBeamProperties\", \"ScalarElementProperties\", \"RawRaysIncoming\", \"RawRaysOutgoing\", \"RawRaysBeam\", \"FootprintPlotSnapshot\", \"FluxDensityPlotSnapshot\", \"BeamPropertiesPlotSnapshot\"]}\nWORKBENCH_RPC {\"ok\": true, \"value\": true}\nWORKBENCH_RPC {\"ok\": false, \"error\": \"RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\", \"traceback\": \"Traceback (most recent call last):\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/src/beamline_core/raypyng_worker.py\\\", line 51, in main\\n    value = getattr(api,method)(*args)\\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 474, in getparam\\n    self._raise_on_failed_reply(\\\"getparam\\\", line)\\n  File \\\"/Users/vadilonga/projects/raypyng/BEAMLINE_Workbench/.venv/lib/python3.12/site-packages/raypyng/runner.py\\\", line 738, in _raise_on_failed_reply\\n    raise RayPyError(f\\\"RAY-UI command '{cmd}' failed: {line}\\\")\\nraypyng.errors.RayPyError: RAY-UI command 'getparam' failed: getparam failed: unknownParameter=undulatorHarmonic\\n\"}",
+      "campaign": "raypyng-comparison",
+      "valid_comparison": false,
+      "invalid_reason": "Comparison manifest incorrectly selected harmonic 1 for the Dipole source."
+    }
+  ],
+  "rayui_installations": {
+    "initial_campaigns": {
+      "path": "/Users/vadilonga/Applications/Ray-UI/Ray-UI.app/Contents/MacOS/Ray-UI",
+      "sha256": "775f705ad0253f6c19fbb0e04b6a034724c18245f1527edcfe2bf6bf8c9c62d1",
+      "version": "Not reported by the background protocol; identified by executable SHA-256"
+    },
+    "raypyng-energize-latest-corrected": {
+      "path": "/Users/vadilonga/Applications/Ray-UI-development-latest/Ray-UI.app/Contents/MacOS/Ray-UI",
+      "sha256": "dec60cd4a70c8e93d72f3d5d6098b39b997f62e02310f199a0c455dd35da2e8e",
+      "version": "Not reported by the background protocol; identified by executable SHA-256"
+    }
+  }
 }

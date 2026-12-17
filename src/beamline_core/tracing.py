@@ -25,6 +25,16 @@ def backend_identity(engine):
     return dict(id=engine, version=RAYPYNG_VERSION if engine == 'raypyng' else APP_VERSION)
 
 
+def validate_harmonic(source_type, harmonic):
+    """Harmonic selection describes an undulator, never a dipole source."""
+    if harmonic is None:
+        return
+    if not isinstance(harmonic,int) or isinstance(harmonic,bool) or harmonic < 1:
+        raise ValueError('harmonic must be a positive integer or None.')
+    if 'undulator' not in source_type.lower():
+        raise ValueError(f'Harmonic selection requires an undulator source; this RML uses {source_type}.')
+
+
 @dataclass(frozen=True)
 class TraceRequest:
     rml_path: Path

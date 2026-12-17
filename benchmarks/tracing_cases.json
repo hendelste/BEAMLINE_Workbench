@@ -106,7 +106,6 @@
       "input": "ENERGIZE_SH.rml",
       "energy_ev": 500,
       "cff": 2.25,
-      "harmonic": 1,
       "group": "geometry",
       "tolerances": {
         "relative": 0.02,

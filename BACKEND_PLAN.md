@@ -78,7 +78,12 @@ and the [recorded validation report](docs/RAYPYNG_VALIDATION.md).
 
 The original numerical references remain unchanged. Live macOS RAY-UI checks
 pass, including scan/result round trips and timeout cleanup. Full scientific
-validation remains open: the installed RAY-UI cannot run the ENERGIZE undulator
-parameter workflow; Windows/Linux external runs, tighter confidence bounds,
+validation remains open for Windows/Linux external runs, tighter confidence bounds,
 focus/dispersion sweeps and accuracy-matched scan throughput remain outstanding.
 This status does not authorize changing the default backend.
+
+ENERGIZE now passes through both external clients with the user-selected latest
+macOS RAY-UI installation. Its previous failure was a comparison-manifest error:
+harmonic 1 had been assigned to a Dipole source. The manifest and source-type
+validation are corrected; the earlier installation-incompatibility attribution
+is withdrawn. See the updated validation report for retained diagnostics.

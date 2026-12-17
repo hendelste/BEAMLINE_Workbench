@@ -5,9 +5,9 @@ Validated on macOS with the installed RAY-UI and the published RayPyNG 2.0.0a3 w
 ## Recorded evidence
 
 - Original 168-test regression suite and numerical reference validator pass. Saved reference data is unchanged.
-- Thirteen backend contracts, seven packaging contracts, and three live external integration tests pass. External tests cover both transports, normalization, a complete scan with callbacks and result reload, and timeout cleanup.
+- Fifteen backend contracts, seven packaging contracts, and three live external integration tests pass. External tests cover both transports, normalization, a complete scan with callbacks and result reload, and timeout cleanup.
 - Wheel and source distribution build successfully. The installed wheel passes CLI, resources, source-worker, and cancellation smoke checks outside the repository.
-- 124 successful point trials are retained in [machine-readable results](tracing-results.json). The eight ENERGIZE external failures remain explicit.
+- 132 valid successful point trials are retained in [machine-readable results](tracing-results.json). The original twelve ENERGIZE trials are retained separately as superseded invalid-input diagnostics.
 
 ## Higher-statistics ELISA comparison
 
@@ -27,7 +27,9 @@ Initial truncated fixtures retained detector world coordinates from the complete
 
 One low-count focusing centroid comparison was flagged among 300 comparisons. At 65,536 rays the flag did not persist in either cache condition. With two low-count repetitions and many simultaneous comparisons, an isolated flag is not evidence of an optical-model discrepancy. It remains in the raw results; no tolerance or solver was changed.
 
-The installed RAY-UI rejects the ENERGIZE undulator parameter `photonEnergyAtNthHarmonic`. Both external clients fail at the same required energy readback. Internal ENERGIZE runs succeed. This is a source-capability limit of this external installation; external ENERGIZE validation remains outstanding.
+The original ENERGIZE failure was a comparison setup error, not evidence that RAY-UI lacked a required feature. ENERGIZE uses a **Dipole** source, but the manifest incorrectly selected undulator harmonic 1, causing a request for the undulator-only `photonEnergyAtNthHarmonic`. The earlier installation-incompatibility attribution was wrong. The corrected manifest omits the harmonic, and the common point interface now rejects harmonic settings for non-undulator sources before launching RAY.
+
+The corrected ENERGIZE case completes all twelve 4,096-ray trials (two repetitions per cache condition for each of the three backends) using `/Users/vadilonga/Applications/Ray-UI-development-latest/Ray-UI.app/Contents/MacOS/Ray-UI`. The executable SHA-256 is `dec60cd4a70c8e93d72f3d5d6098b39b997f62e02310f199a0c455dd35da2e8e`. Both external transports succeed, and all twelve flux-conservation checks pass. No numerical comparison is flagged outside its preset criterion, but 48 of 60 comparisons are inconclusive and six lack sufficient samples; these low-count runs establish execution, not tight numerical agreement. The three external integration tests also pass with this installation. Earlier ELISA and staged measurements in this document used the previous installation and were not regenerated.
 
 RayPyNG adds a Python supervisor process and imports its dependencies, explaining extra startup time and memory in these short traces. Persistent-worker scan throughput must be measured separately with `--scan-config`; a real one-point RayPyNG scan also passed callbacks, memory admission, and saved-result reload.
 
