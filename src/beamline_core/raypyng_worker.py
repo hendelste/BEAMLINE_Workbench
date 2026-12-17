@@ -1,4 +1,4 @@
-"""Private JSON RPC process isolating blocking calls in RayPyNG 2.0.0a3."""
+"""Private JSON RPC process isolating blocking calls in RayPyNG 2.0.0a4."""
 import contextlib
 import csv
 import io

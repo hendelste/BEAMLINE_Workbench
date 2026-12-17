@@ -40,7 +40,7 @@ class ExternalTracingTests(unittest.TestCase):
             cfg=self.config(d);events=[]
             bundle=run_scan(cfg,event_callback=events.append,engine='raypyng')
             loaded=load_result(save_result(bundle,d))
-            self.assertEqual(loaded['metadata']['backend']['version'],'2.0.0a3')
+            self.assertEqual(loaded['metadata']['backend']['version'],'2.0.0a4')
             np.testing.assert_array_equal(loaded['fields']['beamline_flux'],bundle['fields']['beamline_flux'])
             self.assertTrue(events)
 

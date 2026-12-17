@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import workbench_engine as engine
-from .tracing import require_raypyng
+from .tracing import RAYPYNG_VERSION, require_raypyng
 
 
 class RayPyNGClient(engine._RayBackgroundProtocolClient):
@@ -40,7 +40,7 @@ class RayPyNGClient(engine._RayBackgroundProtocolClient):
             self.close()
             raise
         with engine._ADAPTIVE_LOCK:
-            engine._RAYUI_TRANSPORT_MODES.add('RayPyNG 2.0.0a3 parameter/results API')
+            engine._RAYUI_TRANSPORT_MODES.add(f'RayPyNG {RAYPYNG_VERSION} parameter/results API')
         return self
 
     def _receive(self, method, timeout):

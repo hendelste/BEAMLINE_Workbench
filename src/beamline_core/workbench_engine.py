@@ -2043,7 +2043,8 @@ def result_paths(info: BeamlineInfo, mode: str, config: dict | None = None, *, o
     stem = _safe_stem(Path(info.filename).stem)
     mode_lower = mode.lower()
     if (backend or _TRACE_BACKEND) == 'raypyng':
-        stem += '_raypyng_2.0.0a3'
+        from .tracing import RAYPYNG_VERSION
+        stem += '_raypyng_'+RAYPYNG_VERSION
     settings = _CONFIG if config is None else config
     if settings.get('adaptive_rays',False):
         mode_lower += '_adaptive'

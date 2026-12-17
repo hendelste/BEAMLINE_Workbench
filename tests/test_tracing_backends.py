@@ -24,8 +24,8 @@ class TracingTests(unittest.TestCase):
         with patch.object(tracing.sys,'version_info',(3,12)), patch.object(tracing,'version',side_effect=tracing.PackageNotFoundError):
             with self.assertRaisesRegex(RuntimeError,'beamline-workbench'):
                 tracing.require_raypyng()
-        with patch.object(tracing.sys,'version_info',(3,12)), patch.object(tracing,'version',return_value='1.4.6'):
-            with self.assertRaisesRegex(RuntimeError,'2.0.0a3'):
+        with patch.object(tracing.sys,'version_info',(3,12)), patch.object(tracing,'version',return_value='2.0.0a3'):
+            with self.assertRaisesRegex(RuntimeError,'2.0.0a4'):
                 tracing.require_raypyng()
 
     def test_base_import_does_not_import_optional_or_gui(self):
@@ -36,10 +36,10 @@ class TracingTests(unittest.TestCase):
         cb, preview = lambda event: None, lambda bundle: None
         cfg = api.default_config()
         with patch.object(core,'run_scan',return_value={'metadata':{}}) as execute:
-            with patch.object(tracing,'require_raypyng',return_value='2.0.0a3'):
+            with patch.object(tracing,'require_raypyng',return_value='2.0.0a4'):
                 bundle = api.run_scan(cfg,cb,'cancel',preview,engine='raypyng')
             execute.assert_called_once_with(cfg,event_callback=cb,cancel_file='cancel',preview_callback=preview,engine='raypyng')
-            self.assertEqual(bundle['metadata']['backend']['version'],'2.0.0a3')
+            self.assertEqual(bundle['metadata']['backend']['version'],'2.0.0a4')
         with self.assertRaises(ValueError):
             api.run_scan(cfg,engine='unknown')
 

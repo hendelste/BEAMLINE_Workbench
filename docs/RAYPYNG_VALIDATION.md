@@ -40,3 +40,16 @@ Windows and Linux CI jobs are configured for contracts, packaging, and optional-
 ## Reproduction
 
 See [backend setup and commands](RAYPYNG.md). Raw requests, RML fixtures, logs and NPZ ray arrays remain under `build/raypyng-*`; compact measurements and comparisons are committed in `docs/tracing-results.json`.
+
+## RayPyNG dependency update
+
+The active dependency and runtime version guard now require `raypyng==2.0.0a4`.
+The local release wheel matches the PyPI SHA-256
+`c6649edc52c84d8bab1b93eeb0d5ea0f3189cd79548fc8b9f90d0269ce399449`.
+The published metadata still requires Python 3.12+.
+
+The comparison measurements above were collected with 2.0.0a3 and remain
+labelled with that version. They were not regenerated for this dependency
+update. With 2.0.0a4 installed, all 15 backend contracts, seven packaging
+contracts, and three live RAY-UI integration tests pass. Speed tests were not
+repeated.

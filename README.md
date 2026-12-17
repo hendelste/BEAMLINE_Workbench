@@ -233,6 +233,6 @@ when needed with `python -m build`; remove them with `python tools/clean.py`.
 ### Optional RayPyNG backend
 
 The Python API and headless CLI support `engine="raypyng"` with the pinned
-`raypyng==2.0.0a3` extra on Python 3.12+. RAY-UI is installed separately.
+`raypyng==2.0.0a4` extra on Python 3.12+. RAY-UI is installed separately.
 See [backend setup, API, and comparison commands](docs/RAYPYNG.md).
 The GUI and its default backend remain unchanged.

@@ -5,7 +5,7 @@ import sys
 from importlib.metadata import version, PackageNotFoundError
 import numpy as np
 
-RAYPYNG_VERSION = '2.0.0a3'
+RAYPYNG_VERSION = '2.0.0a4'
 
 
 def require_raypyng():

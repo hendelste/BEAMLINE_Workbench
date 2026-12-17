@@ -6,7 +6,7 @@ Install with Python 3.12 or newer:
 python -m pip install 'beamline-workbench[raypyng]'
 ```
 
-This extra pins `raypyng==2.0.0a3`. Its dependency metadata requires Python
+This extra pins `raypyng==2.0.0a4`. Its dependency metadata requires Python
 3.12 even though its package description mentions 3.10. The base Workbench
 continues to support Python 3.10+. RayPyNG imports only when selected. The
 portable frozen desktop build uses the existing direct client; install the

@@ -71,7 +71,7 @@ Choose any future default backend changes only after reviewing the comparison ev
 
 ## Step 2 implementation status
 
-The optional `raypyng==2.0.0a3` adapter, public backend selection, common
+The optional `raypyng==2.0.0a4` adapter, public backend selection, common
 point-tracing interface, and reproducible comparison commands are implemented
 on `codex/raypyng-backend`. See [setup and API documentation](docs/RAYPYNG.md)
 and the [recorded validation report](docs/RAYPYNG_VALIDATION.md).
