@@ -1,7 +1,7 @@
 """Run from outside the checkout after installing a wheel (no RAY-UI needed)."""
 import json
-import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,8 +25,10 @@ def main():
         assert inspect_rml(config['rml_path'])['source']
         plan = plan_scan(config, engine='internal')
         assert isinstance(plan, dict)
+        installed_command = shutil.which('beamline-workbench')
+        assert installed_command, 'Installed beamline-workbench command is not on PATH'
         for launcher in ([sys.executable, '-m', 'beamline_workbench'],
-                         [str(Path(sys.executable).parent / ('beamline-workbench.exe' if os.name=='nt' else 'beamline-workbench'))]):
+                         [installed_command]):
             subprocess.run([*launcher, '--version'], cwd=folder, check=True)
             subprocess.run([*launcher, '--help'], cwd=folder, check=True, stdout=subprocess.DEVNULL)
         request = folder/'source request.json'
