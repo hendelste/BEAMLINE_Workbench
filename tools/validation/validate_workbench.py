@@ -15,7 +15,7 @@ import numpy as np
 import beamline_workbench as workbench
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / 'beamline_workbench.py'
 DIPOLE = ROOT / 'files' / 'ELISA_LB_SH.rml'
 DCM = ROOT / 'files' / 'EMIL' / 'U17-DCM-CAT.rml'

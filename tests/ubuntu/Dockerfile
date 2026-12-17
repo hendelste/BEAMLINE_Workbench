@@ -14,7 +14,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workbench
-COPY pyproject.toml README.md beamline_workbench.py validate_workbench.py ./
+COPY pyproject.toml README.md beamline_workbench.py ./
+COPY tools/validation/ tools/validation/
 COPY src/ src/
 COPY files/ files/
 COPY tests/ tests/

@@ -20,4 +20,4 @@ fi
 chmod u+x "$launcher"
 
 python -m unittest discover -s tests -v
-xvfb-run -a python -u validate_workbench.py --ray "$launcher" --gui --cooling "$@"
+xvfb-run -a python -u tools/validation/validate_workbench.py --ray "$launcher" --gui --cooling "$@"
