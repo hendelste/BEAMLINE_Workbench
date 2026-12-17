@@ -42,10 +42,10 @@
    <param id="undulatorNumberOfPeriods" auto="F" enabled="T">73</param>
    <param id="undulatorEndCorrectionMagnet" comment="no" enabled="T">0</param>
    <param id="effectiveNumberOfPeriods">73</param>
-   <param id="undulatorMinimalEnergyAt1stHarmonic" unit="eV" auto="F" enabled="T">425</param>
+   <param id="undulatorMinimalEnergyAt1stHarmonic" unit="eV" auto="F" enabled="T">360</param>
    <param id="undulatorHarmonic" enabled="T">3</param>
    <param id="undulatorLength" unit="m">1.46</param>
-   <param id="undulatorMinimalEnergyAtnthHarmonic" unit="eV">1275</param>
+   <param id="undulatorMinimalEnergyAtnthHarmonic" unit="eV">1080</param>
    <param id="undulatorMaximalEnergyAtnthHarmonic" unit="eV">4206.75</param>
    <param id="undulatorMotionMode" comment="harmonic energy" enabled="T">0</param>
    <param id="photonEnergyAtNthHarmonic" unit="eV" enabled="T">3000</param>
