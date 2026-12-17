@@ -1,0 +1,75 @@
+{
+  "commit": "bf005d1a100a3ad47ad263b62d680fa43031b49c",
+  "modules": [
+    "test_desktop_boundary",
+    "test_edge_curve_refinement",
+    "test_energy_precision",
+    "test_gap_tuning",
+    "test_history",
+    "test_misalignment",
+    "test_misalignment_plot",
+    "test_mono_design",
+    "test_rcwa",
+    "test_rml_editing",
+    "test_workbench"
+  ],
+  "baseline_summary": "169 tests, 1 failure, 13 errors, 4 skipped; includes 1 untracked legacy adapter import error",
+  "baseline_issues": [
+    [
+      "ERROR",
+      "test_batch_deduplicates_a_run_and_keeps_unselected_results (test_history.HistoryDeletionTests.test_batch_deduplicates_a_run_and_keeps_unselected_results)"
+    ],
+    [
+      "ERROR",
+      "test_batch_revalidates_all_results_before_deleting (test_history.HistoryDeletionTests.test_batch_revalidates_all_results_before_deleting)"
+    ],
+    [
+      "ERROR",
+      "test_cancel_does_not_remove_any_selected_result (test_history.HistoryDeletionTests.test_cancel_does_not_remove_any_selected_result)"
+    ],
+    [
+      "ERROR",
+      "test_cooling_archive_reopens_fields_and_has_its_own_geometry_history (test_history.HistoryDeletionTests.test_cooling_archive_reopens_fields_and_has_its_own_geometry_history)"
+    ],
+    [
+      "ERROR",
+      "test_deletes_workbench_run_directory_and_keeps_shared_files (test_history.HistoryDeletionTests.test_deletes_workbench_run_directory_and_keeps_shared_files)"
+    ],
+    [
+      "ERROR",
+      "test_does_not_follow_links_inside_a_run (test_history.HistoryDeletionTests.test_does_not_follow_links_inside_a_run)"
+    ],
+    [
+      "ERROR",
+      "test_heatload_deletes_only_requests_identified_by_cache_key (test_history.HistoryDeletionTests.test_heatload_deletes_only_requests_identified_by_cache_key)"
+    ],
+    [
+      "ERROR",
+      "test_measures_available_files_when_a_file_disappears (test_history.HistoryDeletionTests.test_measures_available_files_when_a_file_disappears)"
+    ],
+    [
+      "ERROR",
+      "test_one_confirmation_removes_both_selected_run_directories (test_history.HistoryDeletionTests.test_one_confirmation_removes_both_selected_run_directories)"
+    ],
+    [
+      "ERROR",
+      "test_rejects_an_archive_replaced_after_confirmation (test_history.HistoryDeletionTests.test_rejects_an_archive_replaced_after_confirmation)"
+    ],
+    [
+      "ERROR",
+      "test_shared_folder_only_loses_selected_archive_and_sidecars (test_history.HistoryDeletionTests.test_shared_folder_only_loses_selected_archive_and_sidecars)"
+    ],
+    [
+      "ERROR",
+      "test_sizes_include_new_nested_files_and_skip_unselected_archives (test_history.HistoryDeletionTests.test_sizes_include_new_nested_files_and_skip_unselected_archives)"
+    ],
+    [
+      "ERROR",
+      "test_raypyng_adapter (unittest.loader._FailedTest.test_raypyng_adapter)"
+    ],
+    [
+      "FAIL",
+      "test_linux_launcher_display_and_installer (test_workbench.WorkbenchTests.test_linux_launcher_display_and_installer)"
+    ]
+  ]
+}

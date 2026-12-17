@@ -103,7 +103,7 @@ _HEATLOAD_ARCHIVE = re.compile(r'heatload_([a-f0-9]{20})\.npz')
 
 def _is_link(info):
     return (stat.S_ISLNK(info.st_mode) or
-            getattr(info, 'st_reparse_tag', None) == stat.IO_REPARSE_TAG_MOUNT_POINT)
+            getattr(info, 'st_reparse_tag', None) == getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', -1))
 
 
 def _deletion_stamp(root, path):

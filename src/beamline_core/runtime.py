@@ -6,7 +6,7 @@ import sys
 import threading
 
 
-WORKBENCH_ENTRY = Path(__file__).resolve().parents[1] / 'beamline_workbench.py'
+WORKBENCH_ENTRY = Path(__file__).resolve().parents[1] / 'beamline_workbench' / '__main__.py'
 
 
 class CalculationCancelled(RuntimeError):
@@ -16,7 +16,7 @@ class CalculationCancelled(RuntimeError):
 def workbench_command(script, *arguments):
     if getattr(sys, 'frozen', False):
         return [sys.executable, *arguments]
-    return [sys.executable, '-u', str(Path(script).resolve()), *arguments]
+    return [sys.executable, '-u', '-m', 'beamline_workbench', *arguments]
 
 
 _external_launch_lock = threading.Lock()

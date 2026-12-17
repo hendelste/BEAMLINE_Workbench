@@ -151,7 +151,7 @@ Run the automated tests with the Python interpreter from the Workbench environme
 python -m unittest discover -s tests -v
 ```
 
-The desktop classes live in `workbench_gui.py` and `mono_design_gui.py` under `beamline_core/`. The corresponding `*_engine.py` modules provide the calculations and worker entry points and can be imported without Tk. The source launchers keep their existing command-line options.
+The desktop classes live in `workbench_gui.py` and `mono_design_gui.py` under `src/beamline_core/`. The corresponding `*_engine.py` modules provide the calculations and worker entry points and can be imported without Tk. The source launchers keep their existing command-line options.
 
 To build the portable Windows executable locally, use 64-bit CPython 3.14.7 with Tcl/Tk, install the pinned build dependencies in a virtual environment and run the builder from the repository root.
 
@@ -162,4 +162,50 @@ python tools/windows/build_portable.py
 
 The builder packages the checked-out Git commit. It writes the verified executable to `dist/portable/`.
 
-To check the RAY-UI integration, use [validate_workbench.py](validate_workbench.py) or the [Docker test for Ubuntu 24.04](tests/ubuntu/Dockerfile). The [scattering tables module](beamline_core/atomic_scattering.py) documents the provenance of the embedded optical material data.
+To check the RAY-UI integration, use [validate_workbench.py](validate_workbench.py) or the [Docker test for Ubuntu 24.04](tests/ubuntu/Dockerfile). The [scattering tables module](src/beamline_core/atomic_scattering.py) documents the provenance of the embedded optical material data.
+
+## Python package and backend API
+
+The package supports Python 3.10 or later on macOS, Windows, and Linux. For a
+source checkout, use `python -m pip install -e ".[dev,cooling]"`; omit the extras
+for the standard application. For an existing wheel, use
+`python -m pip install /path/to/beamline_workbench-0.704-py3-none-any.whl`.
+Launch with `beamline-workbench` or `python -m beamline_workbench`.
+The root `beamline_workbench.py` remains a source/Spyder launcher.
+
+Tk is supplied by Python or the operating system, not pip. On macOS use a Python
+installation with Tk support (Homebrew Python may require its matching
+`python-tk` formula). On Windows enable Tcl/Tk in the Python installer. On
+Debian/Ubuntu install `python3-tk`. A graphical desktop is required to open the
+interface; the calculation API and inspection commands work without Tk.
+RAY-UI is installed separately for calculations that use its tracer.
+
+```python
+from beamline_workbench.api import default_config, inspect_rml, plan_scan
+
+config = default_config()
+config["rml_path"] = "/absolute/path/to/beamline.rml"
+config["output_dir"] = "/absolute/path/to/results"
+document = inspect_rml(config["rml_path"])
+workload = plan_scan(config, engine="internal")
+```
+
+The API also exposes `load_config`, `save_config`, `validate_config`,
+`load_result`, `save_result`, and `run_scan`. `run_scan` retains the existing
+RAY-UI scan workflow and its event, preview, and cancellation callbacks; it does
+not select the internal tracer. Concurrent scans require separate processes.
+The existing configuration dictionaries and result bundles are preserved.
+
+Installed examples are copied on desktop launch into the per-user application
+data directory without replacing edited files. Results default to a subfolder
+of that directory. Standard locations are `~/Library/Application Support/BEAMLINE_Workbench`
+on macOS, `%LOCALAPPDATA%/BEAMLINE_Workbench` on Windows, and
+`${XDG_DATA_HOME:-~/.local/share}/BEAMLINE_Workbench` on Linux. Configuration and
+independent caches use the corresponding platform configuration/cache folders.
+Existing legacy settings and explicit saved paths remain valid. The
+`BEAMLINE_WORKBENCH_SETTINGS`, `BEAMLINE_OPTICAL_DATA_DIR`, and
+`BEAMLINE_MONODESIGN_CACHE` overrides remain supported. Portable Windows builds
+retain their existing data directory behavior.
+
+See [backend development plan](BACKEND_PLAN.md) and
+[validation instructions](docs/VALIDATION.md) for numerical regression checks.

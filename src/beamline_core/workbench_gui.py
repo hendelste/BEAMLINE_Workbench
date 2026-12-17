@@ -1840,14 +1840,8 @@ def _workbench_field_label(key):
 
 def _workbench_settings_path():
     """Per-user preferences; explicit override makes desktop tests isolated."""
-    override = os.environ.get('BEAMLINE_WORKBENCH_SETTINGS')
-    if override:
-        return Path(override).expanduser()
-    if os.name == 'nt':
-        directory = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-    else:
-        directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
-    return directory / 'BEAMLINE_Workbench' / 'settings.json'
+    from beamline_core.paths import settings_path
+    return settings_path()
 
 
 def _workbench_cpu_list(values):

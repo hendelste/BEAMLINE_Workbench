@@ -14,8 +14,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workbench
-COPY pyproject.toml beamline_workbench.py validate_workbench.py ./
-COPY beamline_core/ beamline_core/
+COPY pyproject.toml README.md beamline_workbench.py validate_workbench.py ./
+COPY src/ src/
 COPY files/ files/
 COPY tests/ tests/
 RUN python3 -m venv /opt/beamline && /opt/beamline/bin/python -m pip install --no-cache-dir '.[cooling]' \
