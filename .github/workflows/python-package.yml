@@ -29,6 +29,16 @@ jobs:
         run: python benchmarks/run_regressions.py --report build/regressions.json
       - name: Packaging contracts
         run: python -m unittest discover -s tests -p test_packaging.py
+      - name: Tracing backend contracts
+        run: python -m unittest discover -s tests -p test_tracing_backends.py
+      - name: External tracing availability
+        run: python -m unittest discover -s tests -p test_tracing_external.py
+      - name: Install pinned RayPyNG extra
+        if: matrix.python == '3.12'
+        run: python -m pip install -e ".[raypyng]"
+      - name: Verify optional release import
+        if: matrix.python == '3.12'
+        run: python -c "from beamline_core.tracing import require_raypyng; require_raypyng(); from raypyng.runner import RayUIRunner, RayUIAPI"
       - name: Build source distribution and wheel
         run: python -m build
       - name: Install wheel and test outside checkout

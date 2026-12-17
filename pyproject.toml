@@ -18,6 +18,7 @@ classifiers = [
 
 [project.optional-dependencies]
 cooling = ["scikit-fem"]
+raypyng = ["raypyng==2.0.0a3"]
 dev = ["build", "wheel"]
 
 [project.scripts]

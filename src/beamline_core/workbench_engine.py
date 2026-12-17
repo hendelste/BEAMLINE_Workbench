@@ -950,6 +950,17 @@ class _RayBackgroundProtocolClient:
             self.process = None
 
 
+# Selected only inside the existing scan lock; GUI callers keep the direct client.
+_TRACE_BACKEND = 'rayui'
+
+
+def _scan_client(executable, **kwargs):
+    if _TRACE_BACKEND == 'raypyng':
+        from .raypyng_backend import RayPyNGClient
+        return RayPyNGClient(executable, **kwargs)
+    return RayBackgroundClient(executable, **kwargs)
+
+
 class RayBackgroundClient(_RayBackgroundProtocolClient):
     """Use native XML/CSV on Unix rayui -b; retain the dedicated-server API."""
 
@@ -2028,9 +2039,11 @@ def build_grid_points(
 
 
 
-def result_paths(info: BeamlineInfo, mode: str, config: dict | None = None, *, overrides=None) -> tuple[Path, Path, Path]:
+def result_paths(info: BeamlineInfo, mode: str, config: dict | None = None, *, overrides=None, backend=None) -> tuple[Path, Path, Path]:
     stem = _safe_stem(Path(info.filename).stem)
     mode_lower = mode.lower()
+    if (backend or _TRACE_BACKEND) == 'raypyng':
+        stem += '_raypyng_2.0.0a3'
     settings = _CONFIG if config is None else config
     if settings.get('adaptive_rays',False):
         mode_lower += '_adaptive'
@@ -2055,12 +2068,15 @@ def cache_context(
     config=None,
     fingerprints=None,
     overrides=None,
+    backend=None,
 ) -> dict[str, object]:
     settings = _CONFIG if config is None else config
+    from .tracing import backend_identity
     inputs = _RUN_INPUT_FINGERPRINTS if fingerprints is None else fingerprints
     if overrides is None:
         overrides = _pgm_cache_overrides(info.path)
     context = {
+        "backend": backend_identity(backend or _TRACE_BACKEND),
         "cache_schema": CACHE_SCHEMA_VERSION,
         "rml_sha256": inputs.get("rml_sha256") or hashlib.sha256(info.path.read_bytes()).hexdigest(),
         "source": info.source,
@@ -2662,7 +2678,7 @@ def _point_worker(
             raise CalculationCancelled('RAY worker yielding critical RAM before startup.')
         if allow_retirement and retirement_requested():
             raise _UnstartedWorkerRetired()
-        new_client = RayBackgroundClient(RAY_BACKGROUND_EXE, worker_id=worker_id)
+        new_client = _scan_client(RAY_BACKGROUND_EXE, worker_id=worker_id)
         client = new_client
         new_client.memory_lease = memory_lease
         state('loading',requested_rays=load_rays)
@@ -5320,7 +5336,8 @@ def _source_profile_jobs(info, requested_energies=None):
     if not len(energies) or np.any(~np.isfinite(energies)) or np.any(energies <= 0):
         raise ValueError('Source-profile energies must be finite positive values.')
     harmonics = tuple(int(h) for h in UNDULATOR_HARMONICS)
-    context = dict(schema=1,
+    from .tracing import backend_identity
+    context = dict(schema=1, backend=backend_identity(_TRACE_BACKEND),
                    rml_sha256=_RUN_INPUT_FINGERPRINTS.get('rml_sha256') or hashlib.sha256(info.path.read_bytes()).hexdigest(),
                    ray_binary=_RUN_INPUT_FINGERPRINTS.get('ray_binary') or _file_fingerprint(RAY_BACKGROUND_EXE),
                    source=info.source)
@@ -5393,7 +5410,7 @@ def _source_profile_jobs(info, requested_energies=None):
                     raise CalculationCancelled('Source profiling stopped during fallback RAM admission.') from error
                 raise
         with lock:
-            client = RayBackgroundClient(RAY_BACKGROUND_EXE, worker_id=f'Source H{harmonic:02d}', role='Source spectrum')
+            client = _scan_client(RAY_BACKGROUND_EXE, worker_id=f'Source H{harmonic:02d}', role='Source spectrum')
             client.cancel_event = stop
             client.source_profile_fallback_lease = lease
             client.source_profile_fallback_serial = acquired_serial
@@ -5864,7 +5881,7 @@ def _apply_config(cfg):
         if missing:
             _notify('message',message=f'Diode currents unavailable for {missing} (missing or invalid calibration).')
 
-def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
+def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None, *, engine='rayui'):
     """Execute one scan. Call this in an isolated worker process for a responsive GUI.
 
     Completed exact points are checkpointed on cancellation/failure. Scan globals
@@ -5874,11 +5891,17 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
     global _EVENT_CALLBACK,_CANCEL_FILE,CFF_VALUES,_RUN_REFLECTION_SETTINGS,_SOURCE_PROFILE_METADATA
     global _RUN_TRACE_RML_PATH,_RUN_TRACE_RML_PRECONFIGURED,_RUN_NUMERIC_PARAMETER_IO
     global _RUN_PGM_CONTROLS,_RUN_PGM_PARAMETER_SETTINGS,_RUN_PGM_CACHE_SETTINGS
-    global _RUN_PREVIEW_CALLBACK,_RUN_EXECUTION_SESSION
+    global _RUN_PREVIEW_CALLBACK,_RUN_EXECUTION_SESSION,_TRACE_BACKEND
+    if engine not in ('rayui','raypyng'):
+        raise ValueError('Native scan engine must be rayui or raypyng.')
+    if engine == 'raypyng':
+        from .tracing import require_raypyng
+        require_raypyng()
     if preview_callback is not None and not callable(preview_callback):
         raise TypeError('preview_callback must be callable or None.')
     cfg=validate_config(config,require_files=True)
     if not _RUN_LOCK.acquire(blocking=False): raise RuntimeError('Another scan is running in this interpreter. Use separate worker processes.')
+    _TRACE_BACKEND=engine
     _EVENT_CALLBACK=event_callback; _CANCEL_FILE=Path(cancel_file) if cancel_file else None
     _RUN_TRACE_RML_PATH=None; _RUN_TRACE_RML_PRECONFIGURED=False
     _RUN_NUMERIC_PARAMETER_IO=dict(reads=0,writes=0,skips=0,fallbacks=0)
@@ -6100,6 +6123,7 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
             _RUN_PGM_CONTROLS=None; _RUN_PGM_PARAMETER_SETTINGS=None; _RUN_PGM_CACHE_SETTINGS=None
             _RUN_PREVIEW_CALLBACK=None
             _RUN_EXECUTION_SESSION=None
+            _TRACE_BACKEND='rayui'
             _EVENT_CALLBACK=None; _CANCEL_FILE=None; _RUN_REFLECTION_SETTINGS={}; _RUN_LOCK.release()
 
 
@@ -21728,7 +21752,9 @@ def _native_xy_raw(ray, element, folder, binary):
         return np.concatenate(blocks) if blocks else np.empty((0,4))
 
 
-def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=True):
+def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=True, timings=None):
+    timing = {} if timings is None else timings
+    tick = time.perf_counter()
     _require_native_resonance(document, cfg)
     original = Path(cfg['rml_path'])
     source = document['source']['name']
@@ -21741,7 +21767,12 @@ def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=T
     settings = [*controls['parameter_settings'], *(band if common_band else [])]
     with _prepared_trace_rml(original, 1, reflection, settings) as prepared:
         with _traced_alias_input(prepared) as (aliased, aliases), tempfile.TemporaryDirectory() as directory:
-            with _SideViewRayClient(RAY_BACKGROUND_EXE, worker_id='Experiment') as ray:
+            timing['preparation'] = time.perf_counter()-tick
+            tick = time.perf_counter()
+            factory = _scan_client if _TRACE_BACKEND == 'raypyng' else _SideViewRayClient
+            with factory(RAY_BACKGROUND_EXE, worker_id='Experiment') as ray:
+                timing['startup'] = time.perf_counter()-tick
+                tick = time.perf_counter()
                 ray.load(aliased)
                 if Path(prepared) == original:
                     for name, value in reflection.items():
@@ -21757,15 +21788,22 @@ def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=T
                     ray.setparam_numeric_if_needed(aliases[controls['grating_name']], 'cFactor', cff)
                 ray.setparam_numeric_if_needed(src,'numberRays',cfg['rays_per_point'])
                 _verify_source_energy(ray,src,'undulator' if harmonic else 'dipole',energy)
+                timing['preparation'] += time.perf_counter()-tick
+                tick = time.perf_counter()
                 ray.trace()
+                timing['tracing'] = time.perf_counter()-tick
+                tick = time.perf_counter()
                 source_flux = result_value(parse_result_pairs(ray.results(src)),src,'flux')
                 target_flux = result_value(parse_result_pairs(ray.results(dest)),dest,'flux')
                 hits = _native_xy_raw(ray, dest, Path(directory), binary)
+                timing['export'] = time.perf_counter()-tick
+                tick = time.perf_counter()
                 hits = hits[np.isfinite(hits).all(axis=1) & (hits[:,3] > 0)]
                 if common_band and np.any(np.abs(hits[:,2]/energy-1) > .000501):
                     raise ValueError('Native ray energies exceed the requested 0.1% full source band.')
                 if not math.isclose(float(hits[:,3].sum()),target_flux,rel_tol=2.e-4,abs_tol=1.e-14):
                     raise ValueError('Native experiment ray weights disagree with native flux.')
+                timing['analysis'] = time.perf_counter()-tick
     return hits, source_flux
 
 
@@ -22186,7 +22224,7 @@ def _internal_sample_batches(document, cfg, energy, cff, harmonic, experiment, c
         capture = {'observe': element_footprints.observer(size)} if element_footprints is not None else {}
         hit, source, group = _internal_point(
             document, dict(cfg, rays_per_point=size), energy, cff, harmonic, experiment,
-            cancel, lambda *args: cancel(), statistics=True, scramble=pass_index + 8*part, **capture)
+            cancel, lambda *args: cancel(), statistics=True, scramble=pass_index + 8*part + 1024*cfg.get('_trace_replicate',0), **capture)
         yield size, hit, source, group
         remaining -= size
         part += 1
@@ -22668,7 +22706,8 @@ def _scan_gap_identity(config):
 def _internal_cache_scope(meta):
     controls = meta['effective_controls']
     cfg = meta['config']
-    identity = [_INTERNAL_POINT_MODEL, meta['beamline']['rml_sha256'], meta['optics_mode'],
+    from .tracing import backend_identity
+    identity = [backend_identity('internal'), _INTERNAL_POINT_MODEL, meta['beamline']['rml_sha256'], meta['optics_mode'],
                 meta['source_band'], controls['effective'], controls['grating_name'], controls['exit_slit_name'],
                 [cfg.get(k) for k in ('current_mA','front_width_mm','front_height_mm')]]
     identity.extend((_scan_gap_identity(cfg), meta.get('footprint_element')))
@@ -22736,7 +22775,7 @@ def _preflight_internal_rows(cfg, document, database):
                 continue
 
 
-def scan_preflight(config, engine):
+def scan_preflight(config, engine, *, backend='rayui'):
     """Estimate work and inspect compatible cached positions without starting RAY."""
     if engine not in (_SCAN_RAY, _SCAN_INTERNAL):
         raise ValueError('Choose RayUI or Internal for a scan plan.')
@@ -22759,10 +22798,10 @@ def scan_preflight(config, engine):
         info = inspect_beamline(rml)
         grating = None if dcm else inspect_grating(rml)
         overrides = _native_scan_controls(document,cfg)['cache_overrides']
-        path, _, _ = result_paths(info,cfg['mode'],cfg,overrides=overrides)
+        path, _, _ = result_paths(info,cfg['mode'],cfg,overrides=overrides,backend=backend)
         _, diodes = _read_optional_diodes(cfg['diode_dir'])
         context = cache_context(info,grating,cfg['rays_per_point'],config=cfg,
-            fingerprints=dict(rml_sha256=document['rml_sha256'],diodes=diodes),overrides=overrides)
+            fingerprints=dict(rml_sha256=document['rml_sha256'],diodes=diodes),overrides=overrides,backend=backend)
         values, _ = _read_scan_cache(path,context)
         policy = _adaptive_policy(cfg) if cfg['adaptive_rays'] else None
         rows = ((value.point.job.energy_eV, None if dcm else value.point.cff, value.point.job.harmonic)
@@ -24068,7 +24107,8 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
     legacy = legacy and mode == ON_AXIS
     model = (_CENTRAL_CONE_SOURCE_PROFILE_MODEL if central_cone else
              _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL if legacy else _INTERNAL_SOURCE_PROFILE_MODEL)
-    context = dict(schema=1, model=model,
+    from .tracing import backend_identity
+    context = dict(schema=1, model=model, backend=backend_identity('internal'),
                    rml_sha256=document.get('rml_sha256'), harmonics=harmonics,
                    sample_count=sample_count, source=source)
     if mode != ON_AXIS:

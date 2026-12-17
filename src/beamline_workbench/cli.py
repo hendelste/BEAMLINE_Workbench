@@ -67,10 +67,12 @@ def main(argv=None):
     parser.add_argument('--rml', metavar='RML', help='RAY beamline file (.rml)')
     parser.add_argument('--ray', metavar='LAUNCHER', help='Windows: rayui-background.exe; Linux: rayui-background or native rayui.sh / rayui (-b)')
     parser.add_argument('--output', metavar='DIR', help='Results and cache folder')
+    parser.add_argument('--engine', choices=('rayui','internal','raypyng'), default='rayui',
+                        help='Tracing backend for --headless; GUI defaults are unchanged')
     parser.add_argument('--headless', action='store_true', help='Run the scan without the desktop interface')
     parser.add_argument('--inspect', metavar='RML', help='Print all RML parameters as JSON; no RAY installation needed')
     primary = parser.add_mutually_exclusive_group()
-    primary.add_argument('--plan', choices=('rayui','internal'),
+    primary.add_argument('--plan', choices=('rayui','internal','raypyng'),
                          help='Print scan workload and compatible cache positions without tracing')
     primary.add_argument('--check-ray', metavar='LAUNCHER',
                          help='Check the RAY-UI launcher and report its background transport')
@@ -123,18 +125,19 @@ def main(argv=None):
             config[key] = option
     if args.plan:
         try:
-            engine = _SCAN_RAY if args.plan=='rayui' else _SCAN_INTERNAL
-            print(json.dumps(scan_preflight(config,engine),ensure_ascii=False,indent=2))
+            from .api import plan_scan
+            print(json.dumps(plan_scan(config,engine=args.plan),ensure_ascii=False,indent=2))
             return 0
-        except (OSError, ValueError, ImportError, ET.ParseError) as error:
+        except (OSError, ValueError, RuntimeError, ImportError, ET.ParseError) as error:
             print(f'Error: {error}',file=sys.stderr)
             return 1
     if args.headless:
         try:
-            config = validate_config(config, require_files=True)
+            config = validate_config(config, require_files=args.engine != 'internal')
             input_path = resolve_rml_path(config['rml_path'])
             input_rml = input_path.read_bytes()
-            bundle = run_scan(config, event_callback=_worker_event)
+            from .api import run_scan as public_run_scan
+            bundle = public_run_scan(config, event_callback=_worker_event, engine=args.engine)
             attach_result_rml(bundle['metadata'],input_path,input_rml)
             path = save_result(bundle, config['output_dir'])
             print(f'Result: {path}')

@@ -68,3 +68,17 @@ Add an optional GraxPy adapter alongside Workbench's internal grating efficiency
 Record software versions, input files, physical assumptions, numerical settings, hardware, process/thread counts, random seeds where supported, and cache conditions. Retain machine-readable results and scripts so comparisons can be repeated. Use identical input rays where supported; otherwise compare matched source distributions with statistical uncertainties. Agreement between implementations alone does not establish accuracy.
 
 Choose any future default backend changes only after reviewing the comparison evidence. No backend replacement or numerical model change is implied by packaging the application.
+
+## Step 2 implementation status
+
+The optional `raypyng==2.0.0a3` adapter, public backend selection, common
+point-tracing interface, and reproducible comparison commands are implemented
+on `codex/raypyng-backend`. See [setup and API documentation](docs/RAYPYNG.md)
+and the [recorded validation report](docs/RAYPYNG_VALIDATION.md).
+
+The original numerical references remain unchanged. Live macOS RAY-UI checks
+pass, including scan/result round trips and timeout cleanup. Full scientific
+validation remains open: the installed RAY-UI cannot run the ENERGIZE undulator
+parameter workflow; Windows/Linux external runs, tighter confidence bounds,
+focus/dispersion sweeps and accuracy-matched scan throughput remain outstanding.
+This status does not authorize changing the default backend.
