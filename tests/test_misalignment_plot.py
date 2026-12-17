@@ -186,6 +186,26 @@ class MisalignmentPlotTests(unittest.TestCase):
         self.assertTrue(all(not artist.get_visible() for artist in plot.clipped))
         self.assertTrue(all(not axis.get_title(loc='right') for axis in plot.axes))
 
+    def test_metrics_stay_readable_in_shallow_windows(self):
+        panel = PlotPanel()
+        plot = MisalignmentPlot(panel, dict(canvas='white', ink='black', grid='lightgray', muted='black'))
+        ref = dict(spot_x=40., spot_y=60., resolution=8000., flux=1.e12)
+        plot.update(ref, ref, ref, ref)
+        panel.figure.set_size_inches(8., 1.9)
+        ResizeEvent('resize_event', panel.canvas)._process()
+        plot.update(ref, dict(ref, spot_x=42.), None, None)
+        panel.canvas.draw()
+        self.assertIn('42.00', plot.summary[1][2].get_text())
+        self.assertEqual('—', plot.summary[1][3].get_text())
+        self.assertTrue(plot.summary[1][2].get_visible())
+        plot.clear()
+        self.assertFalse(any(t.get_visible() for t in panel.figure.texts))
+        panel.figure.set_size_inches(9., 5.)
+        ResizeEvent('resize_event', panel.canvas)._process()
+        plot.update(ref, ref, ref, ref)
+        self.assertTrue(all(axis.get_visible() for axis in panel.figure.axes))
+        self.assertFalse(any(t.get_visible() for t in panel.figure.texts))
+
     def test_edit_reuses_artists_and_export_contains_the_bars(self):
         panel = PlotPanel()
         plot = MisalignmentPlot(panel, dict(canvas='white', ink='black', grid='lightgray', muted='black'))

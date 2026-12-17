@@ -6,6 +6,8 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .widths import _point_width
+
 
 FIELDS = ('translationXerror', 'translationYerror', 'translationZerror',
           'rotationXerror', 'rotationYerror', 'rotationZerror', 'slopeErrorSag', 'slopeErrorMer')
@@ -61,6 +63,12 @@ def metrics(x, y, energies, weights, energy, *, dispersive, footprint=False, inc
         result['footprint'] = np.column_stack((x, y, weights))
     if incident is not None:
         result['incident_footprint'] = incident
+    # Keep the original display and metrics. The alternate readout uses
+    # the same weighted histogram and sample threshold as Trace point.
+    width = _point_width(energies, weights) if dispersive else math.nan
+    result['histogram'] = dict(spot_x=1000.*_point_width(x, weights),
+                               spot_y=1000.*_point_width(y, weights),
+                               resolution=energy/width if width > 0 else math.nan)
     if effective < 25.:
         return result
     values = np.column_stack((x, y, energies))

@@ -250,7 +250,7 @@ def _plot_angle_limits(ax, energies, c_values, data, p: SX700Parameters,
             cs,
             fmt={level: label},
             inline=True,
-            fontsize=7,
+            fontsize=9,
         )
 
         limit_handles.append(
@@ -293,8 +293,8 @@ def _plot_angle_limits(ax, energies, c_values, data, p: SX700Parameters,
             handles=limit_handles,
             title="Mechanical angle limits",
             loc="lower left",
-            fontsize=7,
-            title_fontsize=7,
+            fontsize=9,
+            title_fontsize=9,
             framealpha=0.90,
         )
 
@@ -367,7 +367,7 @@ def _plot_critical_distance(ax, energies, c_values, data,
     depth = distance_transform_edt(np.pad(inside,1),sampling=(1.,.55))[1:-1,1:-1]
     i,j = np.unravel_index(depth.argmax(),depth.shape)
     if depth[i,j]>=4.5:
-        ax.text(e[j],c[i],"Collision", ha="center",va="center",fontsize=8,zorder=12,
+        ax.text(e[j],c[i],"Collision", ha="center",va="center",fontsize=9,zorder=12,
                 bbox=dict(boxstyle="round,pad=.25",facecolor="white",edgecolor="0.6",alpha=.92))
         return None
     return Line2D(
@@ -603,7 +603,7 @@ def _plot_map_on_axis(
             transform=ax.transAxes,
             ha="right",
             va="top",
-            fontsize=8,
+            fontsize=9,
             bbox=dict(
                 boxstyle="round,pad=0.25",
                 facecolor="white",
@@ -615,10 +615,10 @@ def _plot_map_on_axis(
 
     cbar.set_label(
         cbar_label,
-        fontsize=8,
+        fontsize=9,
     )
     cbar.ax.tick_params(
-        labelsize=7,
+        labelsize=9,
     )
 
     if blackout_angle_cut:
@@ -664,7 +664,7 @@ def _plot_map_on_axis(
     if distance_handle is not None:
         legend_handles.append(distance_handle)
     if legend_handles:
-        ax.legend(handles=legend_handles, loc="lower left", fontsize=7, framealpha=0.90)
+        ax.legend(handles=legend_handles, loc="lower left", fontsize=9, framealpha=0.90)
 
 
     ax.set_xlabel(
@@ -689,7 +689,7 @@ def _plot_map_on_axis(
     )
 
     ax.tick_params(
-        labelsize=8,
+        labelsize=9,
     )
 
     return mesh, cbar
@@ -710,7 +710,7 @@ def _draw_dashboard_legend_panel(ax, p: SX700Parameters):
         0.02, 0.99, sx_text,
         transform=ax.transAxes,
         ha="left", va="top",
-        fontsize=6.45, family="monospace", linespacing=1.08,
+        fontsize=8.5, family="monospace", linespacing=1.08,
         bbox=dict(boxstyle="round,pad=0.35", facecolor="white",
                   edgecolor="0.65", alpha=0.96),
     )
@@ -718,7 +718,7 @@ def _draw_dashboard_legend_panel(ax, p: SX700Parameters):
         0.02, 0.45, optics_text,
         transform=ax.transAxes,
         ha="left", va="top",
-        fontsize=6.45, family="monospace", linespacing=1.08,
+        fontsize=8.5, family="monospace", linespacing=1.08,
         bbox=dict(boxstyle="round,pad=0.35", facecolor="white",
                   edgecolor="0.65", alpha=0.96),
     )
@@ -894,7 +894,7 @@ def _draw_side_view_on_axis(ax, energy_eV, c, p: SX700Parameters,
         transform=ax.transAxes,
         va="top",
         ha="left",
-        fontsize=8,
+        fontsize=9,
         bbox=dict(
             boxstyle="round,pad=0.35",
             facecolor="white",
@@ -922,7 +922,7 @@ def _draw_side_view_on_axis(ax, energy_eV, c, p: SX700Parameters,
     )
     ax.legend(
         loc="best",
-        fontsize=7,
+        fontsize=9,
     )
 
     y_values = np.array([
@@ -1437,7 +1437,7 @@ class ToolTip:
         tip.withdraw()
         wrap = max(160, min(390, bounds[2]-bounds[0]-48))
         tk.Label(tip, text=self.text, justify="left", wraplength=wrap, padx=12, pady=10,
-                 background="#15283e", foreground="white", font=("Segoe UI", 9)).pack()
+                 background="#15283e", foreground="white", font="TkDefaultFont").pack()
         tip.update_idletasks()
         x, y = _tooltip_position(px, py, tip.winfo_reqwidth(), tip.winfo_reqheight(), bounds)
         # The explicit '+' also handles absolute coordinates on a monitor to
@@ -1594,7 +1594,7 @@ def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, sca
         colorbar.ax.minorticks_off()
     if note:
         ax.text(0.99, 0.02, note, transform=ax.transAxes, ha="right", va="bottom",
-                fontsize=8, zorder=12,
+                fontsize=9, zorder=12,
                 bbox=dict(facecolor="white", edgecolor="0.65", alpha=0.93, boxstyle="round,pad=0.3"))
     _add_white_grid(ax)
     return note
@@ -1675,7 +1675,7 @@ class LiveSideViewArtists:
                              fontsize=12, color="#a51e2c", wrap=True)
         self.footnote = ax.text(.015, .018,
                                 "Geometry only | uniform beam | active apertures | 2D surfaces; no holders",
-                                transform=ax.transAxes, fontsize=8, color="#65788a", zorder=9,
+                                transform=ax.transAxes, fontsize=9, color="#65788a", zorder=9,
                                 bbox=dict(facecolor="white", edgecolor="none", alpha=.9, pad=3))
         handles = [self.mirror, self.grating,
                    Line2D([], [], color="#16875d", label="Accepted ray / beam"),
@@ -1685,7 +1685,7 @@ class LiveSideViewArtists:
                    Line2D([], [], color="#eb831c", marker="+", linestyle="None", label="Mirror axis")]
         self.legend_handles = handles
         self._legend_columns = 2
-        self.legend = ax.legend(handles=handles, loc="lower right", fontsize=8, framealpha=.96, ncol=2)
+        self.legend = ax.legend(handles=handles, loc="lower right", fontsize=9, framealpha=.96, ncol=2)
         ax.set_xlabel("x [mm]")
         ax.set_ylabel("y [mm]")
         ax.set_xscale("linear")
@@ -1829,7 +1829,7 @@ class LiveSideViewArtists:
                 self.title.set_position((0., 1.))
                 self.info.set_position((.008, 1.-text_offset/header_height))
                 self.alert.set_position((.992, 1.-text_offset/header_height))
-            self.ax.tick_params(labelsize=8)
+            self.ax.tick_params(labelsize=9)
             self.ax.xaxis.label.set_size(9)
             self.ax.yaxis.label.set_size(9)
             legend_font = 6.6 if self.small else 7.6
@@ -2095,9 +2095,9 @@ class PlotPane(ttk.Frame if ttk is not None else object):
             axis.title.set_fontsize(12*scale)
             axis.xaxis.label.set_fontsize(10*scale)
             axis.yaxis.label.set_fontsize(10*scale)
-            axis.tick_params(labelsize=8*scale)
+            axis.tick_params(labelsize=9*scale)
             colorbar.ax.yaxis.label.set_fontsize(8*scale)
-            colorbar.ax.tick_params(labelsize=7*scale)
+            colorbar.ax.tick_params(labelsize=9*scale)
 
     def placeholder(self):
         self.live_sideview = None
@@ -2228,11 +2228,11 @@ class PlotPane(ttk.Frame if ttk is not None else object):
                 if ax.get_legend() is not None:
                     ax.get_legend().remove()
                 if self.compact:
-                    ax.legend(handles, labels, loc="lower right", fontsize=6,
+                    ax.legend(handles, labels, loc="lower right", fontsize=9,
                               ncol=2, framealpha=.90, borderpad=.35,
                               labelspacing=.35, columnspacing=.8, handlelength=1.7)
                 else:
-                    ax.legend(handles, labels, loc="lower right", fontsize=8)
+                    ax.legend(handles, labels, loc="lower right", fontsize=9)
             except ValueError as exc:
                 ax.text(.5,.5,str(exc),ha="center",va="center",transform=ax.transAxes,wrap=True)
                 ax.set_title("Side view - no physical solution")
@@ -2274,7 +2274,7 @@ class PlotPane(ttk.Frame if ttk is not None else object):
         ax.format_coord = lambda x, y, idx=index: format_map_coordinates(self.result, idx, x, y)
         if self.compact:
             ax.set_ylabel(r"$c$", fontsize=9)
-            ax.set_xlabel("Photon energy [eV]", fontsize=8)
+            ax.set_xlabel("Photon energy [eV]", fontsize=9)
         self.axes_map[ax] = index
 
 
@@ -2666,19 +2666,18 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
         compact=10 < height < 290
         # A tiny high-DPI canvas needs a shorter title and smaller decorations;
         # the density remains explicitly available in the status and export.
-        factor=max(1.0,self.figure.dpi/100.0) if compact else 1.0
         for ax in self.axes:
-            ax.tick_params(axis="both",labelsize=(7.5/factor if compact else 9))
-            ax.yaxis.label.set_fontsize(8/factor if compact else 10)
-            ax.xaxis.label.set_fontsize(8/factor if compact else 10)
-            ax.xaxis.get_offset_text().set_fontsize(7/factor if compact else 9)
-            ax.yaxis.get_offset_text().set_fontsize(7/factor if compact else 9)
+            ax.tick_params(axis="both",labelsize=(8.5 if compact else 9))
+            ax.yaxis.label.set_fontsize(9 if compact else 10)
+            ax.xaxis.label.set_fontsize(9 if compact else 10)
+            ax.xaxis.get_offset_text().set_fontsize(8.5 if compact else 9)
+            ax.yaxis.get_offset_text().set_fontsize(8.5 if compact else 9)
         title=(f"{self.data['material']} | Optical constants" if compact else
                f"{self.data['material']} | Optical constants\nDensity = {self.data['density_g_cm3']:g} g/cm3")
-        self.axes[0].set_title(title,fontsize=9/factor if compact else 11,pad=5 if compact else 10)
+        self.axes[0].set_title(title,fontsize=10 if compact else 11,pad=5 if compact else 10)
         legend=self.axes[0].get_legend()
         if legend:
-            for text in legend.get_texts():text.set_fontsize(7/factor if compact else 9)
+            for text in legend.get_texts():text.set_fontsize(8.5 if compact else 9)
 
     def _hover(self,event):
         if self.axes is None or event.inaxes not in self.axes:return
@@ -3085,9 +3084,9 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
 
     def _adapt_layout(self):
         compact = self.figure.bbox.height < 280 * self.figure.dpi/100.
-        self.ax.tick_params(labelsize=7.5 if compact else 9)
-        self.ax.xaxis.label.set_fontsize(8 if compact else 10)
-        self.ax.yaxis.label.set_fontsize(8 if compact else 10)
+        self.ax.tick_params(labelsize=8.5 if compact else 9)
+        self.ax.xaxis.label.set_fontsize(9 if compact else 10)
+        self.ax.yaxis.label.set_fontsize(9 if compact else 10)
         self.ax.title.set_fontsize(9 if compact else 11)
         self.empty.set_fontsize(8 if compact else 11)
 
@@ -3241,10 +3240,10 @@ class SX700App:
             style.configure(".", font="TkDefaultFont", foreground=self.INK, background=self.BG)
         style.configure("Mono.Card.TFrame", background="white")
         style.configure("Mono.Card.TLabel", background="white", foreground=self.INK)
-        style.configure("Mono.Muted.TLabel", background="white", foreground=self.MUTED, font=(font,9))
+        style.configure("Mono.Muted.TLabel", background="white", foreground=self.MUTED, font="TkDefaultFont")
         style.configure("Mono.Section.TLabel", background="white", foreground=self.BLUE, font=(font,10,"bold"))
         style.configure("Mono.TNotebook", background=self.BG, borderwidth=0)
-        style.configure("Mono.TNotebook.Tab", padding=(9,7), font=(font,9))
+        style.configure("Mono.TNotebook.Tab", padding=(9,7), font="TkDefaultFont")
         style.map("Mono.TNotebook.Tab", background=[("selected","white")], foreground=[("selected",self.BLUE)])
         style.configure("Mono.TEntry", fieldbackground="white", padding=5, bordercolor="#d6dfe8")
         style.configure("Mono.TCombobox", padding=4)
@@ -3263,7 +3262,7 @@ class SX700App:
         style.configure("Mono.Preview.TButton", padding=(8,4))
         style.configure("Mono.Compact.Preview.TEntry", padding=(4,1))
         style.configure("Mono.Compact.Preview.TButton", padding=(6,2))
-        style.configure("Mono.Help.TButton", padding=(2,1), font=(font,9,"bold"), foreground=self.BLUE)
+        style.configure("Mono.Help.TButton", padding=(2,1), font=(font,10,"bold"), foreground=self.BLUE)
         style.configure("Mono.Calc.TButton", background=self.BLUE, foreground="white", padding=(14,11),
                         font=(font,11,"bold"), borderwidth=0)
         style.map("Mono.Calc.TButton", background=[("disabled","#92aac1"),("active","#13578f")],
@@ -3271,7 +3270,11 @@ class SX700App:
         style.configure("Mono.Stop.TButton", foreground="#a12c32", padding=(13,11))
         style.configure("Mono.Thin.Horizontal.TProgressbar", troughcolor="#e3eaf1", background=self.BLUE,
                         borderwidth=0, thickness=7)
-        style.configure("Mono.Treeview", rowheight=32, font=(font,10), fieldbackground="white", background="white")
+        style.configure("Mono.Treeview", font="TkDefaultFont", fieldbackground="white", background="white")
+        if not self.embedded:
+            import tkinter.font as tkfont
+            spacing = tkfont.nametofont('TkDefaultFont', root=self.root).metrics('linespace')
+            style.configure("Mono.Treeview", rowheight=spacing+round(self.root.winfo_fpixels('5p')))
         style.configure("Mono.Treeview.Heading", font=(font,10,"bold"), background="#e8eef5", padding=7)
 
     def _use_pane_styles(self,parent):
@@ -3295,8 +3298,8 @@ class SX700App:
                   bordercolor=[('focus','#246243'),('selected','#8aac95')])
         style.configure('OpticPath.TLabel', background=self.workbench.BG)
         style.configure('OpticPath.Caption.TLabel', background=self.workbench.BG,
-                        foreground='#4c6154', font=(self.ui_font,9))
-        style.configure('Inspector.Compact.TButton', anchor='w', font=(self.ui_font,9),
+                        foreground='#4c6154', font="TkDefaultFont")
+        style.configure('Inspector.Compact.TButton', anchor='w', font="TkDefaultFont",
                         padding=(5,4))
         workspace = ttk.Frame(self.root, style='Design.Surface.TFrame', padding=(14,9,14,7))
         workspace.pack(fill='both', expand=True)
@@ -3388,7 +3391,7 @@ class SX700App:
     def _size_workbench_form(self):
         width = self.main_paned.winfo_width()
         if width > 1 and not getattr(self,'_form_sized',False):
-            inspector_width = min(round(self.root.winfo_fpixels('1i') * 2.15), width * 3 // 10)
+            inspector_width = min(round(self.root.winfo_fpixels('1i') * 2.65), width * 3 // 10)
             self.main_paned.sashpos(0, inspector_width)
             self._form_sized = True
 
@@ -3562,7 +3565,7 @@ class SX700App:
         # Reserve the footer BEFORE the expanding pane; otherwise Tk can
         # allocate the last few pixels to it and clip the coordinate readout.
         bottom.pack(side="bottom",fill="x",before=paned)
-        self.hover_label=ttk.Label(bottom,textvariable=self.hover_text,font=(self.ui_font,9),foreground=self.MUTED,
+        self.hover_label=ttk.Label(bottom,textvariable=self.hover_text,font="TkDefaultFont",foreground=self.MUTED,
                                   wraplength=1120,justify="left")
         self.hover_label.pack(side="left",fill="x",expand=True)
         bottom.bind("<Configure>",lambda event:self.hover_label.configure(wraplength=max(300,event.width-34)),add="+")
@@ -3581,7 +3584,7 @@ class SX700App:
             entry = ttk.Entry(dims,textvariable=variable,width=7,state='disabled')
             entry.grid(row=1,column=column,sticky='ew',padx=(0,5))
             self._incident_aperture_entries.append(entry)
-            tip = ('Full clear entrance opening. Shared with Energy Plots, Heatload and Broadband. '
+            tip = ('Full clear entrance opening. Shared with Performance, Heatload and Broadband. '
                    'Blank uses the RML opening. Zero closes the aperture.')
             ToolTip(label,tip)
             ToolTip(entry,tip)
@@ -3899,7 +3902,7 @@ class SX700App:
                 self.metric_cards.append(card)
                 card.grid(row=0,column=index,sticky="nsew",padx=4)
                 self.metrics_frame.columnconfigure(index,weight=1)
-                tk.Label(card,text=label,bg="#f3f6fa",fg=self.MUTED,font=(self.ui_font,9,"bold")).pack(anchor="w")
+                tk.Label(card,text=label,bg="#f3f6fa",fg=self.MUTED,font=(self.ui_font,10,"bold")).pack(anchor="w")
                 value=tk.StringVar(value="--")
                 self.metric_values[key]=value
                 value_label=tk.Label(card,textvariable=value,bg="#f3f6fa",fg=self.INK,font=(self.ui_font,19,"bold"))
@@ -4117,7 +4120,7 @@ class SX700App:
         ToolTip(self.side_fit_button,"Fit the current physical optics and incident beam. Subsequent motion preserves this view while Lock view is checked.")
         ToolTip(self.side_range_button,"Fit the full energy and c range of the live preview. Pan and zoom are also available in the Matplotlib toolbar.")
         self.side_status=tk.Label(self.side_controls,text="Geometry preview is available before Calc.",anchor="w",justify="left",
-                                   bg="#f1f6fb",fg="#365571",padx=8,pady=5,font=(self.ui_font,9),wraplength=850)
+                                   bg="#f1f6fb",fg="#365571",padx=8,pady=5,font="TkDefaultFont",wraplength=850)
         self.side_status.grid(row=4,column=0,columnspan=7,sticky="ew")
         self.side_controls.bind("<Configure>",lambda event:self.side_status.configure(wraplength=max(300,event.width-32)),add="+")
 
@@ -4340,8 +4343,8 @@ class SX700App:
         if width < 100:
             return
         labels = [self.output_tabs.tab(t,"text") for t in self.output_tabs.tabs()]
-        selected = (7,2)
-        for size, padding in ((9,9),(9,4),(8,4),(8,2),(7,2)):
+        selected = (9,2)
+        for size, padding in ((10,9),(10,4),(10,2),(9,2)):
             font = tkfont.Font(root=self.root, family=self.ui_font, size=size)
             required = sum(font.measure(label)+2*padding+8 for label in labels)+12
             if required <= width:
@@ -5427,7 +5430,7 @@ class SX700App:
         canvas._update_device_pixel_ratio()
         fit_tk_canvas_to_widget(canvas)
         width,height = canvas.get_width_height()
-        size = min(10.,max(6.,min(width/46.,height/18.)))
+        size = 9 if width < 460 or height < 180 else 10
         figure = self.incident_figure
         if (title := figure.get_suptitle()):
             figure.suptitle(title,fontsize=size)

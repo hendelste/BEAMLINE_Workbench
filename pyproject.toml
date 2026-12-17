@@ -30,5 +30,5 @@ where = ["src"]
 version = {attr = "beamline_core._version.APP_VERSION"}
 
 [tool.setuptools.package-data]
-beamline_core = ["assets/*.ico", "assets/*.png"]
+beamline_core = ["assets/*.ico", "assets/*.png", "assets/diodes.npz"]
 beamline_workbench = ["resources/files/*", "resources/files/EMIL/*"]

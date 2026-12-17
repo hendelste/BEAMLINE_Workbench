@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .json_io import _atomic_json
-from .gap_tuning import CUSTOM, LEGACY_PRESETS, ON_AXIS, PEAK, PRESETS, REMOVED_BLUE_80, custom_offset
+from .gap_tuning import CUSTOM, LEGACY_PRESETS, ON_AXIS, PRESETS, REMOVED_BLUE_80, custom_offset
 from .ray_paths import default_ray_launcher, resolve_rayui_executable
 from .version import BASE_DIR, PORTABLE, SCRIPT_VERSION
 
@@ -34,14 +34,14 @@ _setting('ray_executable', 'rayui-background', 'Files', 'path', default_ray_laun
          'Windows: select rayui-background.exe. Linux: select rayui-background or the native rayui.sh launcher. Native rayui.sh is started with -b. The installed build is checked for the native parameter/results API; older builds use RAY-computed RML snapshots and CSV exports. The Linux build must support the source and optical-element types in your RML. An installation folder is also accepted. The standalone RAY solver is not this command interface.')
 _setting('output_dir', 'Results folder', 'Files', 'path', str(BASE_DIR/'results'),
          'Folder for result bundles, numeric exports and reusable exact-point/source-spectrum caches. Each GUI run gets its own result subfolder. Reuse this folder to resume a compatible scan.')
-_setting('diode_dir', 'Diode calibration folder (optional)', 'Files', 'path', '',
-         'All calculations can run with this field blank. To obtain diode currents, select a folder containing any of AXUV.txt, GaAsP.txt and AuPlate.txt. Each table gives energy in keV in column 1 and the photon-to-nA conversion factor in column 2. A current is available within the energy range of its own calibration.')
+_setting('diode_dir', 'Diode overrides (optional)', 'Files', 'path', '',
+         'AXUV and GaAsP use built-in calibrations by default. To replace one or add AuPlate, select a folder containing AXUV.txt, GaAsP.txt or AuPlate.txt. Missing files leave built-in responses active. An invalid override disables that detector. Each table gives energy in keV in column 1 and the photon-to-nA conversion factor in column 2. A current is available within the energy range of its own calibration.')
 _setting('mode', 'Calculation method', 'Scan', 'str', 'PRECISION',
          'PGM: PRECISION traces every available energy/c grid point; SURVEY interpolates between selected exact support points. DCM: both modes trace every available energy exactly, without a c axis. Adaptive ray counts remain available. The optical reflectivity model is a separate choice.', choices=('PRECISION', 'SURVEY'))
 _setting('optics_mode', 'Optical reflectivity', 'Scan', 'str', 'fast',
          'For an internal ML-PGM scan, fast calculates the ML mirror reflectivity per ray and the ML grating efficiency for the central energy and design angle. Otherwise fast gives mirrors and gratings 100% reflection probability while retaining geometric clipping, apertures and slits. The Internal tracer uses the material response on optics with an enabled, positive-thickness contamination film in both modes. Crystal diffraction and foil attenuation remain active in either tracer. accurate uses the material/coating models defined in the RML. Existing active RML layer models are preserved.', choices=('fast', 'accurate'))
-_setting('undulator_sync', 'Undulator synchronization', 'Source', 'str', PEAK,
-         'Global position of the monochromator on the harmonic. RayUI uses the centre of its native source at Harmonic peak or On-axis resonance.',
+_setting('undulator_sync', 'Undulator synchronization', 'Source', 'str', ON_AXIS,
+         'Global position of the monochromator on the harmonic. On-axis resonance is the default and is required for comparing tracers. RayUI couples the photon energy to the resonance.',
          choices=(*PRESETS, *LEGACY_PRESETS))
 _setting('undulator_offset_ev', 'Custom offset from peak [eV]', 'Source', 'float', 0.,
          'Used with Custom. Positive values are on the high-energy flank of the source harmonic. Range −20 to +20 eV.')
@@ -68,9 +68,9 @@ _setting('exit_slit_height_mm', 'Exit slit height [mm]', 'Scan', 'optional_float
 _setting('exit_slit_element', 'Exit slit element', 'Scan', 'str', '',
          'Automatic selection uses a downstream slit clearly named Exit/Energy/Austrittsspalt, or a single neutral downstream slit. With multiple ambiguous slits, select the intended component explicitly. A horizontal or entrance slit is never chosen automatically merely because it is the last or narrowest slit.')
 _setting('front_width_mm', 'Aperture width [mm]', 'Scan', 'optional_float', None,
-         'Full horizontal opening of the Aperture Unit. Shared with Energy Plots, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
+         'Full horizontal opening of the Aperture Unit. Shared with Performance, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
 _setting('front_height_mm', 'Aperture height [mm]', 'Scan', 'optional_float', None,
-         'Full vertical opening of the Aperture Unit. Shared with Energy Plots, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
+         'Full vertical opening of the Aperture Unit. Shared with Performance, Heatload and Broadband. Blank uses the RML opening. Zero closes the aperture.')
 _setting('rays_per_point', 'Rays per point', 'Scan', 'int', 300000,
          'Number of source rays in every directly calculated point. More rays improve sampling statistics, especially at weak transmission, but increase trace time and memory use. SURVEY selects exact points adaptively within Max traces and interpolates the rest; PRECISION traces the complete available entered grid.')
 _setting('adaptive_rays', 'Adaptive rays', 'Scan', 'bool', False,
@@ -255,7 +255,7 @@ def validate_config(raw, require_files=False):
             else: value=str(value).strip()
             if 'choices' in row and value not in row['choices']: raise ValueError('Choose '+', '.join(row['choices']))
         except (TypeError,ValueError,OverflowError) as error:
-            if key == 'undulator_offset_ev' and raw.get('undulator_sync', PEAK) != CUSTOM:
+            if key == 'undulator_offset_ev' and raw.get('undulator_sync', ON_AXIS) != CUSTOM:
                 cfg[key] = row['default']
                 continue
             raise ValueError(f"{row['label']}: {error}") from error

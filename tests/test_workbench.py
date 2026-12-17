@@ -1396,10 +1396,11 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual((x,y),(-460,392))
         self.assertEqual(desktop._workbench_dialog_position((-200,40,-80,70),350,260,bounds),
                          (-358,78))
-        button=SimpleNamespace(winfo_rootx=lambda:-460,winfo_rooty=lambda:660,
+        button=SimpleNamespace(winfo_rootx=lambda:-460,winfo_rooty=lambda:660,winfo_fpixels=lambda unit:96,
                                winfo_width=lambda:120,winfo_height=lambda:35)
         popup=SimpleNamespace(update_idletasks=lambda:None,winfo_reqwidth=lambda:338,winfo_reqheight=lambda:220,
-                              deiconify=lambda:None,grab_set=lambda:None)
+                              deiconify=lambda:None,grab_set=lambda:None,focus_set=lambda:None,
+                              maxsize=lambda width,height:None)
         with patch.object(desktop,'_workbench_tooltip_bounds',return_value=bounds) as monitor, \
                 patch.object(desktop,'_set_workbench_window_position') as place:
             desktop._show_workbench_anchored_dialog(popup,button)

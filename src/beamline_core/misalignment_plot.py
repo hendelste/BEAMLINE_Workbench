@@ -28,6 +28,10 @@ class MisalignmentPlot:
         self.renderer = None
         self.artists = []
         self.auto_limits = []
+        self.compact = False
+        self.summary = []
+        self.table_values = {}
+        self.has_metrics = False
 
     def _create(self):
         figure = Figure(facecolor=self.theme['canvas'], layout='constrained')
@@ -51,7 +55,39 @@ class MisalignmentPlot:
             self.artists.append(rows)
             self.auto_limits.append(self.DEFAULT_LIMIT)
         self.panel.replace(figure)
+        # At high display scaling the three stacked bar charts can become
+        # shorter than their own labels. Reuse the values in a compact table.
+        for r, title in enumerate(('Metric', 'X FWHM', 'Y FWHM', 'E/ΔE', 'Flux')):
+            cells = []
+            for col, x in enumerate((.015, .225, .425, .715)):
+                text = title if col == 0 else self.SERIES[col-1][0] if r == 0 else ''
+                cells.append(figure.text(x,.90-.195*r,text,va='center',fontsize=9,
+                                         weight='bold' if r == 0 else 'normal', visible=False,
+                                         color=self.SERIES[col-1][1] if col else self.theme['ink']))
+            self.summary.append(cells)
+        self.panel.canvas.mpl_connect('resize_event', self._fit_metrics)
         self.panel.canvas.mpl_connect('draw_event', self._background_drawn)
+        self._fit_metrics()
+
+    def _fit_metrics(self, _event=None):
+        figure = self.panel.figure
+        compact = figure.get_figheight() < 3.65
+        if compact != self.compact:
+            self.background = None
+            self.compact = compact
+            figure.set_layout_engine('none' if compact else 'constrained')
+        for axis in figure.axes:
+            axis.set_visible(self.has_metrics and not compact)
+        for row in self.summary:
+            for cell in row:
+                cell.set_visible(self.has_metrics and compact)
+        if compact:
+            self._fill_table()
+
+    def _fill_table(self):
+        short = self.panel.figure.get_figwidth() < 7.5
+        for cell, value in self.table_values.items():
+            cell.set_text(value.split('  (')[0] if short else value)
 
     def _background_drawn(self, event):
         canvas = event.canvas
@@ -76,6 +112,8 @@ class MisalignmentPlot:
         if self.panel.figure is None:
             return
         self.background = None
+        self.has_metrics = False
+        self._fit_metrics()
         for i, axis in enumerate(self.panel.figure.axes):
             axis.set_visible(False)
             axis.set_xlim(0., self.DEFAULT_LIMIT)
@@ -98,6 +136,9 @@ class MisalignmentPlot:
         if self.panel.figure is None:
             self._create()
         figure = self.panel.figure
+        if not self.has_metrics:
+            self.has_metrics = True
+            self._fit_metrics()
         if observation is not None:
             for axis, title in ((figure.axes[0], f'Beam size at {observation}'),
                                 (figure.axes[-1], f'Photon flux at {observation}')):
@@ -107,15 +148,15 @@ class MisalignmentPlot:
         baselines = (reference, reference, trace_reference)
         row_count = 3 if traced is not None else 2
         for i, (axis, (_, keys, _), rows) in enumerate(zip(figure.axes, self.METRICS, self.artists)):
-            if not axis.get_visible():
-                axis.set_visible(True)
             maximum = 100.
             for j, ((name, _), data, baseline, row) in enumerate(zip(self.SERIES, values, baselines, rows)):
                 for k, (key, (bar, label)) in enumerate(zip(keys, row)):
+                    cell = self.summary[(1, 3, 4)[i]+k][j+1]
                     label.set_visible(data is not None)
                     if data is None:
                         bar.set_visible(False)
                         label.set_text('')
+                        self.table_values[cell] = '—'
                         continue
                     value, ref = data[key], baseline[key]
                     valid = math.isfinite(value) and math.isfinite(ref) and ref > 0.
@@ -128,6 +169,7 @@ class MisalignmentPlot:
                     label.xy = (ratio, y)
                     text = self._value_text(name, key, value, ratio) if valid else 'Unavailable'
                     label.set_text(f'{name}  {text}')
+                    self.table_values[cell] = text
             # Leave room for the text. Separate grow and shrink thresholds
             # let consecutive edits update the bars without redrawing the grid.
             previous = self.auto_limits[i]
@@ -137,7 +179,9 @@ class MisalignmentPlot:
                     axis.set_xlim(0., limit)
                     self.auto_limits[i] = limit
         canvas = self.panel.canvas
-        if self.background is None or figure.stale or canvas.get_renderer() is not self.renderer:
+        if self.compact:
+            self._fill_table()
+        if self.compact or self.background is None or figure.stale or canvas.get_renderer() is not self.renderer:
             canvas.draw_idle()
         else:
             canvas.restore_region(self.background)
@@ -338,12 +382,12 @@ class MisalignmentFootprintPlot:
             self.compact = compact
             # Reserve room for the tick labels at either scale without moving the plot frames.
             if compact:
-                self.layout.update(left=.12, right=.89, bottom=.18, top=.83, wspace=.28, hspace=.64)
+                self.layout.update(left=.12, right=.89, bottom=.205, top=.83, wspace=.28, hspace=.58)
             else:
                 self.layout.update(left=.105, right=.885, bottom=.10, top=.88, wspace=.28, hspace=.54)
             for axis in figure.axes:
                 axis.set_subplotspec(axis.get_subplotspec())
-            font_size = 6 if compact else 8
+            font_size = 8 if compact else 9
             self.title.set_fontsize(8 if compact else 12)
             for axis in (*self.axes, self.color.ax, *self.profiles):
                 axis.tick_params(labelsize=font_size, length=2 if compact else 3.5, pad=2 if compact else 3.5)
@@ -354,12 +398,12 @@ class MisalignmentFootprintPlot:
             for axis, coordinate in zip(self.profiles, ('X', 'Y')):
                 other = 'Y' if coordinate == 'X' else 'X'
                 title = f'{coordinate} profile' if compact else f'{coordinate} profile · integrated over {other}'
-                axis.set_title(title, loc='left', fontsize=7 if compact else 9, pad=3 if compact else 6)
+                axis.set_title(title, loc='left', fontsize=8 if compact else 9, pad=3 if compact else 6)
                 axis.yaxis.set_major_locator(MaxNLocator(nbins=3 if compact else 4))
             for axis in self.axes:
                 axis.set_title(axis.get_title(loc='left'), loc='left', fontsize=8 if compact else 10,
                                pad=3 if compact else 6)
-                axis.set_title(axis.get_title(loc='right'), loc='right', fontsize=7 if compact else 9,
+                axis.set_title(axis.get_title(loc='right'), loc='right', fontsize=8 if compact else 9,
                                color=self.theme['muted'], pad=3 if compact else 6)
             self.axes[0].yaxis.set_major_locator(MaxNLocator(nbins=3 if compact else 5))
             self.color.locator = MaxNLocator(nbins=3 if compact else 5)
@@ -375,7 +419,7 @@ class MisalignmentFootprintPlot:
         label = f'[% {self.normalization}/µm²]'
         if not self.compact:
             label = 'Flux density\n' + label
-        self.color.set_label(label, fontsize=6 if self.compact else 8)
+        self.color.set_label(label, fontsize=8 if self.compact else 9)
         self.profiles[0].set_ylabel(f'[% {self.normalization}/µm]')
         self.profiles[1].set_ylabel('' if self.compact else f'[% {self.normalization}/µm]')
 
@@ -436,7 +480,7 @@ class MisalignmentFootprintPlot:
             clipped.set_visible(True)
             incident_flux = hits[:, 2].sum()
             percent = f'{100.*hits[passed, 2].sum()/incident_flux:.4g}%' if incident_flux > 0. else '—'
-            axis.set_title(f'Transmitted {percent}', loc='right', fontsize=7 if self.compact else 9,
+            axis.set_title(f'Transmitted {percent}', loc='right', fontsize=8 if self.compact else 9,
                            color=self.theme['muted'], pad=3 if self.compact else 6)
         if legend_changed:
             self._update_legend()

@@ -55,7 +55,7 @@ internal scan planning, an actual source worker, and cancellation. The numerical
 reference runner reads fixtures from the checkout but imports the installed
 calculation modules. Wheel and source distribution tests must also check that
 example resources and icons are present. Build a wheel from the source archive
-with `python -m pip wheel --no-deps dist/beamline_workbench-0.704.tar.gz`.
+with `python -m pip wheel --no-deps dist/beamline_workbench-0.800.tar.gz`.
 
 CI runs Python 3.10–3.13 on macOS, Windows, and Linux, including installed-wheel
 checks and Tk startup. Windows portable packaging retains its separate workflow.

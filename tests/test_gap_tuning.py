@@ -168,6 +168,30 @@ class GapTuningTests(unittest.TestCase):
                 self.assertEqual(transport.call_count, 1)
             point = complete['metadata']['experiment_point']
             self.assertEqual(len(point['element_footprints']), len(self.document['components']) - 1)
+            meta = complete['metadata']
+            self.assertNotEqual(engine._internal_cache_scope(meta),
+                                engine._internal_cache_scope(dict(meta, footprint_streams=False)))
+            for key, record in point['element_footprints'].items():
+                if not record['openings']:
+                    continue
+                self.assertEqual(record['stream'], 'outgoing')
+                incident = record['streams']['incoming']
+                blocked = record['streams']['blocked']
+                def flux(data):
+                    return data['metrics'][engine._SCAN_INTERNAL]['beamline_flux']
+                np.testing.assert_allclose(flux(incident), flux(blocked)+flux(record), rtol=1.e-12)
+                for view in ('2D heatmap', '3D surface', '3D footprint'):
+                    panel = engine._experiment_figure(complete, element=int(key), stream='incoming',
+                                                      view=view, full=True, colour='Log')
+                    self.assertIn('Incoming', panel._suptitle.get_text())
+                    self.assertTrue(panel.axes[0].lines)
+                    self.assertNotIn('W/mm', panel.axes[-1].get_ylabel())
+                    self.assertIn('ph/s/mm', panel.axes[-1].get_ylabel())
+                    if view == '2D heatmap':
+                        frame = panel.axes[0].lines[0]
+                        np.testing.assert_allclose([np.ptp(frame.get_xdata()), np.ptp(frame.get_ydata())],
+                                                   [record['openings'][0][k] for k in ('width', 'height')])
+            self.assertTrue(any(r['openings'] for r in point['element_footprints'].values()))
             self.assertEqual(point['hits'], repeated['metadata']['experiment_point']['hits'])
             for name, value in point['metrics'][engine._SCAN_INTERNAL].items():
                 np.testing.assert_equal(value, repeated['metadata']['experiment_point']['metrics'][engine._SCAN_INTERNAL][name])
@@ -178,3 +202,21 @@ class GapTuningTests(unittest.TestCase):
             self.assertTrue(cached['metadata']['experiment_point']['cache_hit'])
             self.assertEqual(cached['metadata']['experiment_point']['element_footprints'].keys(),
                              point['element_footprints'].keys())
+            from beamline_core.photon_balance import balance_rows
+            with patch.object(engine, '_internal_transport', side_effect=AssertionError('unexpected trace')):
+                rows = balance_rows(point)
+                self.assertEqual(rows, balance_rows(cached['metadata']['experiment_point']))
+                self.assertEqual(len(rows), len(self.document['components']))
+                self.assertEqual(rows[-1].incoming_ph_s, flux(point))
+                losses = sum((r.loss or 0.) + (r.before_ph_s or 0.) for r in rows)
+                np.testing.assert_allclose(rows[0].outgoing_ph_s, losses+flux(point), rtol=1.e-12)
+                # The fast, clean grating only traces one order and records no absorption.
+                self.assertEqual(config['optics_mode'], 'fast')
+                self.assertIsNone(rows[grating].absorbed_ph_s)
+                self.assertIsNone(rows[grating].other_ph_s)
+            accurate = engine._engine_scan_points(request, dict(changed, optics_mode='accurate'), quiet, quiet, cache)
+            detailed = balance_rows(accurate['metadata']['experiment_point'])
+            self.assertGreater(detailed[grating].absorbed_ph_s, 0.)
+            self.assertGreater(detailed[grating].other_ph_s, 0.)
+            np.testing.assert_allclose(detailed[grating].loss,
+                                       detailed[grating].absorbed_ph_s + detailed[grating].other_ph_s, rtol=1.e-12)
