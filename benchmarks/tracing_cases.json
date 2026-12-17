@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "policy": {
+    "repetitions": 5,
+    "confidence": 0.99,
+    "relative_tolerance": 0.02,
+    "centroid_tolerance_um": 2.0,
+    "source_band_fraction": 0.001,
+    "normalization_relative_tolerance": 0.0002,
+    "note": "Tolerances fixed before external comparison. A discrepancy is investigated, never used to rewrite reference results. Confidence intervals require independent source samples."
+  },
+  "cases": [
+    {
+      "id": "propagation",
+      "input": "ELISA_LB_SH.rml",
+      "elements": [
+        "Dipole"
+      ],
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "source",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "aperture",
+      "input": "ELISA_LB_SH.rml",
+      "elements": [
+        "Dipole",
+        "Aperture"
+      ],
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "plane_mirror",
+      "input": "ELISA_LB_SH.rml",
+      "elements": [
+        "Dipole",
+        "Aperture",
+        "M1",
+        "Premirror M2"
+      ],
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "focusing_mirror",
+      "input": "ELISA_LB_SH.rml",
+      "elements": [
+        "Dipole",
+        "Aperture",
+        "M1"
+      ],
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "grating",
+      "input": "ELISA_LB_SH.rml",
+      "elements": [
+        "Dipole",
+        "Aperture",
+        "M1",
+        "Premirror M2",
+        "PG"
+      ],
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "elisa",
+      "input": "ELISA_LB_SH.rml",
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "energize",
+      "input": "ENERGIZE_SH.rml",
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "geometry",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    },
+    {
+      "id": "elisa_efficiency",
+      "input": "ELISA_LB_SH.rml",
+      "energy_ev": 500,
+      "cff": 2.25,
+      "group": "efficiency",
+      "tolerances": {
+        "relative": 0.02,
+        "centroid_um": 2.0
+      }
+    }
+  ]
+}
