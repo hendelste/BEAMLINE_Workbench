@@ -9,6 +9,9 @@ from unittest.mock import patch
 
 def process_events(root, step):
     """Run the actual Tk loop for a bounded turn, even with recurring UI timers."""
+    # Bound stalls between steps, not the combined runtime of all worker jobs.
+    if __name__ == '__main__':
+        faulthandler.dump_traceback_later(120, exit=True)
     print(f'Tk check: {step}', flush=True)
     root.after(100, root.quit)
     root.mainloop()

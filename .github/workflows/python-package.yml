@@ -44,10 +44,12 @@ jobs:
           python "$GITHUB_WORKSPACE/benchmarks/smoke_installed.py"
           python "$GITHUB_WORKSPACE/benchmarks/validate_reference.py"
       - name: Tk startup on Linux
+        timeout-minutes: 10
         if: runner.os == 'Linux'
         run: xvfb-run -a python benchmarks/smoke_gui.py
       # The hosted macOS Python 3.10 build has mismatched Tk headers and libraries.
       - name: Tk startup on macOS 3.11+ and Windows
+        timeout-minutes: 10
         if: runner.os == 'Windows' || (runner.os == 'macOS' && matrix.python != '3.10')
         run: python benchmarks/smoke_gui.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
