@@ -26,11 +26,16 @@ def check_rml_edit_before_energy(app, root, examples):
     app._activate_beamline_rml(pgm)
     app.apply_working_point(WorkingPoint(650., 2.25, 3))
     app._nav_links['rml'].invoke()
+    # Tk on macOS can ignore synthetic selection events on an unmapped widget.
+    root.deiconify()
     process_events(root, 'beamline before first energy view')
     root.update_idletasks()
     editor = app._beamline_element_choice
+    assert editor.winfo_ismapped(), 'Beamline editor is not visible'
     editor.current(1)
-    editor.event_generate('<<ComboboxSelected>>')
+    editor.event_generate('<<ComboboxSelected>>', when='tail')
+    process_events(root, 'select entrance aperture')
+    assert app._beamline_selected_index == 1, 'Beamline selection did not reach the editor'
     app._beamline_key_inputs['openingHeight'][1].set('1.4')
     app._beamline_apply_parameters.invoke()
     process_events(root, 'apply aperture edit')
@@ -369,7 +374,6 @@ def main():
                 check_heatload_cancel(app, root, callback_errors)
                 if pgm.exists():
                     from beamline_core.bessy import CENTRES, load_library
-                    root.deiconify()
                     app._nav_open('dashboard')
                     process_events(root, 'Home')
                     app.bessy_tile.event_generate('<Button-1>')
@@ -456,5 +460,12 @@ if __name__ == '__main__':
     faulthandler.dump_traceback_later(120, exit=True)
     try:
         main()
+    except Exception as exc:
+        if os.environ.get('GITHUB_ACTIONS'):
+            import traceback
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            detail = str(exc).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print(f'::error::{Path(frame.filename).name} line {frame.lineno} {type(exc).__name__} {detail}')
+        raise
     finally:
         faulthandler.cancel_dump_traceback_later()
