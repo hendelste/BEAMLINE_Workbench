@@ -14,7 +14,7 @@ from beamline_core.source_physics import _sr_tune, source_radiation_parameters
 
 def main():
     directory = Path(__file__).parent
-    document = engine.inspect_rml(directory.parent / 'files/EMIL/UE48-PGM-CAT.rml')
+    document = engine.inspect_rml(directory.parent / 'files/rml/Section_12/UE48-PGM-CAT.rml')
     source = source_radiation_parameters(document)
     with (directory / 'ue48_au1.csv').open(encoding='ascii') as handle:
         for row in csv.DictReader(handle):

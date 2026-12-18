@@ -212,7 +212,7 @@ class HistoryDeletionTests(unittest.TestCase):
         stored = dict(thermal_comparison=True, transient_scan=dict(settings=dict(mode='full')),
                       effective_controls=dict(effective=dict(front_aperture=dict(name='AU1', width_mm=3.9, height_mm=1.7),
                                                              exit_slit_height_mm=.05)))
-        rml = Path(__file__).resolve().parents[1] / 'files' / 'NAP-LEEM_SH_gaussU.rml'
+        rml = Path(__file__).resolve().parents[1] / 'files' / 'rml/Section_08/NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(rml)
         default = workbench._heat_controls(document,{})['effective']['front_aperture']
         legacy = dict(thermal_comparison=True, beamline=document, config=dict(exit_slit_height_mm=0.))

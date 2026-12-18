@@ -67,7 +67,7 @@ def smoke_test(exe, stage, commit):
         require(result is not None, f'The calculation did not save a result.\n{output}')
         return result, events
 
-    result, events = calculate('scan', 'ELISA_LB_SH.rml')
+    result, events = calculate('scan', 'rml/Section_03/ELISA_LB_SH.rml')
     with np.load(result, allow_pickle=False) as archive:
         require(archive['exact_mask'].sum() == 3, 'Expected exactly three traced energy points.')
     require(any(event.get('pool_size') == 2 for event in events), 'The scan did not start two workers.')
@@ -82,7 +82,7 @@ def smoke_test(exe, stage, commit):
     require((design / 'results.npz').is_file(), 'The packaged MonoDesign worker did not save its map.')
     print(run('--portable-check-desktop', result, design).strip())
 
-    sotexs = 'sotexs_1200_Pt_Az_270_SH.rml'
+    sotexs = 'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml'
     document = json.loads(run('--inspect', data / 'files' / sotexs))
     m2 = next(index for index, optic in enumerate(document['components']) if optic['name'] == 'Premirror M2')
     result, _ = calculate('thermal', sotexs, point=dict(energy=425., cff=2.25),

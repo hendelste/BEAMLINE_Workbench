@@ -28,7 +28,7 @@ def _setting(key, label, group, kind, default, help_text, choices=None, modes=No
     PARAMETER_SCHEMA.append(row)
 
 _setting('rml_path', 'Beamline file (.rml)', 'Files', 'path',
-         str(BASE_DIR/'files'/'ENERGIZE_SH.rml' if PORTABLE else BASE_DIR/'files'),
+         str(BASE_DIR/'files'/'rml/Section_15/ENERGIZE_SH.rml' if PORTABLE else BASE_DIR/'files'),
          'Select the RAY beamline file that defines the source, geometry, slits, gratings and coatings. A folder is also accepted: its only RML is selected automatically, or a file picker opens when several RML files are present.')
 _setting('ray_executable', 'rayui-background', 'Files', 'path', default_ray_launcher(),
          'Windows: select rayui-background.exe. Linux: select rayui-background or the native rayui.sh launcher. Native rayui.sh is started with -b. The installed build is checked for the native parameter/results API; older builds use RAY-computed RML snapshots and CSV exports. The Linux build must support the source and optical-element types in your RML. An installation folder is also accepted. The standalone RAY solver is not this command interface.')

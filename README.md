@@ -1,6 +1,14 @@
-# BEAMLINE Workbench 0.900
+# BEAMLINE Workbench 0.901
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
+
+## Updates in 0.901
+
+- BESSY II now includes default RMLs for all 11 EMIL branches, ENERGIZE and ELISA LB. Manual assignments take priority. **Use default** restores the original link.
+- Assigning an RML preserves the selected branch, expanded groups and scroll position.
+- RML examples are grouped by section under `files/rml`. SoTeXS belongs to Section 04 and uses a modified U17 placeholder source.
+- EMIL examples use Gaussian undulators. The U17 reference starts at 3000 eV on H3 and the UE48 reference at 100 eV on H1. Check the working point for your branch before tracing.
+- Fixed the colormap for Bragg single-point absorbed-power footprints.
 
 ## Updates in 0.900
 
@@ -132,7 +140,7 @@ The Workbench requires Python 3.10 or later with Tkinter. Run the commands from 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[cooling]"
-.\.venv\Scripts\python.exe beamline_workbench.py --rml files/ENERGIZE_SH.rml
+.\.venv\Scripts\python.exe beamline_workbench.py --rml files/rml/Section_15/ENERGIZE_SH.rml
 ```
 
 In Spyder, open and run `beamline_workbench.py` in the Workbench Python environment.
@@ -144,7 +152,7 @@ Install `python3-venv` and `python3-tk` through your package manager if needed.
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[cooling]'
-.venv/bin/python beamline_workbench.py --rml files/ENERGIZE_SH.rml
+.venv/bin/python beamline_workbench.py --rml files/rml/Section_15/ENERGIZE_SH.rml
 ```
 
 ### Set up RAY-UI

@@ -13,7 +13,7 @@ from beamline_core.gap_tuning import BLUE_50, CUSTOM, ON_AXIS, PEAK
 class SourceAgreement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.document = core.inspect_rml(Path(__file__).resolve().parents[1]/'files/EMIL/UE48-PGM-CAT.rml')
+        cls.document = core.inspect_rml(Path(__file__).resolve().parents[1]/'files/rml/Section_12/UE48-PGM-CAT.rml')
 
     def test_default_and_explicit_presets(self):
         self.assertEqual(core.validate_config({})['undulator_sync'], ON_AXIS)
@@ -57,7 +57,7 @@ class SourceAgreement(unittest.TestCase):
                 self.assertNotEqual(jobs[0].source_flux,ranked[0].source_flux)
 
     def test_single_point_follows_scan_choice_and_respects_fixed_order(self):
-        rml = Path(__file__).resolve().parents[1]/'files/EMIL/UE48-PGM-CAT.rml'
+        rml = Path(__file__).resolve().parents[1]/'files/rml/Section_12/UE48-PGM-CAT.rml'
         with tempfile.TemporaryDirectory() as output:
             cfg = core.validate_config(dict(rml_path=str(rml),output_dir=output,
                 rays_per_point=2048,adaptive_rays=False,mode='PRECISION',optics_mode='fast',

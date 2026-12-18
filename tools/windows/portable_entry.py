@@ -103,7 +103,7 @@ def check_misalignment():
     from beamline_core.workbench_gui import BeamlineWorkbench
 
     data = Path(os.environ[DATA_ENV])
-    path = data / 'files' / 'NAP-LEEM_SH_gaussU.rml'
+    path = data / 'files' / 'rml/Section_08/NAP-LEEM_SH_gaussU.rml'
     root = tk.Tk()
     root.withdraw()
     errors = []
@@ -189,7 +189,7 @@ def check_desktop_exports(scan_result, design_directory):
         folder = Path(scratch)
         os.environ['BEAMLINE_WORKBENCH_SETTINGS'] = str(folder / 'settings.json')
         config = dict(DEFAULT_CONFIG, output_dir=str(folder),
-                      rml_path=str(data / 'files' / 'sotexs_1200_Pt_Az_270_SH.rml'))
+                      rml_path=str(data / 'files' / 'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml'))
         app = workbench_gui.BeamlineWorkbench(root, config, result_path=scan_result)
         messages = workbench_gui.messagebox
 
@@ -251,7 +251,7 @@ def check_desktop_exports(scan_result, design_directory):
                     design.save_plot_button.invoke()
 
                 beamline = folder / 'UE48-PGM-CAT.rml'
-                shutil.copyfile(data / 'files' / 'EMIL' / beamline.name, beamline)
+                shutil.copyfile(data / 'files' / 'rml/Section_12' / beamline.name, beamline)
                 app._activate_beamline_rml(beamline, show_error=True)
                 document = app._scan_rml_document()
                 index = next(i for i, element in enumerate(document['components'])

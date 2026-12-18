@@ -36,7 +36,7 @@ def calculate():
             energy, 1.96, [1., .9998+.00004j, .9997+.00008j], with_substrate_flux=True))
     from beamline_core.source_physics import calculate_source_radiation
     from beamline_core.workbench_engine import capture_internal_sideview
-    rml = Path(__file__).resolve().parents[1] / 'files' / 'ELISA_LB_SH.rml'
+    rml = Path(__file__).resolve().parents[1] / 'files' / 'rml/Section_03/ELISA_LB_SH.rml'
     document = inspect_rml(rml)
     source = calculate_source_radiation(document, energy_ev=500., harmonic=None, grid_size=121)
     values['source_map'] = source['density'][::20, ::20]
@@ -71,7 +71,7 @@ def main():
                 parser.error('Capture requires unchanged original modules: ' + module_name)
         args.reference.write_text(json.dumps(dict(commit=commit, python=platform.python_version(),
             platform=platform.platform(), numpy=np.__version__, scipy=scipy.__version__,
-            inputs={'files/ELISA_LB_SH.rml': hashlib.sha256((Path(__file__).resolve().parents[1]/'files/ELISA_LB_SH.rml').read_bytes()).hexdigest()},
+            inputs={'files/rml/Section_03/ELISA_LB_SH.rml': hashlib.sha256((Path(__file__).resolve().parents[1]/'files/rml/Section_03/ELISA_LB_SH.rml').read_bytes()).hexdigest()},
             rtol=1e-10, atol=1e-12, values=actual), indent=2)+'\n')
     else:
         reference = json.loads(args.reference.read_text())

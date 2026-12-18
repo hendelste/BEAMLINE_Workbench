@@ -40,7 +40,7 @@ def stage_source(commit, stage):
     )
     with ZipFile(archive_path) as archive:
         archive.extractall(stage)
-    if not (stage / 'files' / 'ENERGIZE_SH.rml').is_file():
+    if not (stage / 'files' / 'rml/Section_15/ENERGIZE_SH.rml').is_file():
         raise ValueError('The default ENERGIZE example is missing from this commit.')
     return {'portable_files/' + path.removeprefix('files/') for path in inputs}
 

@@ -241,7 +241,7 @@
     "trace_source_flux": 15618199980606.307
   },
   "inputs": {
-    "files/ELISA_LB_SH.rml": "b88e56cc1e31d28211af6ec2075d3392346aed09d097df5a5b89b3cd64a6c431"
+    "files/rml/Section_03/ELISA_LB_SH.rml": "b88e56cc1e31d28211af6ec2075d3392346aed09d097df5a5b89b3cd64a6c431"
   },
   "numerical_policy": "Deterministic original inputs and existing sampler; rtol=1e-10, atol=1e-12 fixed before packaging comparisons.",
   "input_parameters": "Defined explicitly in benchmarks/validate_reference.py; 4096 internal rays, 121-point source grid, 500 eV dipole, c=2.25."

@@ -21,7 +21,7 @@ def main():
         with patch('beamline_core.paths.data_dir', return_value=folder):
             examples = prepare_examples()
         config = default_config()
-        config.update(rml_path=str(examples/'ELISA_LB_SH.rml'), output_dir=str(folder/'results'))
+        config.update(rml_path=str(examples/'rml/Section_03/ELISA_LB_SH.rml'), output_dir=str(folder/'results'))
         assert inspect_rml(config['rml_path'])['source']
         plan = plan_scan(config, engine='internal')
         assert isinstance(plan, dict)

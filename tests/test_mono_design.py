@@ -168,7 +168,7 @@ class MonoDesignTests(unittest.TestCase):
         np.testing.assert_allclose(corrected[:, i, j], [.5, .15])
 
     def test_sotexs_mechanics_uses_rml_lengths_and_shared_density(self):
-        source = Path(__file__).resolve().parents[1]/'files'/'sotexs_2400_MLtest_SH.rml'
+        source = Path(__file__).resolve().parents[1]/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml'
         if not source.is_file():
             self.skipTest('SOTEXS RML fixture is unavailable.')
         document = workbench.inspect_rml(source)

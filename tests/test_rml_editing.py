@@ -10,7 +10,7 @@ from beamline_core.workbench_engine import _HeatMaterial, _heat_layers, _layout_
 
 class RmlEditingTests(unittest.TestCase):
     def test_contamination_round_trip_preserves_native_coating(self):
-        fixture = Path(__file__).resolve().parents[1]/'files'/'EMIL'/'UE48-PGM-CAT.rml'
+        fixture = Path(__file__).resolve().parents[1]/'files'/'rml/Section_12'/'UE48-PGM-CAT.rml'
         original = inspect_rml(fixture)
         index = next(i for i,optic in enumerate(original['components']) if optic['type']=='Plane Grating')
         optic = original['components'][index]
@@ -42,7 +42,7 @@ class RmlEditingTests(unittest.TestCase):
                 contamination.settings(True,'C',density,thickness)
 
     def test_revisions_keep_the_original_and_each_calculation_input(self):
-        fixture = Path(__file__).resolve().parents[1]/'files'/'ENERGIZE_SH.rml'
+        fixture = Path(__file__).resolve().parents[1]/'files'/'rml/Section_15/ENERGIZE_SH.rml'
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             original = root/fixture.name

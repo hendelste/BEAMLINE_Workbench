@@ -22,9 +22,11 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='beamline examples ') as directory:
             with patch.object(paths, 'data_dir', return_value=Path(directory)):
                 examples = paths.prepare_examples()
-                rml = examples / 'ENERGIZE_SH.rml'
+                for i in range(1, 17):
+                    self.assertTrue((examples / 'rml' / f'Section_{i:02d}').is_dir())
+                rml = examples / 'rml/Section_15/ENERGIZE_SH.rml'
                 self.assertIn('source', inspect_rml(rml))
-                self.assertTrue((examples/'EMIL'/'U17-DCM-CAT.rml').is_file())
+                self.assertTrue((examples/'rml/Section_12'/'U17-DCM-CAT.rml').is_file())
                 self.assertTrue((examples/'AXUV.txt').is_file())
                 rml.write_text('user edit')
                 paths.prepare_examples()

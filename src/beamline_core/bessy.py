@@ -15,7 +15,7 @@ CATALOG = {
     1: {'KMC-1': (), 'Optics Beamline': (), 'IRIS': ('IRIS', 'IRIS 2')},
     2: {'BAMline': (), 'mySpot': (), 'HE-SGM': ()},
     3: {'U125-2': ('KMC', '10m-NIM', 'PGM'), 'ELISA': ('LB · Low energy · ELIXIR', 'HB · High energy')},
-    4: {'ISISS': (), 'BElChem-DCM': ()},
+    4: {'ISISS': (), 'BElChem-DCM': (), 'SoTeXS': ()},
     5: {'BElChem-PGM': (), 'PM2-VEKMAG': ()},
     6: {'U41': ('SGM · METRIXS', 'PEAXIS', 'TXM')},
     7: {'PTB': ('U49-1', 'SX700', 'FCM')},
@@ -33,6 +33,29 @@ CATALOG = {
     16: {'GELEM Dipole': ()},
 }
 PROVISIONAL = {'BElChem-PGM', 'UE51', 'PTB'}
+
+# Catalogue keys stay fixed even when users rename or move entries.
+# SoTeXS belongs to section 4. Its simulated U17 source is a placeholder.
+DEFAULT_RMLS = {
+    'ENERGIZE': 'Section_15/ENERGIZE_SH.rml',
+    'ELISA / LB · Low energy · ELIXIR': 'Section_03/ELISA_LB_SH.rml',
+    'EMIL / U17 · PINK': 'Section_12/PINK-3000-wave.rml',
+    'EMIL / UE48-PGM · MYSTIIC / STXM': 'Section_12/UE48-PGM-STXM.rml',
+}
+for optics in ('U17-DCM', 'U17-PGM', 'UE48-PGM'):
+    for station, suffix in (('CAT', 'CAT'), ('SISSY I', 'SISSY-I'), ('SISSY II / OÆSE', 'SISSY-II')):
+        DEFAULT_RMLS[f'EMIL / {optics} · {station}'] = f'Section_12/{optics}-{suffix}.rml'
+
+
+def default_files():
+    from .paths import prepare_examples
+    project = Path(__file__).resolve().parents[2]
+    if (project / 'pyproject.toml').is_file() and (project / 'files/rml').is_dir():
+        directory = project / 'files/rml'
+    else:
+        directory = prepare_examples() / 'rml'
+    return {key: str(directory / relative) for key, relative in DEFAULT_RMLS.items()}
+
 
 # Label centres and section dividers in the supplied 950 × 900 plan.
 CENTRES = ((493,168),(574,184),(687,225),(754,302),(790,405),(777,500),(736,601),(655,667),
@@ -111,6 +134,7 @@ class Hall:
         self.path = app._settings_file.with_name('bessy_ii.json')
         with Image.open(Path(__file__).with_name('assets')/'bessy_ii.png') as plan:
             self.image = plan.copy()
+        self.defaults = {}
         self.number = None
         self.hover = None
         self.key = None
@@ -242,9 +266,15 @@ class Hall:
         self.section.set(f'Section {number}' if number else 'All sections')
         self.query.set('')
 
+    def file_for(self, key):
+        # Even a missing manual target must never silently select another RML.
+        return self.data['files'].get(key, self.defaults.get(key, ''))
+
     def refresh(self,event=None):
         try:
             self.data = load_library(self.path)
+            if not self.defaults:
+                self.defaults = default_files()
         except (OSError,ValueError) as error:
             messagebox.showerror('BESSY II',str(error),parent=self.app.root)
         self.populate(self.key)
@@ -259,7 +289,7 @@ class Hall:
             if self.number and n != self.number:
                 continue
             def filename(item):
-                return Path(self.data['files'].get(item,'')).name
+                return Path(self.file_for(item)).name
             full = term in (name+' '+filename(key)).casefold()
             matches = [k for k,b in children.items() if full or term in (b+' '+filename(k)).casefold()]
             if not full and not matches:
@@ -291,7 +321,7 @@ class Hall:
         rows = self.tree.selection()
         self.key = key = rows[0] if rows else None
         self.parent = self.parents.get(key,key)
-        file = self.data['files'].get(key)
+        file = self.file_for(key)
         group = bool(key and self.tree.get_children(key))
         if not key:
             title, detail = 'No match', 'Clear the search or choose a section.'
@@ -301,7 +331,9 @@ class Hall:
             if key in children:
                 title += '   /   '+children[key]
             if file:
-                detail = file if Path(file).is_file() else 'missing rml  ·  '+file
+                origin = 'Manual' if key in self.data['files'] else 'Default'
+                status = '' if Path(file).is_file() else 'missing rml  ·  '
+                detail = f'{origin}  ·  {status}{file}'
             elif group:
                 detail = 'Expand the beamline and select a branch to assign its RML.'
             else:
@@ -310,7 +342,9 @@ class Hall:
                 title += '   ·   Provisional grouping'
         self.title.configure(text=title)
         self.detail.configure(text=detail)
-        for button,enabled in ((self.use,file and Path(file).is_file()),(self.unlink,file),
+        restore = key in self.defaults and key in self.data['files']
+        self.unlink.configure(text='Use default' if restore else 'Unlink')
+        for button,enabled in ((self.use,file and Path(file).is_file()),(self.unlink,file or restore),
                                (self.assign_button,key and (not group or file)),(self.branch,key),
                                (self.add,self.number),(self.move,key),(self.rename_button,key),(self.delete,key in self.data['extra'])):
             button.configure(state='normal' if enabled else 'disabled')
@@ -333,7 +367,8 @@ class Hall:
                 # Rebuilding the list collapses other sections and scrolls the
                 # selected branch away from its original position.
                 count = len(self.lines[key][2]) if key in self.lines else 0
-                label = Path(value).name if value else (f'{count} branches' if count else 'missing rml')
+                file = self.file_for(key)
+                label = Path(file).name if file else (f'{count} branches' if count else 'missing rml')
                 self.tree.set(key, 'file', label)
                 self.tree.selection_set(key)
                 self.tree.focus(key)
@@ -355,18 +390,21 @@ class Hall:
     def assign(self):
         from .workbench_gui import ask_open_file
         key = self.key
-        old = self.data['files'].get(key) or self.app.variables['rml_path'].get()
+        old = self.file_for(key) or self.app.variables['rml_path'].get()
         file = ask_open_file(parent=self.app.root,title='Assign RML',initialdir=str(Path(old).parent),
                              filetypes=[('RAY beamline','*.rml *.xml')])
         if file and self.valid(file):
             self.save('files',key,str(Path(file).resolve()))
 
     def remove(self):
-        if messagebox.askyesno('Unlink RML','Remove this assignment? The file will be kept.',parent=self.app.root):
-            self.save('files',self.key,None)
+        key = self.key
+        restore = key in self.defaults and key in self.data['files']
+        prompt = 'Restore the default RML?' if restore else 'Remove this assignment?'
+        if messagebox.askyesno('RML', prompt+' The file will be kept.', parent=self.app.root):
+            self.save('files', key, '' if key in self.defaults and not restore else None)
 
     def activate(self):
-        file = self.data['files'].get(self.key)
+        file = self.file_for(self.key)
         if not file:
             if self.key:
                 self.tree.item(self.key,open=True)

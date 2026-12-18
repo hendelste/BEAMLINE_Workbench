@@ -35,12 +35,12 @@ from beamline_core.thermal_scan import (CuboidThermalHistory, POWER_FOOTPRINTS_V
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RML = ROOT / 'files' / 'ELISA_LB_SH.rml'
+RML = ROOT / 'files' / 'rml/Section_03/ELISA_LB_SH.rml'
 
 
 class WorkbenchTests(unittest.TestCase):
     def test_broadband_refine_uses_saved_operating_point_and_increases_sampling(self):
-        rml = ROOT/'files/sotexs_1200_Pt_Az_270_SH.rml'
+        rml = ROOT/'files/rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml'
         document = workbench.inspect_rml(rml)
         options = dict(energy_eV='425',c_factor='2.25',current_mA='300',sampling='Standard',
                        source_setting='Tune at E / harmonic',harmonic='1',front_width_mm='5',
@@ -758,7 +758,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(workbench._load_transient_heatload(heatload_path,{2})[2]['meridional_sign'],-1)
 
     def test_bragg_thermal_paths_reuse_the_same_pgm_geometry(self):
-        document=workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document=workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         pair=workbench._heat_ml_pair(document)
         self.assertIsNotNone(pair)
         controls=workbench._heat_controls(document,{})
@@ -779,7 +779,7 @@ class WorkbenchTests(unittest.TestCase):
     def test_on_bragg_scan_traces_a_variable_c_and_preserves_gaps_in_exports(self):
         import csv
 
-        rml = ROOT/'files'/'sotexs_2400_MLtest_SH.rml'
+        rml = ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml'
         tunings = {4050.: dict(c_factor=4.44, half_power_overlap=True),
                    4150.: dict(c_factor=4.65, half_power_overlap=False)}
 
@@ -838,7 +838,7 @@ class WorkbenchTests(unittest.TestCase):
     def test_pgm_component_raster_uses_rml_coatings_and_ignores_source_harmonics(self):
         from matplotlib.collections import QuadMesh
 
-        document = workbench.inspect_rml(ROOT/'files'/'sotexs_1200_Pt_Az_270_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml')
         controls = workbench._heat_controls(document,{})
         models = workbench._pgm_component_models(document,controls)
         self.assertEqual(len(models['grating'].layers),1)
@@ -908,7 +908,7 @@ class WorkbenchTests(unittest.TestCase):
                                 import_results=lambda *_:None,put=lambda *_:None)
         profile = [workbench.ScanJob(7,float(e),1.)
                    for e in np.r_[energies,(energies[:-1]+energies[1:])/2.]]
-        rml = ROOT/'files'/'sotexs_2400_MLtest_SH.rml'
+        rml = ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml'
         with tempfile.TemporaryDirectory() as output:
             cfg = workbench.validate_config(dict(rml_path=str(rml),output_dir=output,
                 mode='SURVEY',max_ray_processes=1,adaptive_rays=False,
@@ -1281,7 +1281,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(fig.axes[0].get_yscale(),'log')
 
     def test_transient_heatload_cache_reuses_loads_after_timing_changes(self):
-        document = workbench.inspect_rml(ROOT/'files'/'sotexs_1200_Pt_Az_270_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml')
         with tempfile.TemporaryDirectory() as output:
             cfg = dict(output_dir=output,current_mA=300.,front_width_mm=5.,front_height_mm=5.)
             job = (0,'Heatload',1300.,2.25,1,'Fine ×8',{3},(None,None))
@@ -1323,7 +1323,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertGreater(merit(angle), merit(.25))
 
     def test_thermal_bragg_reuses_legacy_overlap_and_caches_marked_settings(self):
-        document=workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document=workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         with tempfile.TemporaryDirectory() as output:
             cfg={'output_dir':output}
             tuning={'energy_eV':4000.,'c_factor':4.3}
@@ -1341,7 +1341,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(saved,tuning)
 
     def test_fast_trace_and_component_map_share_the_same_chief_rcwa_cache(self):
-        document=workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document=workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         controls=workbench._heat_controls(document,{})
         geometry,_=workbench._heat_geometry(document,controls,3000.,2.8,True,[],scan_ml=True)
         grating=geometry[workbench._heat_ml_pair(document)[1]]
@@ -1359,7 +1359,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertAlmostEqual(transmission[0,0],13.)
 
     def test_accurate_trace_reuses_only_covered_validated_rcwa_tables(self):
-        document=workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document=workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         controls=workbench._heat_controls(document,{})
         geometry,_=workbench._heat_geometry(document,controls,3000.,2.8,True,[],scan_ml=True)
         grating=geometry[workbench._heat_ml_pair(document)[1]]
@@ -1486,10 +1486,10 @@ class WorkbenchTests(unittest.TestCase):
     def test_grouped_optics_reuse_and_share_geometry_by_uuid(self):
         wb = desktop.BeamlineWorkbench
         files = ROOT/'files'
-        pgm = workbench.inspect_rml(files/'sotexs_1200_Pt_Az_270_SH.rml')
-        ml = workbench.inspect_rml(files/'sotexs_2400_MLtest_SH.rml')
-        dcm = workbench.inspect_rml(files/'EMIL'/'U17-DCM-CAT.rml')
-        cat = workbench.inspect_rml(files/'EMIL'/'U17-PGM-CAT.rml')
+        pgm = workbench.inspect_rml(files/'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml')
+        ml = workbench.inspect_rml(files/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
+        dcm = workbench.inspect_rml(files/'rml/Section_12'/'U17-DCM-CAT.rml')
+        cat = workbench.inspect_rml(files/'rml/Section_12'/'U17-PGM-CAT.rml')
         with tempfile.TemporaryDirectory() as directory:
             owner = object.__new__(wb)
             owner._settings_file = Path(directory)/'settings.json'
@@ -1639,7 +1639,7 @@ class WorkbenchTests(unittest.TestCase):
             full_scan_points([1200.,1400.],[1,3],{1:(425.,1250.),3:(1275.,3900.)})
 
     def test_dipole_sideview_shows_source_divergence_to_first_aperture(self):
-        document = workbench.inspect_rml(ROOT/'files'/'ENERGIZE_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_15/ENERGIZE_SH.rml')
         layout = workbench.build_beamline_layout(document)
         guide = layout['beam_guide']
         self.assertTrue(guide['available'])
@@ -1656,7 +1656,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertGreater(profile['sigma_mm'][1], profile['sigma_mm'][0])
 
     def test_schematic_keeps_rml_optics_and_physical_path_lengths(self):
-        document = workbench.inspect_rml(ROOT/'files'/'ENERGIZE_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_15/ENERGIZE_SH.rml')
         layout = workbench.build_beamline_layout(document,schematic=True)
         figure = desktop.build_schematic_figure(layout)
         self.assertEqual(len(figure.axes),3)
@@ -1695,7 +1695,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertFalse(any(text.get_gid()=='schematic-end-offset' for ax in detail.axes[:2] for text in ax.texts))
 
     def test_home_schematic_reuses_side_projection_with_selectable_elements(self):
-        for filename in ('sotexs_2400_MLtest_SH.rml', 'NAP-LEEM_SH_gaussU.rml'):
+        for filename in ('rml/Section_04/sotexs_2400_MLtest_SH.rml', 'rml/Section_08/NAP-LEEM_SH_gaussU.rml'):
             with self.subTest(filename=filename):
                 document = workbench.inspect_rml(ROOT/'files'/filename)
                 layout = workbench.build_beamline_layout(document, schematic=True)
@@ -1714,7 +1714,7 @@ class WorkbenchTests(unittest.TestCase):
                 np.testing.assert_allclose(compact_path, side_path)
 
     def test_schematic_preserves_straight_runs_and_projection_occlusion(self):
-        layout = workbench.build_beamline_layout(workbench.inspect_rml(ROOT/'files'/'ENERGIZE_SH.rml'),
+        layout = workbench.build_beamline_layout(workbench.inspect_rml(ROOT/'files'/'rml/Section_15/ENERGIZE_SH.rml'),
                                                 schematic=True)
         components = {component['name']:i for i,component in enumerate(layout['components'])}
         diode = layout['components'][components['Diode']]
@@ -1767,7 +1767,7 @@ class WorkbenchTests(unittest.TestCase):
     def test_pgm_detail_envelopes_stay_on_reflecting_side(self):
         from beamline_core.schematic import _schematic_stations
 
-        document = workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         layout = workbench.build_beamline_layout(document,schematic=True)
         bounds = layout['range_hints_m']['pgm']
         stations = _schematic_stations(layout,bounds)
@@ -1799,7 +1799,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(checked,['Premirror M2','PG'])
 
     def test_internal_sideview_uses_weighted_rays_and_needs_no_rayui(self):
-        rml = ROOT/'files'/'ENERGIZE_SH.rml'
+        rml = ROOT/'files'/'rml/Section_15/ENERGIZE_SH.rml'
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             cfg = dict(rml_path=str(rml), ray_executable=str(path/'missing-rayui'),
@@ -1872,7 +1872,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertIsNone(workbench._heat_ml_pair(document))
 
     def test_capped_repeated_bilayers_are_used_for_ml_pgm(self):
-        document = workbench.inspect_rml(ROOT/'files'/'sotexs_2400_MLtest_SH.rml')
+        document = workbench.inspect_rml(ROOT/'files'/'rml/Section_04/sotexs_2400_MLtest_SH.rml')
         pair = workbench._heat_ml_pair(document)
         self.assertIsNotNone(pair)
         for index in pair:
@@ -1893,8 +1893,8 @@ class WorkbenchTests(unittest.TestCase):
 
     def test_selected_cooling_optics_follow_beamline(self):
         examples = (
-            ('sotexs_1200_Pt_Az_270_SH.rml', ['mirror','mirror','grating']),
-            ('EMIL/U17-DCM-CAT.rml', ['mirror','crystal','crystal']),
+            ('rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml', ['mirror','mirror','grating']),
+            ('rml/Section_12/U17-DCM-CAT.rml', ['mirror','crystal','crystal']),
         )
         for path, kinds in examples:
             with self.subTest(path=path):
@@ -2197,7 +2197,7 @@ class WorkbenchTests(unittest.TestCase):
                             for event in events))
 
     def test_nap_source_profile_resolves_harmonic_handoff_and_rejects_spurious_switch(self):
-        rml = ROOT/'files/NAP-LEEM_SH_gaussU.rml'
+        rml = ROOT/'files/rml/Section_08/NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(rml)
         with tempfile.TemporaryDirectory() as output:
             cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=8192,undulator_sync=workbench.ON_AXIS)
@@ -2225,7 +2225,7 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(cached,jobs[-1:])
 
     def test_ue48_scan_selects_harmonics_from_central_cone(self):
-        rml = ROOT/'files/EMIL/UE48-PGM-CAT.rml'
+        rml = ROOT/'files/rml/Section_12/UE48-PGM-CAT.rml'
         document = workbench.inspect_rml(rml)
         with tempfile.TemporaryDirectory() as output:
             cfg = dict(rml_path=str(rml),output_dir=output,rays_per_point=2048,
@@ -2335,7 +2335,7 @@ class WorkbenchTests(unittest.TestCase):
         self.assertIsNone(workers.baseline)
 
     def test_readonly_rml_source_range_releases_serial_client(self):
-        beamline = ROOT/'files'/'EMIL'/'U17-DCM-CAT.rml'
+        beamline = ROOT/'files'/'rml/Section_12'/'U17-DCM-CAT.rml'
         info = workbench.inspect_beamline(beamline)
         class FakeRay:
             numeric_parameter_io = dict(reads=0,writes=0,skips=0,fallbacks=0)

@@ -15,7 +15,7 @@ from beamline_core.gap_tuning import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RML = ROOT / 'files' / 'EMIL' / 'UE48-PGM-CAT.rml'
+RML = ROOT / 'files' / 'rml/Section_12' / 'UE48-PGM-CAT.rml'
 
 
 def quiet(*_):

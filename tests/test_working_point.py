@@ -43,7 +43,7 @@ class DetectorTests(unittest.TestCase):
 
 class WorkingPointTests(unittest.TestCase):
     def test_validate_point_without_changing_scan_harmonics(self):
-        source = engine.source_radiation_parameters(engine.inspect_rml(ROOT / 'files/EMIL/UE48-PGM-CAT.rml'))
+        source = engine.source_radiation_parameters(engine.inspect_rml(ROOT / 'files/rml/Section_12/UE48-PGM-CAT.rml'))
         point = checked_point(source, '650', '2,25', '3')
         self.assertEqual(point, WorkingPoint(650., 2.25, 3))
         cfg = {'harmonics': [1, 3, 5, 7]}

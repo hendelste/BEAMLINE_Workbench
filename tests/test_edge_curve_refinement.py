@@ -11,7 +11,7 @@ from beamline_core.configuration import DEFAULT_CONFIG
 
 class EdgeCurveRefinementTests(unittest.TestCase):
     def test_refined_curve_preserves_base_grid_and_counts_exact_points(self):
-        source = Path(__file__).resolve().parents[1] / 'files' / 'EMIL' / 'UE48-PGM-CAT.rml'
+        source = Path(__file__).resolve().parents[1] / 'files' / 'rml/Section_12' / 'UE48-PGM-CAT.rml'
         original = engine.inspect_rml(source)
         index = next(i for i, optic in enumerate(original['components']) if optic['type'] == 'Plane Grating')
         with tempfile.TemporaryDirectory() as temporary:

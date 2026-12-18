@@ -18,9 +18,10 @@ def check_rml_edit_before_energy(app, root, examples):
     """Reproduce the idle layout loop when Energy has not yet been mapped."""
     from beamline_core.working_point import WorkingPoint
     from beamline_core.workspace_navigation import _example_source_note
-    pgm = examples / 'EMIL' / 'UE48-PGM-CAT.rml'
+    pgm = examples / 'rml/Section_12' / 'UE48-PGM-CAT.rml'
     assert not _example_source_note(pgm)
-    assert 'Inspect only' in _example_source_note(examples / 'EMIL' / 'UE48-PGM-STXM.rml')
+    for path in (examples / 'rml/Section_12').glob('*.rml'):
+        assert not _example_source_note(path), path
     original = pgm.read_bytes()
     app._activate_beamline_rml(pgm)
     app.apply_working_point(WorkingPoint(650., 2.25, 3))
@@ -39,14 +40,14 @@ def check_rml_edit_before_energy(app, root, examples):
     with patch('tkinter.messagebox.askyesno', return_value=True):
         app._beamline_original_button.invoke()
     assert not app.rml_document['summary'].get('original_path')
-    app._activate_beamline_rml(examples / 'ELISA_LB_SH.rml')
+    app._activate_beamline_rml(examples / 'rml/Section_03/ELISA_LB_SH.rml')
     app._nav_groups['Start'].invoke()
     process_events(root, 'restore example')
 
 
 def check_monodesign_workers(app, root, examples, errors):
     """Run both real buttons with a small grid and no inherited checkout path."""
-    app._activate_beamline_rml(examples/'ENERGIZE_SH.rml')
+    app._activate_beamline_rml(examples/'rml/Section_15/ENERGIZE_SH.rml')
     app._show_mono_design_kind('pgm')
     process_events(root, 'ENERGIZE MonoDesign')
     for key, value in dict(energy_min_ev='990', energy_max_ev='1010', energy_step_ev='10',
@@ -76,7 +77,7 @@ def check_monodesign_workers(app, root, examples, errors):
     with patch.dict(os.environ, PYTHONPATH='', BEAMLINE_MONODESIGN_CACHE=str(examples.parent/'mono-cache')):
         for index, source in enumerate(('Beam height', 'RML profile', 'RML profile', 'UE48', 'UE48')):
             if index == 3:
-                app._activate_beamline_rml(examples/'EMIL'/'UE48-PGM-CAT.rml')
+                app._activate_beamline_rml(examples/'rml/Section_12'/'UE48-PGM-CAT.rml')
                 app._show_mono_design_kind('pgm')
                 process_events(root, 'UE48 MonoDesign')
                 md.variables['example_energy_eV'].set('650')
@@ -117,13 +118,13 @@ def check_monodesign_workers(app, root, examples, errors):
                 assert (profile['energy_eV'], profile['c']) == (650., 2.25)
             if index in (2, 4):
                 assert profile == previous['summary']['incident_profile']
-    app._activate_beamline_rml(examples/'ENERGIZE_SH.rml')
+    app._activate_beamline_rml(examples/'rml/Section_15/ENERGIZE_SH.rml')
     process_events(root, 'back to dipole')
 
 
 def check_mechanical_settings(app, root, examples):
     """Even byte-identical RML files can represent separate instruments."""
-    first = examples/'ENERGIZE_SH.rml'
+    first = examples/'rml/Section_15/ENERGIZE_SH.rml'
     second = examples.parent/'copy'/first.name
     second.parent.mkdir(exist_ok=True)
     original = first.read_bytes()
@@ -191,7 +192,7 @@ def main():
             from beamline_core.workbench_gui import BeamlineWorkbench
             from beamline_workbench.api import default_config
             config = default_config()
-            config.update(rml_path=str(examples/'ELISA_LB_SH.rml'), output_dir=str(folder/'results'))
+            config.update(rml_path=str(examples/'rml/Section_03/ELISA_LB_SH.rml'), output_dir=str(folder/'results'))
             def unexpected_dialog(self, **options):
                 raise AssertionError(f'Unexpected Tk dialog: {self.options!r}')
 
@@ -266,8 +267,8 @@ def main():
                     assert body.winfo_toplevel() == popup
                 assert app._source_gap_button.instate(['disabled'])  # ELISA uses a dipole
                 from beamline_core.working_point import WorkingPoint
-                pgm = examples / 'EMIL' / 'UE48-PGM-CAT.rml'
-                dcm = examples / 'EMIL' / 'U17-DCM-CAT.rml'
+                pgm = examples / 'rml/Section_12' / 'UE48-PGM-CAT.rml'
+                dcm = examples / 'rml/Section_12' / 'U17-DCM-CAT.rml'
                 if pgm.exists() and dcm.exists():
                     app._activate_beamline_rml(pgm)
                     app.apply_working_point(WorkingPoint(650., 2.25, 3))
@@ -331,7 +332,22 @@ def main():
                         hall.tree.see(key)
                         hall.tree.selection_set(key)
                         process_events(root, 'EMIL')
-                        assert hall.use.instate(['disabled'])
+                        assert hall.use.instate(['!disabled'])
+                        assert hall.tree.set(key, 'file') == pgm.name
+                        assert hall.detail.cget('text').startswith('Default')
+                        with patch('beamline_core.workbench_gui.ask_open_file', return_value=str(dcm)):
+                            hall.assign_button.invoke()
+                        hall.refresh()
+                        assert hall.file_for(key) == str(dcm.resolve())
+                        assert hall.detail.cget('text').startswith('Manual')
+                        with patch('tkinter.messagebox.askyesno', return_value=True):
+                            hall.unlink.invoke()
+                            assert Path(hall.file_for(key)).name == pgm.name
+                            hall.unlink.invoke()
+                            assert hall.use.instate(['disabled'])
+                        hall.tree.item('ELISA', open=True)
+                        hall.tree.see(key)
+                        process_events(root, 'Restore and unlink default')
                         position = hall.tree.yview()[0]
                         with patch('beamline_core.workbench_gui.ask_open_file', return_value=str(pgm)):
                             hall.assign_button.invoke()

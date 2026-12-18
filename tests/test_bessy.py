@@ -7,6 +7,27 @@ from beamline_core.bessy import CATALOG, CENTRES, catalog, load_library, section
 
 
 class TestBessy(unittest.TestCase):
+    def test_section_defaults(self):
+        from beamline_core.bessy import default_files, Hall
+        from beamline_core.rml import inspect_rml
+        hall = object.__new__(Hall)
+        hall.defaults = default_files()
+        hall.data = dict(files={}, extra={}, moved={})
+        lines = catalog(hall.data)
+        self.assertEqual(lines['SoTeXS'][0], 4)
+        emil = lines['EMIL'][2]
+        self.assertEqual(set(hall.defaults), {*emil, 'ENERGIZE', 'ELISA / LB · Low energy · ELIXIR'})
+        for key, file in hall.defaults.items():
+            path = Path(file)
+            expected = 12 if key in emil else 15 if key == 'ENERGIZE' else 3
+            self.assertEqual(path.parent.name, f'Section_{expected:02d}')
+            self.assertTrue(inspect_rml(path)['components'])
+            self.assertEqual(hall.file_for(key), file)
+            hall.data['files'][key] = 'manual.rml'
+            self.assertEqual(hall.file_for(key), 'manual.rml')
+            hall.data['files'][key] = ''
+            self.assertEqual(hall.file_for(key), '')
+
     def test_map(self):
         self.assertEqual(list(CATALOG), list(range(1, 17)))
         for number, (x, y) in enumerate(CENTRES, 1):

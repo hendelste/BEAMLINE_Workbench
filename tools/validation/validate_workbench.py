@@ -17,9 +17,9 @@ import beamline_workbench as workbench
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / 'beamline_workbench.py'
-DIPOLE = ROOT / 'files' / 'ELISA_LB_SH.rml'
-DCM = ROOT / 'files' / 'EMIL' / 'U17-DCM-CAT.rml'
-OPTICS = ROOT / 'files' / 'sotexs_1200_Pt_Az_270_SH.rml'
+DIPOLE = ROOT / 'files' / 'rml/Section_03/ELISA_LB_SH.rml'
+DCM = ROOT / 'files' / 'rml/Section_12' / 'U17-DCM-CAT.rml'
+OPTICS = ROOT / 'files' / 'rml/Section_04/sotexs_1200_Pt_Az_270_SH.rml'
 
 
 def run_worker(arguments, timeout, cancel=None, extra_env=None):

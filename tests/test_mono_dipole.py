@@ -58,7 +58,7 @@ class IncidentProfiles(unittest.TestCase):
         self.assertNotEqual(undulator, _incident_profile_cache(dict(request, config=dict(cfg, undulator_sync=PEAK)), point))
 
     def test_ue48_h3_matches_incoming_rays_before_mirror(self):
-        path = Path(__file__).resolve().parents[1]/'files/EMIL/UE48-PGM-CAT.rml'
+        path = Path(__file__).resolve().parents[1]/'files/rml/Section_12/UE48-PGM-CAT.rml'
         doc = engine.inspect_rml(path)
         with tempfile.TemporaryDirectory() as output:
             cfg = engine.validate_config(dict(rml_path=str(path), output_dir=output,

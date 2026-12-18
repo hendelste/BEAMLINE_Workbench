@@ -6,7 +6,8 @@ Open the tile on Home or choose **Design → BESSY II**. Select a numbered secti
 * **missing rml** means an assignment is needed or the saved file is unavailable. Reassign moved files. **Unlink** leaves the file intact.
 * Select any beamline or branch and use **Rename…** or F2. Only the local display name changes. The path, branches and section stay linked.
 * Choose a section to add a beamline, then select a beamline to add a branch. **Move…** moves the entire beamline and its branches. **Delete** removes only user-created entries and their local links.
-* The local library is stored in `bessy_ii.json` beside the Workbench settings. The map and catalogue work offline. No RML files are automatically assigned or copied.
+* The local library is stored in `bessy_ii.json` beside the Workbench settings. The map and catalogue work offline. The 11 EMIL branches, ENERGIZE and ELISA LB have default RMLs under `files/rml/Section_01` through `Section_16`. A source checkout uses its project files. Installed versions use the writable examples directory.
+* **Manual** assignments take priority even when a file is missing. **Use default** restores the shipped assignment. **Unlink** on a default leaves the branch unassigned until you restore it or choose another file.
 
 ## Catalogue and evidence
 
@@ -19,7 +20,7 @@ Section numbers follow the storage ring. The [HZB straight-section overview](htt
 | 1 | [KMC-1](https://helmholtz-berlin.de/pubbin/igama_output?gid=1604&modus=einzel&sprache=en&typoid=79865), [Optics Beamline](https://helmholtz-berlin.de/pubbin/igama_output?gid=1926&modus=einzel&sprache=en&typoid=79865), [IRIS](https://helmholtz-berlin.de/pubbin/igama_output?gid=1605&modus=einzel&sprache=en&typoid=79865) and [IRIS 2](https://helmholtz-berlin.de/pubbin/igama_output?gid=2444&modus=einzel&sprache=en&typoid=79865) |
 | 2 | BAMline, mySpot, [HE-SGM](https://helmholtz-berlin.de/pubbin/igama_output?gid=1606&modus=einzel&sprache=en&typoid=79865) |
 | 3 | U125-2, [ELISA at dipole 3](https://www.tandfonline.com/doi/full/10.1080/08940886.2022.2082213) with [two branches](https://www.helmholtz-berlin.de/pubbin/oai_publication?ID=115785&VT=1) and [ELIXIR on the low-energy branch](https://www.helmholtz-berlin.de/pubbin/igama_output?gid=2685&modus=einzel&sprache=en&typoid=79869) |
-| 4 | [ISISS](https://helmholtz-berlin.de/pubbin/igama_output?gid=1607&modus=einzel&sprache=en&typoid=79865), [BElChem-DCM](https://helmholtz-berlin.de/pubbin/igama_output?gid=2370&modus=einzel&sprache=en&typoid=79865) |
+| 4 | SoTeXS (local model using a modified U17 placeholder because the beamline and its source are unavailable in RayUI), [ISISS](https://helmholtz-berlin.de/pubbin/igama_output?gid=1607&modus=einzel&sprache=en&typoid=79865), [BElChem-DCM](https://helmholtz-berlin.de/pubbin/igama_output?gid=2370&modus=einzel&sprache=en&typoid=79865) |
 | 5 | [PM2-VEKMAG](https://helmholtz-berlin.de/pubbin/igama_output?gid=1937&modus=einzel&sprache=en&typoid=79865), BElChem-PGM (provisional) |
 | 6 | U41, including PEAXIS, TXM and METRIXS |
 | 7 | PTB (provisional grouping around U49-1, including [SX700 and FCM](https://www.ptb.de/cms/fileadmin/internet/fachabteilungen/abteilung_7/7.1_radiometrie/PTB-Mitt_2015_Reflektometrie_ENG.pdf)) |

@@ -38,6 +38,8 @@ def settings_path():
 def prepare_examples():
     """Copy missing examples atomically; never overwrite a user's existing file."""
     destination = data_dir() / 'files'
+    for number in range(1, 17):
+        (destination / 'rml' / f'Section_{number:02d}').mkdir(parents=True, exist_ok=True)
     if getattr(sys, 'frozen', False):
         return destination  # The portable launcher seeds these before application startup.
 

@@ -47,11 +47,11 @@ class MisalignmentTests(unittest.TestCase):
 
     def test_selectable_observation_planes_use_the_same_source_and_stop_at_target(self):
         files = Path(__file__).resolve().parents[1] / 'files'
-        energize = workbench.inspect_rml(files/'ENERGIZE_SH.rml')
+        energize = workbench.inspect_rml(files/'rml/Section_15/ENERGIZE_SH.rml')
         energize_planes = workbench._misalignment_observations(energize)
         self.assertEqual([name for _, name in energize_planes], ['Aperture', 'Aperture 1', 'Slit', 'Diode', 'Detector'])
         self.assertEqual(workbench._misalignment_default_observation(energize, energize_planes)[1], 'Detector')
-        path = files/'NAP-LEEM_SH_gaussU.rml'
+        path = files/'rml/Section_08/NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(path)
         planes = workbench._misalignment_observations(document)
         self.assertEqual([name for _, name in planes], ['AU1', 'Slit Horizontal', 'Slit Energy', 'Sample'])
@@ -97,7 +97,7 @@ class MisalignmentTests(unittest.TestCase):
             np.testing.assert_array_equal(launch[2].position, positions)
 
     def test_nap_leem_m2_preview_agrees_with_a_paired_trace(self):
-        path = Path(__file__).resolve().parents[1] / 'files/NAP-LEEM_SH_gaussU.rml'
+        path = Path(__file__).resolve().parents[1] / 'files/rml/Section_08/NAP-LEEM_SH_gaussU.rml'
         document = workbench.inspect_rml(path)
         with TemporaryDirectory() as output:
             config = dict(workbench.DEFAULT_CONFIG, rml_path=str(path), output_dir=output)

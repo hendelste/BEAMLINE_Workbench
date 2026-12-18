@@ -24,7 +24,7 @@ class PlotRenderingTests(unittest.TestCase):
         from pathlib import Path
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from beamline_core.plot_theme import Figure
-        for name in ('ENERGIZE_SH.rml', 'EMIL/UE48-PGM-CAT.rml'):
+        for name in ('rml/Section_15/ENERGIZE_SH.rml', 'rml/Section_12/UE48-PGM-CAT.rml'):
             document = engine.inspect_rml(Path(__file__).resolve().parents[1]/'files'/name)
             layout = engine.build_beamline_layout(document, schematic=True)
             for w,h,dpi in ((680,132,100), (2800,332,200)):
