@@ -47,7 +47,7 @@ from beamline_core.csv_export import csv_table
 from beamline_core import energy_precision
 from beamline_core.thermal_materials import THERMAL_MATERIALS
 from beamline_core.widths import _point_effective_samples, _point_width
-from beamline_core.thermal_comparison import (MIN_WIDTH_EFFECTIVE_SAMPLES, annotate_comparison_samples,
+from beamline_core.thermal_comparison import (annotate_comparison_samples,
                                               comparison_energies)
 from beamline_core.thermal_conduction import _focused_nodes
 from beamline_core.thermal_profile import OpticProfile, mechanical_profile

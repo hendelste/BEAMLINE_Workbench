@@ -9,6 +9,17 @@ from beamline_core import workbench_gui as gui
 
 
 class PlotRenderingTests(unittest.TestCase):
+    def test_bragg_point_uses_workbench_colormap(self):
+        from beamline_core.plot_theme import map_cmap
+        from beamline_core.thermal_scan import create_bragg_point_figure
+
+        setting = dict(energy_eV=800, c_factor=2.25, theta_deg=2., alpha_deg=1.)
+        optic = dict(name='M2', x_edges_mm=[-1, 0, 1], y_edges_mm=[-1, 0, 1],
+                     density_W_mm2=np.ones((2, 2)), absorbed_W=4.,
+                     footprint_width_mm=0., footprint_length_mm=0.)
+        fig = create_bragg_point_figure(dict(setting=setting, optics=[optic]))
+        self.assertEqual(fig.axes[0].collections[0].cmap.name, map_cmap().name)
+
     def test_home_diagram_fits_canvas(self):
         from pathlib import Path
         from matplotlib.backends.backend_agg import FigureCanvasAgg

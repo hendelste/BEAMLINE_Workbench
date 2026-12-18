@@ -26,6 +26,7 @@ def check_rml_edit_before_energy(app, root, examples):
     app.apply_working_point(WorkingPoint(650., 2.25, 3))
     app._nav_links['rml'].invoke()
     process_events(root, 'beamline before first energy view')
+    root.update_idletasks()
     editor = app._beamline_element_choice
     editor.current(1)
     editor.event_generate('<<ComboboxSelected>>')
@@ -323,13 +324,22 @@ def main():
                                                    y=round(hall.top+y*hall.scale))
                         assert hall.number == i and hall.tree.get_children()
                     with patch.object(hall, 'path', folder / 'test-hall.json'):
-                        hall.choose(12)
+                        hall.choose(None)
+                        hall.tree.item('ELISA', open=True)
+                        hall.tree.item('EMIL', open=True)
                         key = 'EMIL / UE48-PGM · CAT'
+                        hall.tree.see(key)
                         hall.tree.selection_set(key)
                         process_events(root, 'EMIL')
                         assert hall.use.instate(['disabled'])
+                        position = hall.tree.yview()[0]
                         with patch('beamline_core.workbench_gui.ask_open_file', return_value=str(pgm)):
                             hall.assign_button.invoke()
+                        process_events(root, 'Assign without moving the list')
+                        assert hall.number is None and hall.tree.selection() == (key,)
+                        assert hall.tree.item('ELISA', 'open') and hall.tree.item('EMIL', 'open')
+                        assert hall.tree.yview()[0] == position
+                        assert hall.tree.set(key, 'file') == pgm.name
                         assert load_library(hall.path)['files'][key] == str(pgm.resolve())
                         with patch('tkinter.simpledialog.askstring', side_effect=['My EMIL', 'My CAT']):
                             for item in ('EMIL', key):

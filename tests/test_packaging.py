@@ -1,5 +1,4 @@
 """Packaging contracts that protect installed and headless workflows."""
-import json
 import os
 from pathlib import Path
 import subprocess

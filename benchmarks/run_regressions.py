@@ -1,6 +1,5 @@
 """Run tracked regression modules, excluding untracked historical adapter tests."""
 import argparse
-import importlib
 import json
 from pathlib import Path
 import sys

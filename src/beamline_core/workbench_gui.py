@@ -1579,14 +1579,7 @@ def _dashboard_symbol(parent, key, ink, paper):
         canvas.create_line(*xy,fill=ink,width=1.8,capstyle='round',joinstyle='round')
     def ring(*box):
         canvas.create_oval(*box,outline=ink,width=1.6)
-    if key == 'bessy':
-        ring(4,4,26,26)
-        ring(9,9,21,21)
-        stroke(15,9,27,9)
-        stroke(9,15,9,27)
-        stroke(21,15,21,3)
-        stroke(15,21,3,21)
-    elif key in ('rml','log'):
+    if key in ('rml','log'):
         stroke(8,4,19,4,23,9,23,25,8,25,8,4)
         stroke(18,4,18,10,23,10)
         stroke(11,14,19,14)

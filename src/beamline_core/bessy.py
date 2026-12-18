@@ -329,7 +329,17 @@ class Hall:
                 data[group][key] = value
             _atomic_json(self.path,data)
             self.data = data
-            self.populate(focus or key)
+            if group == 'files' and self.tree.exists(key):
+                # Rebuilding the list collapses other sections and scrolls the
+                # selected branch away from its original position.
+                count = len(self.lines[key][2]) if key in self.lines else 0
+                label = Path(value).name if value else (f'{count} branches' if count else 'missing rml')
+                self.tree.set(key, 'file', label)
+                self.tree.selection_set(key)
+                self.tree.focus(key)
+                self.selected()
+            else:
+                self.populate(focus or key)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Could not save BESSY II library',str(exc),parent=self.app.root)
 
@@ -344,11 +354,12 @@ class Hall:
 
     def assign(self):
         from .workbench_gui import ask_open_file
-        old = self.data['files'].get(self.key) or self.app.variables['rml_path'].get()
+        key = self.key
+        old = self.data['files'].get(key) or self.app.variables['rml_path'].get()
         file = ask_open_file(parent=self.app.root,title='Assign RML',initialdir=str(Path(old).parent),
                              filetypes=[('RAY beamline','*.rml *.xml')])
         if file and self.valid(file):
-            self.save('files',self.key,str(Path(file).resolve()))
+            self.save('files',key,str(Path(file).resolve()))
 
     def remove(self):
         if messagebox.askyesno('Unlink RML','Remove this assignment? The file will be kept.',parent=self.app.root):

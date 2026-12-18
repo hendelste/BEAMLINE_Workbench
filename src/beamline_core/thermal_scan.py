@@ -725,7 +725,7 @@ def _create_saved_temperature_hotspot(result,view,figure,openings):
 
 
 def _bragg_figure(figure,title,caption,*,openings=''):
-    from beamline_core.plot_theme import Figure, map_cmap
+    from beamline_core.plot_theme import Figure
 
     fig = Figure(figsize=(12,7.3)) if figure is None else figure
     fig.clear()
@@ -737,6 +737,8 @@ def _bragg_figure(figure,title,caption,*,openings=''):
 
 
 def create_bragg_point_figure(bragg, *, figure=None, openings=''):
+    from beamline_core.plot_theme import map_cmap
+
     setting=bragg['setting']
     fig=_bragg_figure(figure,'Multilayer PGM · absorbed-power footprints',
         f"{setting['energy_eV']:g} eV · c = {setting['c_factor']:.4f} · M2 grazing angle {setting['theta_deg']:.3f}° · "

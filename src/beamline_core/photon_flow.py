@@ -1,7 +1,6 @@
 """Conservative ribbons for the photon streams already stored in a trace point."""
 from beamline_core import theme as paint
 from dataclasses import dataclass
-import math
 
 COLOURS = {'Beam': paint.CYAN, 'Blocked': paint.AMBER, 'Absorbed': paint.RED,
            'Other': paint.PURPLE, 'Before': paint.PINK, 'Unresolved': '#8291a3'}

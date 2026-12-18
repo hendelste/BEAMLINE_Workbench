@@ -3808,7 +3808,6 @@ from dataclasses import fields as dataclass_fields
 
 APP_VERSION = "0.170"
 EVENT_PREFIX = "@@SX700_EVENT@@"
-from beamline_core.version import BASE_DIR
 DEFAULT_PARAMETERS = dict(USER_PARAMETERS)
 _MATERIAL_DATA_SIGNATURE = ""
 
