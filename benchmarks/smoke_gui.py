@@ -90,10 +90,16 @@ def check_monodesign_workers(app, root, examples, errors):
             elif index == 2:
                 md.variables['example_energy_eV'].set('500')
                 md.variables['example_c'].set('1.7')
-            md.beam_profile_source.set(source if index < 3 else 'RML profile')
-            md.beam_selector.event_generate('<<ComboboxSelected>>')
+            if md.param_view.get() != 'Scan settings':
+                md.setup_page_buttons['Scan settings'][1].invoke()
+                process_events(root, 'open Scan settings')
+            assert md.beam_selector.winfo_ismapped(), 'Incident beam selector is not visible'
+            md.beam_selector.set(source if index < 3 else 'RML profile')
+            md.beam_selector.event_generate('<<ComboboxSelected>>', when='tail')
+            process_events(root, 'select incident beam')
             assert bool(md.trace_profile_button.winfo_manager()) == (index >= 3)
-            assert ('uniform' in md.beam_notice.cget('text')) == (index == 0 or index >= 3)
+            notice = md.beam_notice.cget('text')
+            assert ('uniform' in notice) == (index == 0 or index >= 3), (index, source, notice)
             button = md.trace_profile_button if index == 3 else md.calc_button
             print('Tk check:', button.cget('text'), flush=True)
             previous = md.result
