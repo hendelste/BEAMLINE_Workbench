@@ -12,6 +12,27 @@ from pathlib import Path
 from . import contamination
 
 
+def is_image_plane(component):
+    label = re.sub(r'[^a-z]', '', component.get('type', '').lower())
+    return label in ('imageplane', 'imageplanebundle', 'screen', 'detector')
+
+
+def experiment_index(components):
+    """Select the incident sample surface or the last monitor in RML order.
+
+    Accept both XML objects and inspection records. A bundle represents its
+    current world plane, not an average over the longitudinal sweep.
+    """
+    if len(components) < 2:
+        return None
+    last = components[-1]
+    if (last.get('name', '').strip().casefold() in ('sample', 'experiment')
+            and last.get('type', '').strip().casefold() in ('aperture', 'slit', 'plane mirror')):
+        return len(components) - 1
+    return next((i for i in range(len(components)-1, 0, -1)
+                 if is_image_plane(components[i])), None)
+
+
 def _xml_value(element):
     children=[child for child in element if child.tag is not ET.Comment]
     if not children: return (element.text or '').strip()
@@ -223,7 +244,7 @@ def inspect_rml(path):
         if film is not None:
             component['contamination'] = film
         components.append(component)
-    source=components[0]; target=components[-1]
+    source=components[0]; target=components[experiment_index(components) or -1]
     grating=next((o for o in components if any(p['id']=='cFactor' for p in o['parameters'])),None)
     def value(obj,key):
         if obj is None: return None

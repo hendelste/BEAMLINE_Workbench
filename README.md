@@ -1,6 +1,14 @@
-# BEAMLINE Workbench 0.901
+# BEAMLINE Workbench 0.902
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
+
+## Updates in 0.902
+
+- Double-click a linked BESSY II branch to activate its RML. The header shows the active file.
+- The [experiment plane](docs/Experimentebene.md) now has a consistent meaning across calculations. MonoDesign cross sections include refined data.
+- **Source → Detailed (LW) → Angular harmonics** shows individual harmonic contributions at the current K. Compare the reference electron with the real electron beam, overlay the entrance opening or compare tuning at the same photon energy.
+- **Broadband → Undulator harmonic → By harmonic** separates the estimated contributions in the selected energy window. At the same energy, the source order cannot be inferred from a detector spectrum alone.
+- Internal DCM point calculations now sample off-axis resonances and accelerate mirror intersections. Previous point caches will be recomputed. SoTeXS uses energy-dependent Bragg tracking. See the [DCM and SoTeXS checks](docs/DCM-SoTeXS-Vergleich.md).
 
 ## Updates in 0.901
 

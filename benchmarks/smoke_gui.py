@@ -112,6 +112,34 @@ def check_monodesign_workers(app, root, examples, errors):
                 assert all(row['effective_rays'] >= 16384 for row in profile['bands'])
                 if index == 2:
                     assert 'Cached profile.' in ' '.join(md.result['summary']['notes'])
+                    import numpy as np
+                    md._select_optic_view(2)
+                    process_events(root, 'Mirror before local refinement')
+                    axis = next(iter(md.single_plot.axes_map))
+                    axis.set_xlim(992, 998)
+                    axis.set_ylim(2.21, 2.23)
+                    md.cross_section._set_c(2.28)
+                    before = md.result
+                    md.refine_button.nametowidget(md.refine_button.cget('menu')).invoke(0)
+                    assert md.busy, (md.last_error, errors)
+                    deadline = time.monotonic() + 90
+                    while md.busy and time.monotonic() < deadline:
+                        process_events(root, 'Refine map')
+                    assert not errors and not md.busy and md.result is not before, (md.last_error, errors)
+                    md._select_optic_view(2)
+                    process_events(root, 'Refined mirror')
+                    md.design_menu_button.nametowidget(md.design_menu_button.cget('menu')).invoke('Cross section')
+                    process_events(root, 'Refined cross section')
+                    pane = md.cross_section
+                    assert pane.data['panel'] == 2 and 2.21 <= pane.data['c'] <= 2.23, pane.source_text.get()
+                    assert len(pane._refined_spans) == 1
+                    assert len(md.result['energies']) > len(before['energies'])
+                    np.testing.assert_array_equal(pane.line.get_xdata(), md.result['energies'])
+                    row = pane.data['row_lower']
+                    np.testing.assert_allclose(pane.line.get_ydata(), 100*md.result['optics']['mirror_reflectivity'][row])
+                    pane._set_c(2.28)
+                    pane.flush()
+                    assert not pane._refined_spans and 'Outside' in pane.source_text.get()
             else:
                 assert 'RML profile' in md.design_result_caption.get()
                 assert profile['rml'] == 'UE48-PGM-CAT.rml'
@@ -289,13 +317,41 @@ def main():
                     same.write_bytes(pgm.read_bytes())
                     app._activate_beamline_rml(same)
                     assert app.source_energy.get() == app.point_energy.get() == '100'
+                    app.variables['rays_per_point'].set('65536')
                     app._activate_beamline_rml(dcm)
                     process_events(root, "DCM working point")
+                    assert int(app.variables['rays_per_point'].get()) >= 262144
+                    assert int(app.variables['adaptive_min_rays'].get()) >= 262144
+                    assert app.variables['adaptive_rays'].get()
                     assert app.point_energy.get() == '3000'
+                    from beamline_core import workbench_engine as engine
+                    assert app._heat_sampling.get() == 'Fine ×4'
+                    app._nav_links['broadband'].invoke()
+                    process_events(root, 'CAT Broadband')
+                    app._heat_result = engine.calculate_heatload(
+                        engine.inspect_rml(dcm), energy_eV=3000, harmonic=3,
+                        sampling='Quick', cache_directory=folder / 'bb-cache')
+                    app._broadband_changed()
+                    for key, value in [('element', app._bb_editors['element'].cget('values')[-1]),
+                                       ('window', 'Passband ±0.05%'), ('harmonic', 'By harmonic'),
+                                       ('harmonic', 'H4')]:
+                        widget = app._bb_editors[key]
+                        widget.set(value)
+                        widget.event_generate('<<ComboboxSelected>>')
+                        process_events(root, 'Broadband ' + value)
+                        assert app._bb_vars[key].get() == value and not callback_errors, callback_errors
+                    assert 'H4' in app.plot_panels['broadband'].figure._suptitle.get_text()
                     assert not app.point_c.get() and not app.common_point
                     assert app.scan_context.review
                     app._misalignment_tab.refresh()
                     assert app._misalignment_tab.prepare_button.instate(['disabled'])
+                    app._activate_beamline_rml(Path(__file__).resolve().parents[1] /
+                                              'files/rml/Section_04/sotexs_2400_MLtest_SH.rml')
+                    assert int(app.variables['rays_per_point'].get()) == 65536
+                    app._energy_result_view.set('2d')
+                    process_events(root, "SoTeXS energy curves")
+                    assert app._default_bragg_curve()
+                    app._activate_beamline_rml(dcm)
                 check_monodesign_workers(app, root, examples, callback_errors)
                 check_mechanical_settings(app, root, examples)
                 from beamline_core import theme
@@ -365,6 +421,26 @@ def main():
                         hall.refresh()
                         assert hall.tree.item('EMIL', 'text') == 'My EMIL'
                         assert hall.tree.item(key, 'text') == 'My CAT'
+                        def double_click_row(row, column):
+                            hall.tree.see(row)
+                            process_events(root, 'Show BESSY II row')
+                            x, y, w, h = hall.tree.bbox(row, column)
+                            for _ in range(2):
+                                for event in ('<ButtonPress-1>', '<ButtonRelease-1>'):
+                                    hall.tree.event_generate(event, x=x+w//2, y=y+h//2)
+                            process_events(root, 'Open BESSY II row')
+                            assert app.right_tabs.select() == str(app.tabs['rml'])
+
+                        double_click_row(key, 'file')
+                        assert app.rml_document['summary']['filename'] == pgm.name
+                        app._nav_open('bessy')
+                        hall.choose(15)
+                        double_click_row('ENERGIZE', '#0')
+                        assert app.rml_document['summary']['filename'] == 'ENERGIZE_SH.rml'
+                        app._nav_open('bessy')
+                        hall.choose(12)
+                        hall.tree.selection_set(key)
+                        process_events(root, 'Select branch')
                         hall.use.invoke()
                         process_events(root, 'Use beamline')
                         assert app.right_tabs.select() == str(app.tabs['rml'])

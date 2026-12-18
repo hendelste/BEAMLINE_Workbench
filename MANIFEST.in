@@ -2,5 +2,5 @@ include BACKEND_PLAN.md
 recursive-include docs *.md *.png
 recursive-include benchmarks *.py *.json *.md
 recursive-include tools *.py *.txt
-recursive-include files *.rml AXUV.txt GaAsP.txt AuPlate.txt beamline_performance.csv
+recursive-include files *.rml AXUV.txt GaAsP.txt AuPlate.txt
 recursive-include examples *.md *.csv *.npz

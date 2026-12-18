@@ -181,6 +181,7 @@ class Hall:
         tree.configure(yscrollcommand=scroll.set)
         tree.bind('<<TreeviewSelect>>', self.selected)
         tree.bind('<ButtonRelease-1>', self.expand)
+        tree.bind('<Double-Button-1>', self.open_row)
         tree.bind('<F2>', lambda e: self.rename())
         tree.bind('<Return>', lambda e: self.activate())
         self.title = ttk.Label(side, style='Card.TLabel', font=(app.font,11,'bold'))
@@ -311,6 +312,17 @@ class Hall:
             tree.see(selected)
         self.selected()
         self.badges()
+
+    def open_row(self, event):
+        tree = self.tree
+        row = tree.identify_row(event.y)
+        if (row and tree.identify_region(event.x, event.y) in ('tree', 'cell')
+                and 'indicator' not in tree.identify_element(event.x, event.y)):
+            tree.selection_set(row)
+            tree.focus(row)
+            self.selected()
+            self.activate()
+        return 'break'
 
     def expand(self,event):
         row = self.tree.identify_row(event.y)

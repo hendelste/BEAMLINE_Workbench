@@ -304,7 +304,7 @@ def validate_config(raw, require_files=False):
             if not cfg[key] or not Path(cfg[key]).expanduser().is_file(): raise FileNotFoundError(f'{label} not found: {cfg[key]}')
         if cfg['mode']=='SURVEY':
             try:
-                from scipy.interpolate import RBFInterpolator
+                from scipy.interpolate import RBFInterpolator  # noqa: F401 - verify SURVEY support
             except ImportError as error:
                 raise ImportError('SURVEY needs SciPy. Install scipy or choose PRECISION.') from error
     return cfg

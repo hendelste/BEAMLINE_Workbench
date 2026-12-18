@@ -1295,7 +1295,7 @@ def _download_henke_powershell(url, target_path, timeout=45):
     if completed.returncode != 0:
         msg = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(
-            f"PowerShell-Download fehlgeschlagen"
+            "PowerShell-Download fehlgeschlagen"
             + (f": {msg}" if msg else ".")
         )
 

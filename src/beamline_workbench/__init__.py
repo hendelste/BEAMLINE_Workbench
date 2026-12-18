@@ -1,6 +1,8 @@
 """BEAMLINE Workbench application and supported calculation API."""
 from beamline_core.version import APP_VERSION as __version__
 
+__all__ = ["__version__", "main"]
+
 
 def main(argv=None):
     from .cli import main as cli_main

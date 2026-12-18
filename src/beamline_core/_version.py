@@ -1,2 +1,2 @@
 """Single source for distribution and application versions."""
-APP_VERSION = '0.901'
+APP_VERSION = '0.902'

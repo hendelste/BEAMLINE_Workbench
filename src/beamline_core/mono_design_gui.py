@@ -147,7 +147,7 @@ def _parameter_text_columns(p: SX700Parameters):
             f"Mirror ML periods  {p.mirror_ml_periods:d}",
         ]
     else:
-        optics += [f"Mirror simple stack"]
+        optics += ["Mirror simple stack"]
         for idx, (material, thickness) in enumerate(_mirror_simple_layers(p), start=1):
             optics += [f"Mirror L{idx:<12} {material} / {thickness:g} nm"]
     optics += [
@@ -2797,6 +2797,7 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         self.ax = self.figure.add_subplot(111)
         self.line, = self.ax.plot([], [], linewidth=1.7)
+        self._refined_spans = []
         self.ax.grid(True, which="major", alpha=.25)
         self.ax.set_xlabel("Photon energy E [eV]")
         self.empty = self.ax.text(.5,.5,"",ha="center",va="center",transform=self.ax.transAxes,
@@ -3024,6 +3025,7 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
         self._render()
 
     def _placeholder(self):
+        self._clear_refined_spans()
         if self._job is not None:
             self.after_cancel(self._job)
             self._job = None
@@ -3046,6 +3048,27 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
         self.toolbar.update();self._reset_readout();self.canvas.draw_idle()
         self.changed_callback()
 
+    def _clear_refined_spans(self):
+        for span in self._refined_spans:
+            span.remove()
+        self._refined_spans.clear()
+
+    def follow_refined_map(self, panel):
+        """Open the active map at the current c, or inside the zoomed patch."""
+        self.panel_text.set(self.titles[panel-1])
+        self._state['panel'] = panel
+        self._sync_scale_controls()
+        grid = self.result['summary']['design_grid']
+        local = grid.get('checked_refinement') or {}
+        patches = local.get('patches') or []
+        if local.get('source') == 'zoom' and len(patches) == 1:
+            rows = patches[0]['c']
+            if not rows[0] <= self._c <= rows[-1]:
+                self._set_c(rows[len(rows)//2])
+                self._clamp_note = 'Selected a row inside the refined zoom. '
+        self._axes_key = None
+        self.flush()
+
     def _render(self):
         self._job = None
         if self._disposed or self.result is None or self._c is None:
@@ -3062,6 +3085,14 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
             masked |= z <= 0
         series = np.ma.array(z, mask=masked, copy=True)
         self.line.set_data(data["energy_eV"], series)
+        self._clear_refined_spans()
+        grid = self.result.get('summary', {}).get('design_grid') or {}
+        patches = (grid.get('checked_refinement') or {}).get('patches') or []
+        for patch in patches:
+            if patch['c'][0] <= self._c <= patch['c'][-1]:
+                energies = patch['energy_eV']
+                self._refined_spans.append(self.ax.axvspan(
+                    energies[0], energies[-1], color=self.line.get_color(), alpha=.12, zorder=0))
         if changed:
             # Safe positive limits before switching to logarithmic axes.
             self.ax.set_xlim(data["energy_eV"][0], data["energy_eV"][-1])
@@ -3088,11 +3119,17 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
         self.ax.set_title(f"{data['title']} | c = {data['c']:.7g}",pad=10,fontsize=11)
         self.ax.format_coord = lambda x,y: cross_section_readout(self.data,x)
         source_name = Path(data["source_directory"]).name
-        self.source_text.set(f"Stored result: {source_name} | {data['polarization']} polarization | "
+        status = 'Refined grid' if grid.get('refined_from') else 'Stored result'
+        if patches:
+            status = 'Shaded · refined range' if self._refined_spans else 'Outside refined c range'
+        self.source_text.set(f"{status} | {source_name} | {data['polarization']} polarization | "
                              f"{len(z):,} energy points | c = {self._c:.7g}")
         method = (f"Linear c interpolation between {data['c_lower']:.7g} and {data['c_upper']:.7g}."
                   if data["interpolated"] else f"Original stored row at c = {self._c:.7g}.")
-        note = self._clamp_note+method+" No recalculation; uses the loaded result, not edited parameters."
+        note = self._clamp_note+method
+        if patches:
+            note += ' Refined c ranges ' + ', '.join(
+                f"{p['c'][0]:.7g}–{p['c'][-1]:.7g}" for p in patches)
         if np.any(masked):
             note += f" {np.count_nonzero(masked)} nonpositive/nonfinite values omitted from this display; exports retain original values."
         self.note_text.set(note)
@@ -3977,7 +4014,7 @@ class SX700App:
             ('Maps', self.single_frame), ('Side view', self.side_frame), ('Cross section', self.cross_section),
             ('Incident beam', self.incident_frame), ('Run details', self.details),
         ):
-            menu.add_command(label=name, command=lambda target=view: self.output_tabs.select(target))
+            menu.add_command(label=name, command=lambda target=view: self._open_design_view(target))
         menu.add_command(label='Plot controls', command=self._toggle_optic_plot_controls)
         menu.add_separator()
         action_items = []
@@ -5077,6 +5114,13 @@ class SX700App:
         self._map_check_result = None
         self._map_check_targets = ()
         self._launch_calculation(run_dir)
+
+    def _open_design_view(self, target):
+        if (target is self.cross_section and self.result is not None
+                and self.output_tabs.select() == str(self.single_frame)
+                and (self.result['summary'].get('design_grid') or {}).get('refined_from')):
+            self.cross_section.follow_refined_map(self.panel_names.index(self.selected_panel.get()))
+        self.output_tabs.select(target)
 
     def _map_check_window(self, result):
         if self.output_tabs.select() != str(self.single_frame):

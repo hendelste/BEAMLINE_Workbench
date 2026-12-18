@@ -2,7 +2,7 @@
 
 Open the tile on Home or choose **Design → BESSY II**. Select a numbered section on the supplied plan or use the section list. **Find** searches all sections by display name, branch or RML filename. **Clear** returns to the complete list.
 
-* Expand a beamline and select a branch, or select a beamline without branches. **Assign RML…** validates the selected file and stores the path. **Use beamline** or Enter opens it in the Beamline editor. Existing Workbench edits apply as usual.
+* Expand a beamline and select a branch, or select a beamline without branches. **Assign RML…** validates the selected file and stores the path. Double-click the name or filename to open the assigned RML in the Beamline editor. **Use beamline** and Enter do the same. Existing Workbench edits apply as usual.
 * **missing rml** means an assignment is needed or the saved file is unavailable. Reassign moved files. **Unlink** leaves the file intact.
 * Select any beamline or branch and use **Rename…** or F2. Only the local display name changes. The path, branches and section stay linked.
 * Choose a section to add a beamline, then select a beamline to add a branch. **Move…** moves the entire beamline and its branches. **Delete** removes only user-created entries and their local links.

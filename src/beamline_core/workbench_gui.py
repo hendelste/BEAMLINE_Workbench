@@ -3626,13 +3626,11 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         tk.Label(header, text='Beamline Workbench', background=self.HEADER_BG, foreground=paint.INK,
                  font=(self.font,13,'bold')).pack(side='left')
         self.root.bind('<F1>', self._show_tab_help)
-        self._workspace_beamline = ttk.Combobox(header, width=30, state='disabled', font=(self.font,13,'bold'))
+        self._workspace_beamline = tk.Label(header, width=30, anchor='e', text='No beamline selected',
+            background=self.HEADER_BG, foreground=paint.INK, font=(self.font,13,'bold'))
         self._workspace_beamline.pack(side='right')
         self._appearance_switch(header)
-        self._workspace_beamline.set('No beamline selected')
-        self._workspace_beamline.bind('<<ComboboxSelected>>', self._workspace_beamline_changed)
-        self._workspace_beamline_tip = _WorkbenchTooltip(self._workspace_beamline, 'Choose a saved beamline variant.')
-        self._workspace_beamline_choices = []
+        self._workspace_beamline_tip = _WorkbenchTooltip(self._workspace_beamline, 'Active RML')
         self._workspace_open_icon = open_file_icon(header)
         self._workspace_open_rml = ttk.Button(header, text='Open RML…', image=self._workspace_open_icon,
             compound='left', command=lambda: self._browse('rml_path'), style='Run.TButton')
@@ -3672,30 +3670,14 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self.source_view.set('Gap tuning')
         self._draw_source()
 
-    def _sync_workspace_beamline(self, path, group, variant, blocked):
-        choices = [(name, option) for name in sorted(self._beamline_library, key=str.casefold)
-                   for option in self._beamline_library[name]]
-        labels = [f'{name}  ·  {option}' for name, option in choices]
-        self._workspace_beamline_choices = choices
-        self._workspace_beamline.configure(values=labels, state='readonly' if choices and not blocked else 'disabled')
-        selected = (group, variant)
-        if selected in choices:
-            self._workspace_beamline.current(choices.index(selected))
-        else:
-            self._workspace_beamline.set(Path(path).name if path else 'No beamline selected')
+    def _sync_workspace_beamline(self, path, blocked):
+        self._workspace_beamline.configure(text=Path(path).name if path else 'No beamline selected')
+        self._workspace_beamline_tip.text = str(path) if path else 'Choose a beamline in BESSY II.'
         self._workspace_open_rml.configure(state='disabled' if blocked else 'normal')
         if path:
             self._workspace_open_rml.pack_forget()
         elif not self._workspace_open_rml.winfo_manager():
             self._workspace_open_rml.pack(side='right', padx=(0,10), after=self._workspace_beamline)
-
-    def _workspace_beamline_changed(self, _event=None):
-        index = self._workspace_beamline.current()
-        if 0 <= index < len(self._workspace_beamline_choices):
-            group, variant = self._workspace_beamline_choices[index]
-            self._beamline_group.set(group)
-            self._beamline_variant.set(variant)
-            self._beamline_variant_changed()
 
     def _show_tab_help(self,_event=None):
         focused = self.root.focus_get()
@@ -4706,7 +4688,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         view_bar=ttk.Frame(result,style='Card.TFrame',padding=(10,0,10,5));view_bar.pack(fill='x')
         caption=ttk.Label(view_bar,text='Plot',style='Card.TLabel')
         caption.grid(row=0,column=0,padx=(0,7))
-        chooser=ttk.Combobox(view_bar,textvariable=self.source_view,values=('2D / 3D','Central cuts','On-axis spectrum','Accepted spectrum','Flux vs energy','Gap tuning','Harmonic contributions'),state='readonly',width=26)
+        chooser=ttk.Combobox(view_bar,textvariable=self.source_view,state='readonly',width=26)
         self.source_view_editor=chooser
         chooser.grid(row=0,column=1);chooser.bind('<<ComboboxSelected>>',lambda e:self._draw_source())
         _parameter_help(chooser, 'Choose the spatial distribution, central cuts, fixed-gap spectrum or tuning curves. '
@@ -4719,6 +4701,29 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         spectrum_range.pack(side='left')
         _parameter_help(spectrum_range, 'Show the full spectrum or zoom around the selected harmonic. The dashed line marks its on-axis energy.', caption)
         spectrum_range.bind('<<ComboboxSelected>>',lambda e:self._draw_source())
+        self.angle_selection = tk.StringVar(value='Overview')
+        self.angle_passed = tk.BooleanVar(value=False)
+        self.angle_log = tk.BooleanVar(value=True)
+        self.angle_compare = tk.BooleanVar(value=False)
+        self.angle_controls = ttk.Frame(view_bar, style='Card.TFrame')
+        self.angle_beam = tk.StringVar(value='Real electron beam')
+        self.angle_beam_picker = ttk.Combobox(self.angle_controls, textvariable=self.angle_beam,
+            values=('Real electron beam', 'Single electron'), state='readonly', width=19)
+        self.angle_beam_picker.pack(side='left', padx=(6, 0))
+        self.angle_beam_picker.bind('<<ComboboxSelected>>', lambda event: self._draw_source())
+        _WorkbenchTooltip(self.angle_beam_picker, 'Single electron uses the reference orbit with zero emittance '
+                          'and energy spread. Both views use the same ring current and 0.1% photon bandwidth.')
+        self.angle_picker = ttk.Combobox(self.angle_controls, textvariable=self.angle_selection,
+                                         state='readonly', width=11)
+        self.angle_picker.pack(side='left', padx=8)
+        self.angle_picker.bind('<<ComboboxSelected>>', self._select_angle_order)
+        for label, variable in [('Through aperture', self.angle_passed), ('Log', self.angle_log)]:
+            ttk.Checkbutton(self.angle_controls, text=label, variable=variable,
+                            command=self._draw_source).pack(side='left')
+        self.angle_toggle = ttk.Checkbutton(self.angle_controls, text='Compare tuning',
+                                           variable=self.angle_compare, command=self._compare_angles)
+        self.angle_toggle.pack(side='left')
+        _WorkbenchTooltip(self.angle_toggle, 'Select one H order to compare the current K with its on-axis resonance at the same photon energy.')
         self.source_kim_toggle = ttk.Checkbutton(view_bar,text='Kim reference',variable=self.source_show_kim,
                                                  command=self._draw_source)
         _WorkbenchTooltip(self.source_kim_toggle, 'Kim estimates the central-cone flux from the on-axis intensity and '
@@ -4828,6 +4833,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         gap = tuple(config.get(key) for key in (
             'undulator_sync','front_width_mm','front_height_mm','exit_slit_height_mm','exit_slit_element',
             'grating_line_density_l_mm','undulator_offset_ev'))
+        if self.source_view.get() == 'Angular harmonics':
+            gap += ('angle maps',)
         return (self._source_document['rml_sha256'],*inputs,gap)
 
     def _source_cached_selection(self):
@@ -4889,7 +4896,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self.plot_panels['source'].replace(figure)
         self._source_showing_gap = False
 
-    def _source_set_energy_range(self,native_limits=None):
+    def _source_set_energy_range(self):
         if self._source_document is None:return
         p=source_radiation_parameters(self._source_document);current=float(self.source_energy.get())
         if p['kind']=='undulator':
@@ -4910,7 +4917,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
     def _source_aperture_changed(self, *_):
         if self._suspend or self._source_refreshing or self.closing:
             return
-        if self.source_view.get() in ('Harmonic contributions', 'Gap tuning'):
+        if self.source_view.get() in ('Harmonic contributions', 'Gap tuning', 'Angular harmonics'):
             self._source_tuning_changed()
 
     def _source_tuning_changed(self):
@@ -4963,7 +4970,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         if model=='Detailed (LW)':
             choices=('2D / 3D','Central cuts','On-axis spectrum','Accepted spectrum','Flux vs energy')
             if 'undulator' in source.get('type','').lower():
-                choices+=('Gap tuning','Harmonic contributions')
+                choices+=('Gap tuning','Harmonic contributions','Angular harmonics')
         elif model=='RayUI Gaussian':
             choices=('2D / 3D',)
         else:
@@ -5004,6 +5011,43 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         else:
             self.source_energy_label.configure(text='Energy [eV]')
             self.source_gap_controls.grid_remove()
+        if view == 'Angular harmonics':
+            self.angle_controls.grid(row=0, column=2, sticky='w')
+            from beamline_core.source_angles import electron_view
+            data = self._source_result or {}
+            available = 'ideal_angle_orders' in data
+            self.angle_beam_picker.configure(state='readonly' if available else 'disabled')
+            if not available:
+                self.angle_beam.set('Real electron beam')
+            orders = electron_view(data, self.angle_beam.get() == 'Single electron').get('angle_orders', ())
+            choices = ['Overview', 'All'] + [f'H{h}' if h else 'Below H1' for h in orders]
+            self.angle_picker.configure(values=choices)
+            if self.angle_selection.get() not in choices:
+                self.angle_selection.set('Overview')
+            single = self.angle_selection.get().startswith('H')
+            if not single:
+                self.angle_compare.set(False)
+        else:
+            self.angle_controls.grid_remove()
+
+    def _select_angle_order(self, event):
+        self.angle_compare.set(False)
+        self._draw_source()
+
+    def _compare_angles(self):
+        if self.angle_compare.get():
+            try:
+                h = int(self.angle_selection.get()[1:])
+                _sr_tune(source_radiation_parameters(self._source_document), self._source_inputs()[0], h)
+                cached = self._source_cache.get(self._source_key())
+                if cached is not self._source_result or cached is None or cached['metadata'].get('angle_comparison', {}).get('harmonic') != h:
+                    self._start_source_trace(force=True)
+                    return
+            except (ValueError, KeyError) as error:
+                self.angle_compare.set(False)
+                self.source_status.set(str(error))
+                return
+        self._draw_source()
 
     def _sync_source_parameter_pane(self, view):
         split = self._source_result_split
@@ -5046,6 +5090,18 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 (row['description'] or 'Physical parameter from the RML / displayed source calculation.'))
 
     def _show_source_notes(self):
+        if self.source_view.get() == 'Angular harmonics':
+            messagebox.showinfo('Angular harmonics',
+                'Harmonic sets the tuning. Calculate source samples a 0.1% band at that fixed K. '
+                'Single electron uses the reference orbit without divergence, energy spread or plot smoothing. '
+                'Its flux is scaled to the same current. Recalculate older results to enable both views. '
+                'Overview shows the four strongest emitted orders. Select an order to isolate it without changing K. '
+                'Compare tuning adds the same order at its own on-axis resonance.\n\n'
+                'The dashed line projects the entrance opening from the source centre. Through aperture '
+                'uses actual ray intersections. Percentages refer to each order before the opening. '
+                'Totals include rays outside the plot. Log spans four decades. Low N indicates fewer than '
+                '100 effective rays.', parent=self.root)
+            return
         if self.source_view.get() == 'Harmonic contributions':
             messagebox.showinfo('Harmonic contributions',
                 'The internal tracer samples the full 0.1% source band at one photon energy and one K. '
@@ -5116,11 +5172,15 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self.source_ray_count_editor.configure(state='normal' if enabled and self.source_model.get() in ('RayUI Gaussian','Compare') else 'disabled')
         self.source_model_editor.configure(state='readonly' if enabled else 'disabled')
         self.source_update_button.configure(state='normal' if enabled else 'disabled')
+        if self.source_view.get() == 'Angular harmonics':
+            self.angle_toggle.configure(state='normal' if enabled and self.angle_selection.get().startswith('H') else 'disabled')
         gap_view = self.source_view.get() == 'Gap tuning'
         self._source_table_export.configure(state='normal' if valid and not gap_view else 'disabled')
         has_export = getattr(self, '_source_gap_export_ready', False) if gap_view else self._source_result is not None
         if self.source_view.get() == 'Harmonic contributions':
             has_export = bool((self._source_result or {}).get('metadata',{}).get('harmonic_contributions'))
+        if self.source_view.get() == 'Angular harmonics':
+            has_export = 'angle_orders' in (self._source_result or {})
         self._source_csv_export.configure(state='normal' if has_export else 'disabled')
         self._source_figure_export.configure(state='normal' if has_export else 'disabled')
         self.source_stop_button.configure(state='normal' if self.busy and self._worker_kind=='source' and not self.cancel_requested else 'disabled')
@@ -5154,6 +5214,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 'front_height_mm','exit_slit_height_mm','exit_slit_element','grating_line_density_l_mm')}
             config['rml_path']=str(source_path)
             request.write_text(json.dumps(dict(config=config,rml_sha256=self._source_document['rml_sha256'],model=model,ray_rays=rays,
+                angle_maps=self.source_view.get() == 'Angular harmonics',
+                angle_compare=(int(self.angle_selection.get()[1:]) if self.source_view.get() == 'Angular harmonics'
+                               and self.angle_compare.get() and self.angle_selection.get().startswith('H') else None),
                 energy_eV=energy,harmonic=harmonic,distance_m=distance,grid_size=grid,current_mA=current,half_angle_mrad=angle,cancel_file=str(cancel),
                 tuning_cache_directory=None if fresh else str(Path(raw['output_dir']).expanduser().resolve()/'source_cache')),indent=2),encoding='utf-8')
             env=worker_environment(OPENBLAS_NUM_THREADS='4',OMP_NUM_THREADS='4',MKL_NUM_THREADS='4')
@@ -5226,6 +5289,22 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             return
         try:
             view=self.source_view.get()
+            if view == 'Angular harmonics':
+                from beamline_core.source_angles import angle_figure, electron_view
+                single = self.angle_beam.get() == 'Single electron'
+                result = electron_view(self._source_result, single)
+                ref = result['metadata'].get('angle_comparison') or {}
+                if self.angle_compare.get() and self.angle_selection.get() != 'H'+str(ref.get('harmonic')):
+                    self.angle_compare.set(False)
+                figure = angle_figure(result, self.angle_selection.get(), self.angle_passed.get(),
+                                      'log' if self.angle_log.get() else 'linear', self.angle_compare.get())
+                self.source_caption.set(('Fixed K · nearest harmonic · 0.1% BW · ' +
+                                         ('unsmoothed · zero emittance and energy spread' if single else 'smoothed density · full-angle totals'))
+                                        if 'angle_orders' in result else 'Select Calculate source for angular maps.')
+                self.plot_panels['source'].replace(figure)
+                self.dirty['source'] = False
+                self._source_showing_gap = False
+                return
             model=self.source_model.get();distance=float(self.source_distance.get())
             if model=='Compare':
                 figure=create_source_comparison_figure(self._source_result,distance_m=distance,view=view,
@@ -5526,6 +5605,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 form.bind_combobox(control)
         self._bb_vars = {key:tk.StringVar(value=value) for key,value in (
             ('element',''), ('side','Outgoing'), ('order','All orders'), ('quantity','Photon flux'),
+            ('harmonic','All'),
             ('window','Full spectrum'), ('extent','Beam core'), ('footprint_colour','Intensity'),
             ('energy_scale','Auto (95% flux)'))}
         self._bb_log = tk.BooleanVar(value=True)
@@ -5575,6 +5655,10 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self._bb_refine.pack(side='left',padx=(5,0))
         _WorkbenchTooltip(self._bb_refine,'Recalculate the displayed result with more start rays.')
         hints.update({
+            'harmonic': 'All sums all source harmonics. By harmonic plots each contribution with its share '
+                        'of the selected spectral window. Hn filters the spectrum and footprint. '
+                        'Below H1 denotes radiation below the first resonance midpoint. Low N means '
+                        'fewer than 100 effective packets in the window. Use Refine for more samples.',
             'footprint_colour': 'Photon energy colours individual photon-weighted sample hits in eV. '
                                 'Smooth footprint shows the photon-weighted local mean energy from all hits.',
             'energy_scale': 'Auto maps the middle 95% of photon flux in the visible area to the colour scale. '
@@ -5596,7 +5680,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
 
         for column,(key,title,choices) in enumerate((
                 ('element','Element',()), ('side','Stream',()), ('order','Grating order',()),
-                ('footprint_colour','Footprint colour',('Intensity','Photon energy')))):
+                ('harmonic','Undulator harmonic',()), ('footprint_colour','Footprint colour',('Intensity','Photon energy')))):
             selection.columnconfigure(column,weight=2 if key=='element' else 1)
             plot_field(selection,0,column,key,title,choices)
         for column in range(3):
@@ -5650,6 +5734,13 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             choices('order', ['All orders', *(f'm = {m:+d}' for m in orders)])
         else:
             choices('order', ['Before grating' if any(s['kind']=='grating' for s in stages) else 'No grating'])
+        source_stream = stages[0]['streams'].get('Outgoing', {}) if stages else {}
+        if stream is not None and source_stream.get('harmonics'):
+            choices('harmonic', ['All', 'By harmonic', *(
+                f'H{h}' if h else 'Below H1' for h in source_stream['harmonics'])])
+        else:
+            undulator = stages and self._heat_result['source'].get('kind') == 'undulator'
+            choices('harmonic', ['Recalculate' if undulator else 'N/A'])
         for key in ('quantity','window','extent'):
             self._bb_editors[key].configure(state='readonly' if stream is not None else 'disabled')
         self._bb_editors['footprint_colour'].configure(state='readonly' if stream is not None else 'disabled')
@@ -5681,7 +5772,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 v['quantity'], v['window'], v['extent'], self._bb_log.get(), figure=panel.make_figure(),
                 raw_cells=not self._bb_smooth_footprint.get(), smooth_footprint=self._bb_smooth_footprint.get(),
                 smooth_spectrum=self._bb_smooth_spectrum.get(), footprint_colour=v['footprint_colour'],
-                energy_scale=v['energy_scale']))
+                energy_scale=v['energy_scale'], split_harmonics=v['harmonic']=='By harmonic',
+                harmonic=(0 if v['harmonic']=='Below H1' else
+                          int(v['harmonic'][1:]) if v['harmonic'].startswith('H') else None)))
         self.dirty['broadband'] = False
 
     def _export_broadband_figure(self):
@@ -5699,7 +5792,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
     def _export_broadband_data(self):
         element = self._bb_vars['element'].get()
         stream = self._bb_vars['side'].get()
-        filename = _safe_stem(f'broadband_{element}_{stream}').lower()
+        harmonic = self._bb_vars['harmonic'].get()
+        filename = _safe_stem(f'broadband_{element}_{stream}_{harmonic}').lower()
         self._export_current_plot_data('broadband',f'{filename}.txt')
 
     def _build_heatload_tab(self):
@@ -6950,7 +7044,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                     self._heat_values['c_factor'].set(format(defaults['c_factor'],'.10g') if defaults['c_factor'] else '')
                 elements = heatload_elements(document)
                 self._cooling_optic_indices = {optic['index'] for optic in _cooling_optics(elements)}
-                labels = [f'{item["name"]} · {item["type"] if item["kind"]!="experiment" else "experiment"}'
+                labels = [f'{item["name"]} · {item["type"]}' + (' · experiment' if item.get('experiment') else '')
                           for item in elements]
                 self._heat_elements = {
                     label if labels.count(label)==1 else f'{label} ({item["index"]+1})':item
@@ -7546,6 +7640,47 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
     def _fixed_c_curve(self):
         return self._energy_result_view.get() == '2d' and not self._dcm_scan()
 
+    def _default_bragg_curve(self):
+        document = self._scan_rml_document()
+        return bool(self._fixed_c_curve() and not self._footprint_active()
+                    and self.scan_engine.get() == _SCAN_INTERNAL
+                    and document and _heat_ml_pair(document))
+
+    def _sync_dcm_sampling(self):
+        # Scope the adaptive preset to the DCM. Keep manual edits during a scan.
+        keys = ('rays_per_point', 'adaptive_min_rays', 'adaptive_max_rays', 'adaptive_rays')
+        saved = getattr(self, '_pre_dcm_sampling', None)
+        if self._dcm_scan() == (saved is not None):
+            return
+        if saved is None:
+            saved = {k:self.variables[k].get() for k in keys}
+            def count(key):
+                try:
+                    return int(saved[key])
+                except ValueError:
+                    return DEFAULT_CONFIG[key]
+            floor = max(262144, count('adaptive_min_rays'))
+            pilot = max(floor, count('rays_per_point'))
+            maximum = count('adaptive_max_rays')
+            if maximum <= pilot:
+                maximum = max(DEFAULT_CONFIG['adaptive_max_rays'], 2*pilot)
+            values = dict(zip(keys, (pilot, floor, maximum, True)))
+            self._pre_dcm_sampling = saved
+            self._pre_dcm_heat_sampling = self._heat_sampling.get()
+            if _HEAT_COUNTS[self._pre_dcm_heat_sampling] < _HEAT_COUNTS['Fine ×4']:
+                self._heat_sampling.set('Fine ×4')
+        else:
+            values = saved
+            self._pre_dcm_sampling = None
+            self._heat_sampling.set(self._pre_dcm_heat_sampling)
+        previous = self._suspend
+        self._suspend = True
+        try:
+            for key, value in values.items():
+                self.variables[key].set(value)
+        finally:
+            self._suspend = previous
+
     def _curve_scan_settings(self, settings):
         value = self.point_c.get().strip().replace(',', '.')
         if not value:
@@ -7583,6 +7718,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
 
     def _sync_energy_scan_inputs(self):
         fixed_c = self._fixed_c_curve()
+        bragg = self._default_bragg_curve()
         footprint = self._footprint_active()
         show_grid = self._energy_result_view.get() == 'map' and not self._dcm_scan()
         if hasattr(self, '_scan_first_step'):
@@ -7592,6 +7728,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 hint = 'Trace point (F5) records all elements with Internal. Select Element and Stage above the plot.'
             elif show_grid:
                 hint = 'Set the energy and c ranges. Preview workload shows how many points will be traced.'
+            elif bragg:
+                hint = 'On Bragg finds c at each energy. Use Fixed c for a constant setting.'
             elif fixed_c:
                 hint = 'Set the scan range or trace one point for footprints.'
             else:
@@ -7602,7 +7740,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 hint += ' Compare tracers requires Gap → On-axis resonance.'
             self._scan_first_step.set(hint)
             for run, _, _, _ in self.scan_buttons:
-                run.configure(text='Run energy scan' if self._dcm_scan() else
+                run.configure(text='Trace On Bragg' if bragg else 'Run energy scan' if self._dcm_scan() else
                                    'Run energy map' if show_grid else 'Run energy curve')
         if footprint:
             self._scan_range_row.pack_forget()
@@ -7824,11 +7962,10 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         for variable in (self.point_energy, self.point_c, *self._c_range_inputs):
             variable.trace_add('write', self._clear_scan_input_error)
         self._curve_scan_actions=ttk.Frame(row,style='Card.TFrame')
-        self.bragg_curve_button=ttk.Button(self._curve_scan_actions,text='Trace On Bragg',style='Action.TButton',
-            command=lambda:self.start_calculation(on_bragg=True))
+        self.bragg_curve_button=ttk.Button(self._curve_scan_actions,text='Run curve · Fixed c',style='Action.TButton',
+            command=lambda:self.start_calculation(single=True))
         _WorkbenchTooltip(self.bragg_curve_button,
-            'Use the Internal tracer and find a joint RCWA Bragg setting at every reachable energy. '
-            'See Bragg setting c(E) for the mirror and grating half-power status.')
+            'Use the same Curve c value at every energy instead of following the Bragg setting.')
         run=ttk.Button(row,text='Run scan',style='Run.TButton',command=self.start_calculation)
         stop=ttk.Button(row,text='Stop scan',style='Stop.TButton',command=self.cancel_calculation,state='disabled')
         setup=ttk.Button(navigation,text='Advanced…',style='Compact.TButton',command=lambda:self._open_setup('Advanced'))
@@ -9211,7 +9348,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         for editor in (self.thermal_sampling,self._thermal_optics):
             editor.configure(state='readonly' if thermal_available else 'disabled')
         thermal_bragg=bool(document and _heat_ml_pair(document))
-        if thermal_bragg:
+        if thermal_bragg and self.scan_engine.get()==_SCAN_INTERNAL:
             if not self.bragg_curve_button.winfo_manager():
                 self.bragg_curve_button.pack(side='left',fill='x',expand=True,padx=(0,4))
             self.bragg_curve_button.configure(state='disabled' if self.busy else 'normal')
@@ -9369,6 +9506,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             summary = (self._scan_rml_document() or {}).get('summary',{})
             if summary.get('original_path') and config['rml_path'] == summary['path']:
                 config['rml_path'] = summary['original_path']
+            # Keep the DCM preset out of global preferences across restarts.
+            if previous := getattr(self, '_pre_dcm_sampling', None):
+                config = validate_config({**config, **previous}, require_files=False)
             save_config(self._settings_file,config)
         except (ValueError,TypeError):
             # A partly typed number must not overwrite the last valid settings.
@@ -10016,6 +10156,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 if math.isfinite(energy):caption += f' · {energy:g} eV'
                 if math.isfinite(c_factor):caption += f' · c={c_factor:g}'
                 caption += f" · {int(traced_data.get('number_rays',0)):,} launched rays"
+            monitor = (traced_data or {}).get('experiment_target') if traced else (document.get('summary') or {}).get('target')
+            if monitor:
+                caption += f' · Experiment: {monitor}'
             reference = layout.get('reference') or {}
             if isinstance(reference,dict):
                 text = reference.get('caption')
@@ -10637,7 +10780,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         variants = list(self._beamline_library.get(group,{}))
         self._beamline_group_choice.configure(values=groups, state='readonly' if groups and not blocked else 'disabled')
         self._beamline_variant_choice.configure(values=variants, state='readonly' if variants and not blocked else 'disabled')
-        self._sync_workspace_beamline(path, group, self._beamline_variant.get(), blocked)
+        self._sync_workspace_beamline(path, blocked)
         changed = bool(summary.get('original_path'))
         self._workspace_beamline_status.configure(text=('RML · Changed' if changed else 'RML · Original') if document else '')
         if changed:
@@ -10862,6 +11005,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._input_rml_document = self.rml_document
             self._pgm_rml_identity = os.path.normcase(str(path.resolve()))
             self._refresh_pgm_controls()
+            self._sync_dcm_sampling()
             try:self._prefill_sideview_trace_inputs(build_beamline_layout(self.rml_document,effective_controls=self._pgm_controls))
             except (ValueError,TypeError,KeyError):pass
             self.rml_caption.set(f'{path.name} · active RML values')
@@ -11002,7 +11146,12 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             if not self._resolve_rml_selection():
                 return
             fixed_c = self._fixed_c_curve()
-            if fixed_c:
+            bragg_preview = self._default_bragg_curve()
+            if bragg_preview:
+                # Count one setting per energy. The actual c(E) is found at run time.
+                settings = dict(self._checked_scan_grid(self._raw_config()), mode='PRECISION', c_values=[2.25])
+                positions = 'energies with individual On Bragg settings'
+            elif fixed_c:
                 settings = self._curve_scan_settings(self._checked_scan_grid(self._raw_config()))
                 positions = f"energies at c = {float(settings['c_values'][0]):g}"
             else:
@@ -11010,7 +11159,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 settings = self._checked_scan_grid(self._raw_config())
                 positions = 'energies' if self._dcm_scan() else 'energy/c positions'
             settings['refine_absorption_edges'] = False
-            if 'energy' in self._fresh_results:
+            if bragg_preview or 'energy' in self._fresh_results:
                 import tempfile
                 with tempfile.TemporaryDirectory(prefix='beamline-plan-') as folder:
                     plan = scan_preflight(dict(settings, output_dir=folder), self.scan_engine.get())
@@ -11024,6 +11173,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             return
         lines = [
             f"{plan['grid_points']:,} configured {positions}",
+            'Cache reuse depends on the calculated Bragg settings.' if bragg_preview else
             f"{plan['cache_positions']:,} compatible cached positions on this grid",
             f"Up to {plan['new_trace_upper_bound']:,} new exact points",
             f"{plan['rays_per_trace']:,} initial rays or samples per point",
@@ -11032,7 +11182,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             lines.append('The SURVEY budget covers new traces on the base grid, for refinement and for validation. Cached traces are reused.')
         if edge_plan := plan['edge_refinement']:
             lines.append(f"{edge_plan['added_points']:,} additional absorption-edge energies · accurate Internal optics.")
-        if plan['ml_bragg_band']:
+        if not bragg_preview and plan['ml_bragg_band']:
             lines.append(f"Bragg detail targets Δc {plan['ml_flank_step']:g} within ±{plan['ml_flank_span']:g} in c.")
             lines.append(f"Full local sampling would take up to {plan['ml_flank_targets']:,} positions "
                          'on the band and flanks, before range limits and cache reuse.')
@@ -11382,8 +11532,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 if not self._resolve_rml_selection():
                     return
                 if not (single or point_action or on_bragg):
-                    single = self._fixed_c_curve()
-                    if not single:
+                    on_bragg = self._default_bragg_curve()
+                    single = self._fixed_c_curve() and not on_bragg
+                    if not single and not on_bragg:
                         self._apply_pending_c_range()
                 settings=self._raw_config()
                 if not point_action:
@@ -12338,6 +12489,12 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self.source_distance.set(str(metadata['distance_m']))
             self.source_model.set(model)
             self.source_view.set('2D comparison' if model == 'Compare' else '2D / 3D')
+            if 'angle_orders' in self._source_result:
+                self.source_view.set('Angular harmonics')
+                ref = metadata.get('angle_comparison')
+                self.angle_selection.set(f"H{ref['harmonic']}" if ref else 'Overview')
+                self.angle_compare.set(bool(ref))
+                self.angle_passed.set(False)
             self._sync_source_controls()
             self._sync_source_spectrum_range()
             self._populate_source_table()
@@ -13238,7 +13395,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                         build_schematic_figure(**schematic).savefig(path,dpi=300,facecolor=paint.PANEL)
                     self.status.set('Figure exported: '+Path(path).name)
                     return
-                if key=='source' and self._source_result is not None and self.source_view.get() != 'Gap tuning':
+                if key=='source' and self._source_result is not None and self.source_view.get() not in ('Gap tuning','Angular harmonics'):
                     model=self.source_model.get();distance=float(self.source_distance.get());view=self.source_view.get()
                     if model=='Compare':
                         figure=create_source_comparison_figure(self._source_result,distance_m=distance,view=view,

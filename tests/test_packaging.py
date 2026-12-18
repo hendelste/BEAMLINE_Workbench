@@ -37,9 +37,13 @@ class PackagingTests(unittest.TestCase):
         import hashlib
         root = Path(__file__).resolve().parents[1] / 'files'
         bundled = files('beamline_workbench').joinpath('resources', 'files')
+        self.assertEqual(
+            {p.relative_to(root) for p in root.rglob('*.rml')},
+            {p.relative_to(bundled) for p in bundled.rglob('*.rml')},
+        )
         for original in root.rglob('*'):
             if original.suffix.lower() == '.rml' or original.name in {
-                    'AXUV.txt', 'GaAsP.txt', 'AuPlate.txt', 'beamline_performance.csv'}:
+                    'AXUV.txt', 'GaAsP.txt', 'AuPlate.txt'}:
                 relative = original.relative_to(root)
                 self.assertEqual(hashlib.sha256(original.read_bytes()).digest(),
                                  hashlib.sha256(bundled.joinpath(*relative.parts).read_bytes()).digest(),
