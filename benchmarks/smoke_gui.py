@@ -3,6 +3,7 @@ import faulthandler
 import os
 from pathlib import Path
 import tempfile
+import time
 from unittest.mock import patch
 
 
@@ -11,6 +12,170 @@ def process_events(root, step):
     print(f'Tk check: {step}', flush=True)
     root.after(100, root.quit)
     root.mainloop()
+
+
+def check_rml_edit_before_energy(app, root, examples):
+    """Reproduce the idle layout loop when Energy has not yet been mapped."""
+    from beamline_core.working_point import WorkingPoint
+    from beamline_core.workspace_navigation import _example_source_note
+    pgm = examples / 'EMIL' / 'UE48-PGM-CAT.rml'
+    assert not _example_source_note(pgm)
+    assert 'Inspect only' in _example_source_note(examples / 'EMIL' / 'UE48-PGM-STXM.rml')
+    original = pgm.read_bytes()
+    app._activate_beamline_rml(pgm)
+    app.apply_working_point(WorkingPoint(650., 2.25, 3))
+    app._nav_links['rml'].invoke()
+    process_events(root, 'beamline before first energy view')
+    editor = app._beamline_element_choice
+    editor.current(1)
+    editor.event_generate('<<ComboboxSelected>>')
+    app._beamline_key_inputs['openingHeight'][1].set('1.4')
+    app._beamline_apply_parameters.invoke()
+    process_events(root, 'apply aperture edit')
+    root.update_idletasks()
+    assert app.rml_document['summary'].get('original_path')
+    assert pgm.read_bytes() == original
+    with patch('tkinter.messagebox.askyesno', return_value=True):
+        app._beamline_original_button.invoke()
+    assert not app.rml_document['summary'].get('original_path')
+    app._activate_beamline_rml(examples / 'ELISA_LB_SH.rml')
+    app._nav_groups['Start'].invoke()
+    process_events(root, 'restore example')
+
+
+def check_monodesign_workers(app, root, examples, errors):
+    """Run both real buttons with a small grid and no inherited checkout path."""
+    app._activate_beamline_rml(examples/'ENERGIZE_SH.rml')
+    app._show_mono_design_kind('pgm')
+    process_events(root, 'ENERGIZE MonoDesign')
+    for key, value in dict(energy_min_ev='990', energy_max_ev='1010', energy_step_ev='10',
+                           c_values='2.2, 2.3', rays_per_point='8192', max_ray_processes='1').items():
+        app.variables[key].set(value)
+    md = app._mono_design
+    md.beam_profile_source.set('RML profile')
+    md.variables['example_energy_eV'].set('1000')
+    md.variables['example_c'].set('2.25')
+    process_events(root, 'RML profile settings')
+    expected = dict(energy_min_ev=990, energy_max_ev=1010, energy_step_ev=10,
+                    c_start=2.2, c_stop=2.3, c_step=0.1)
+    for key, value in expected.items():
+        assert float(md.grid_entries[key].get()) == value, key
+    step = md.grid_entries['c_step']
+    step.delete(0, 'end')
+    step.insert(0, '0')
+    assert md.calc_button.instate(['disabled'])
+    step.delete(0, 'end')
+    step.insert(0, '0.1')
+    assert not md.calc_button.instate(['disabled'])
+    assert list(app._mono_design_scan_grid()[1]) == [2.2, 2.3]
+    assert not md.trace_profile_button.winfo_manager()
+    assert not md.setup_page_buttons['Profile'][1].winfo_manager()
+    assert [int(w.grid_info()['column']) for w in (md.beam_notice, md.calc_button)] == [0, 2]
+    assert 'broadband' in md.beam_notice.cget('text')
+    with patch.dict(os.environ, PYTHONPATH='', BEAMLINE_MONODESIGN_CACHE=str(examples.parent/'mono-cache')):
+        for index, source in enumerate(('Beam height', 'RML profile', 'RML profile', 'UE48', 'UE48')):
+            if index == 3:
+                app._activate_beamline_rml(examples/'EMIL'/'UE48-PGM-CAT.rml')
+                app._show_mono_design_kind('pgm')
+                process_events(root, 'UE48 MonoDesign')
+                md.variables['example_energy_eV'].set('650')
+                md.variables['example_c'].set('2.25')
+            elif index == 2:
+                md.variables['example_energy_eV'].set('500')
+                md.variables['example_c'].set('1.7')
+            md.beam_profile_source.set(source if index < 3 else 'RML profile')
+            md.beam_selector.event_generate('<<ComboboxSelected>>')
+            assert bool(md.trace_profile_button.winfo_manager()) == (index >= 3)
+            assert ('uniform' in md.beam_notice.cget('text')) == (index == 0 or index >= 3)
+            button = md.trace_profile_button if index == 3 else md.calc_button
+            print('Tk check:', button.cget('text'), flush=True)
+            previous = md.result
+            button.invoke()
+            assert md.busy, (md.last_error, errors)
+            deadline = time.monotonic() + 90
+            while md.busy and time.monotonic() < deadline:
+                root.after(100, root.quit)
+                root.mainloop()
+            assert not errors, errors
+            assert not md.busy and md.result and md.result is not previous, md.last_error
+            profile = md.result['summary'].get('incident_profile')
+            if index == 0:
+                assert not profile and 'Uniform beam' in md.design_result_caption.get()
+                continue
+            assert profile['number_of_rays'] > 0 and profile['cdf'][-1] > .999
+            if index < 3:
+                assert 'Dipole' in md.design_result_caption.get()
+                assert profile['rml'] == 'ENERGIZE_SH.rml'
+                assert profile['edges_eV'][::len(profile['bands'])] == [990., 1010.]
+                assert all(row['effective_rays'] >= 16384 for row in profile['bands'])
+                if index == 2:
+                    assert 'Cached profile.' in ' '.join(md.result['summary']['notes'])
+            else:
+                assert 'RML profile' in md.design_result_caption.get()
+                assert profile['rml'] == 'UE48-PGM-CAT.rml'
+                assert (profile['energy_eV'], profile['c']) == (650., 2.25)
+            if index in (2, 4):
+                assert profile == previous['summary']['incident_profile']
+    app._activate_beamline_rml(examples/'ENERGIZE_SH.rml')
+    process_events(root, 'back to dipole')
+
+
+def check_mechanical_settings(app, root, examples):
+    """Even byte-identical RML files can represent separate instruments."""
+    first = examples/'ENERGIZE_SH.rml'
+    second = examples.parent/'copy'/first.name
+    second.parent.mkdir(exist_ok=True)
+    original = first.read_bytes()
+    second.write_bytes(original)
+    md = app._mono_design
+    v = md.variables
+    default = float(v['crit_distance'].get())
+    md.setup_page_buttons['PGM'][1].invoke()
+    v['crit_distance'].set('2.66')
+    v['theta_min_deg'].set('72.1')
+    v['mirror_length_mm'].set('221.12345678')
+    md.geometry_auto_buttons['mirror_axis_dx_mm'].invoke()
+    v['mirror_axis_dx_mm'].set('-0.375')
+    app._activate_beamline_rml(second)
+    process_events(root, 'independent mechanical settings')
+    assert float(v['crit_distance'].get()) == default
+    assert v['mirror_axis_dx_auto'].get()
+    v['crit_distance'].set('3.42')
+    app._activate_beamline_rml(first)
+    process_events(root, 'restore mechanical settings')
+    assert float(v['crit_distance'].get()) == 2.66
+    assert float(v['theta_min_deg'].get()) == 72.1
+    assert float(v['mirror_length_mm'].get()) == 221.12345678
+    assert not v['mirror_axis_dx_auto'].get() and float(v['mirror_axis_dx_mm'].get()) == -.375
+    assert float(v['mirror_downstream_edge_offset_mm'].get()) == (
+        float(v['optic_dx_mm'].get()) - 221.12345678/2)
+    v['crit_distance'].set('-1')
+    app._activate_beamline_rml(second)
+    assert float(v['crit_distance'].get()) == 3.42
+    app._activate_beamline_rml(first)
+    assert float(v['crit_distance'].get()) == 2.66
+    md.mechanics_reset.invoke()
+    app._activate_beamline_rml(second)
+    app._activate_beamline_rml(first)
+    assert float(v['crit_distance'].get()) == default
+    assert first.read_bytes() == second.read_bytes() == original
+
+
+def check_heatload_cancel(app, root, errors):
+    """The Stop button must appear during a real power calculation."""
+    app._nav_links['heatload'].invoke()
+    process_events(root, 'Heatload')
+    with patch.dict(os.environ, PYTHONPATH=''):
+        app.heatload_run_button.invoke()
+        assert app.busy and app._heat_stop_button.winfo_manager(), errors
+        assert app._heat_stop_button.instate(['!disabled'])
+        app._heat_stop_button.invoke()
+        deadline = time.monotonic() + 30
+        while app.busy and time.monotonic() < deadline:
+            root.after(100, root.quit)
+            root.mainloop()
+        assert not app.busy and not app._heat_stop_button.winfo_manager()
+        assert app.heatload_run_button.instate(['!disabled'])
 
 
 def main():
@@ -40,20 +205,43 @@ def main():
                 app = BeamlineWorkbench(root, initial_config=config)
                 root.update_idletasks()
                 process_events(root, "initial beamline")
+                # Exercise the actual Tk distance type used by the cooling dialogs.
+                from beamline_core.workbench_gui import _flow_workbench_buttons
+                from tkinter import ttk
+                row = ttk.Frame(root, height=1)
+                action = ttk.Button(row, text='Optic')
+                with patch.object(row, 'winfo_width', return_value=240):
+                    _flow_workbench_buttons(row, [action])
+                    _flow_workbench_buttons(row, [action])
+                    assert row.winfo_pixels(row.cget('height')) == action.winfo_reqheight()
+                row.destroy()
                 assert app.rml_document is not None
                 assert tuple(app._nav_groups) == ('Start', 'Design', 'Performance', 'Engineering', 'Results', 'Tools')
                 assert all(button.cget('image') for button in app._nav_groups.values())
                 assert app.point_button.cget('image') and app.point_button.master == app._nav_primary
-                with patch.object(app, 'start_calculation', side_effect=AssertionError('unexpected trace')):
+                check_rml_edit_before_energy(app, root, examples)
+                with patch.object(app, 'start_calculation') as start:
                     app._nav_groups['Performance'].invoke()
                     process_events(root, "Performance")
                     for key in ('map', 'footprint', '2d'):
                         app._nav_links[key].invoke()
                         process_events(root, key)
                         assert app._nav_active == 'Performance' and app._nav_last['Performance'] == key
+                        assert bool(app._scan_range_row.winfo_manager()) == (key != 'footprint')
+                        assert bool(app._edge_controls.winfo_manager()) == (key == '2d')
+                        assert bool(app.scan_buttons[0][0].winfo_manager()) == (key != 'footprint')
+                        assert app._energy_figure_export.instate(['disabled'])
+                        start.assert_not_called()
+                        assert app._scan_shortcut() == 'break'
+                        if key == 'footprint':
+                            start.assert_called_once_with(point_action='point')
+                        else:
+                            start.assert_called_once_with()
+                        start.reset_mock()
                     app._nav_groups['Start'].invoke()
                     process_events(root, "Start")
                     assert app._nav_active == 'Start'
+                    start.assert_not_called()
                 print('Tk check: construct MonoDesign', flush=True)
                 app._show_mono_design_kind('pgm')
                 root.update_idletasks()
@@ -106,6 +294,55 @@ def main():
                     assert app.scan_context.review
                     app._misalignment_tab.refresh()
                     assert app._misalignment_tab.prepare_button.instate(['disabled'])
+                check_monodesign_workers(app, root, examples, callback_errors)
+                check_mechanical_settings(app, root, examples)
+                from beamline_core import theme
+                assert theme.is_light and app.appearance.get() == 'Light'
+                result = app._mono_design.result
+                for parent, mode in ((app._workspace_beamline.master, 'Dark'),
+                                     (app.tabs['setup'], 'Light')):
+                    control = next(w for w in descendants(parent) if isinstance(w, ttk.Radiobutton)
+                                   and str(w.cget('variable')) == str(app.appearance)
+                                   and str(w.cget('value')) == mode)
+                    control.invoke()
+                    process_events(root, mode)
+                    assert theme.is_light == (mode == 'Light')
+                    assert app._mono_design.result is result and not app._mono_design.busy
+                check_heatload_cancel(app, root, callback_errors)
+                if pgm.exists():
+                    from beamline_core.bessy import CENTRES, load_library
+                    root.deiconify()
+                    app._nav_open('dashboard')
+                    process_events(root, 'Home')
+                    app.bessy_tile.event_generate('<Button-1>')
+                    process_events(root, 'BESSY II')
+                    hall = app.bessy
+                    assert hall.canvas.winfo_ismapped()
+                    for i, (x, y) in enumerate(CENTRES, 1):
+                        hall.canvas.event_generate('<Button-1>', x=round(hall.left+x*hall.scale),
+                                                   y=round(hall.top+y*hall.scale))
+                        assert hall.number == i and hall.tree.get_children()
+                    with patch.object(hall, 'path', folder / 'test-hall.json'):
+                        hall.choose(12)
+                        key = 'EMIL / UE48-PGM · CAT'
+                        hall.tree.selection_set(key)
+                        process_events(root, 'EMIL')
+                        assert hall.use.instate(['disabled'])
+                        with patch('beamline_core.workbench_gui.ask_open_file', return_value=str(pgm)):
+                            hall.assign_button.invoke()
+                        assert load_library(hall.path)['files'][key] == str(pgm.resolve())
+                        with patch('tkinter.simpledialog.askstring', side_effect=['My EMIL', 'My CAT']):
+                            for item in ('EMIL', key):
+                                hall.tree.selection_set(item)
+                                process_events(root, 'Select before rename')
+                                hall.rename_button.invoke()
+                        hall.refresh()
+                        assert hall.tree.item('EMIL', 'text') == 'My EMIL'
+                        assert hall.tree.item(key, 'text') == 'My CAT'
+                        hall.use.invoke()
+                        process_events(root, 'Use beamline')
+                        assert app.right_tabs.select() == str(app.tabs['rml'])
+                        assert app.rml_document['summary']['filename'] == pgm.name
                 assert not callback_errors, callback_errors
                 print("Tk check: close desktop", flush=True)
             finally:

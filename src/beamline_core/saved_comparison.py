@@ -9,7 +9,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from .photon_balance import balance_rows
-from .results import load_result
+from .results import load_result, central_cone_profile
 
 
 SCAN = {
@@ -18,7 +18,8 @@ SCAN = {
     'spot_ver_um': ('Vertical FWHM', 'µm'),
     'resolving_power': ('Resolving power', 'E/ΔE'),
     'transmission_percent': ('Transmission', '%'),
-    'source_flux': ('Stored source flux', 'ph/s per 0.1% BW'),
+    'central_cone_flux': ('LW central-cone reference', 'ph/s per 0.1% BW'),
+    'source_flux': ('Stored trace source flux', 'ph/s per 0.1% BW'),
     'axuv_current_A': ('AXUV', 'A'), 'gaasp_current_A': ('GaAsP', 'A'),
     'auplate_current_A': ('Gold plate', 'A'),
     'grating_efficiency_percent': ('Grating efficiency', '%'),
@@ -137,6 +138,9 @@ def read_run(path):
                     array = bundle[key]
                     if array.ndim != 1 or not len(array) or (key == 'energies' and not np.isfinite(array).all()):
                         raise ValueError('Invalid saved scan axes.')
+                reference = central_cone_profile(bundle)
+                if reference is not None:
+                    bundle['fields']['central_cone_flux'] = np.broadcast_to(reference,bundle['allowed_mask'].shape)
                 return Run(path, 'Scan', m, bundle)
             m = json.loads(archive['metadata'].item())
             if m.get('result_type') == 'cooling_fem' and m.get('optics'):

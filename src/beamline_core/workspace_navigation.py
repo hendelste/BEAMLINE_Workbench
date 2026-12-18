@@ -1,4 +1,5 @@
 """Two-level workspace navigation, with a persistent shortcut to the working point."""
+from beamline_core import theme as paint
 import math
 import tkinter as tk
 from tkinter import ttk
@@ -6,13 +7,33 @@ from tkinter import ttk
 
 GROUPS = {
     'Start': (('dashboard', 'Home'), ('examples', 'Examples…'), ('new', 'New project…')),
-    'Design': (('rml', 'Beamline'), ('source', 'Source'), ('monodesign', 'MonoDesign'), ('sideview', 'Side view')),
+    'Design': (('bessy', 'BESSY II'), ('rml', 'Beamline'), ('source', 'Source'), ('monodesign', 'MonoDesign'), ('sideview', 'Side view')),
     'Performance': (('2d', 'Energy curves'), ('map', 'Energy maps'), ('footprint', 'Footprints'),
                     ('balance', 'Photon balance…')),
     'Engineering': (('heatload', 'Heatload'), ('broadband', 'Broadband'), ('misalignment', 'Misalignment')),
     'Results': (('history', 'History'), ('comparison', 'Comparison…'), ('statistics', 'Statistics')),
     'Tools': (('setup', 'Settings'), ('cpu', 'Resources'), ('log', 'Run log'), ('ai_tools', 'AI tools')),
 }
+
+
+def _example_source_note(path):
+    """Read the first beamline object without building a full parameter tree."""
+    from xml.etree import ElementTree as ET
+    from .workbench_engine import source_kind
+
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return 'Check RML'
+    source = root.find('./object' if root.tag == 'beamline' else './beamline/object')
+    if source is None:
+        return 'Check RML'
+    name = source.get('type') or 'unknown'
+    try:
+        source_kind(name)
+    except ValueError:
+        return f'Inspect only · {name}'
+    return ''
 
 
 def _icon(parent, group, colour):
@@ -66,7 +87,7 @@ class WorkspaceNavigation:
         nav.pack(fill='x', before=self.right_tabs.master)
         self._nav_primary = tk.Frame(nav, background=self.NAV_BG)
         self._nav_primary.pack(fill='x')
-        self._nav_secondary = tk.Frame(nav, background='white')
+        self._nav_secondary = tk.Frame(nav, background=paint.PANEL)
         self._nav_secondary.pack(fill='x')
         self._nav_groups = {}
         self._nav_links = {}
@@ -76,43 +97,46 @@ class WorkspaceNavigation:
         for group, links in GROUPS.items():
             button = self._nav_button(self._nav_primary, group, lambda g=group: self._nav_open(
                 self._nav_last.get(g, GROUPS[g][0][0])), self.NAV_BG, bold=True)
-            self._nav_icons[group] = _icon(button, group, self.TEAL)
+            self._nav_icons[group] = _icon(button, group, paint.AMBER)
             button.configure(image=self._nav_icons[group], compound='left')
             self._nav_groups[group] = button
             _WorkbenchTooltip(button, '  ·  '.join(label for _, label in links))
             for key, label in links:
                 self._nav_links[key] = self._nav_button(self._nav_secondary, label,
-                    lambda k=key: self._nav_open(k), 'white')
+                    lambda k=key: self._nav_open(k), paint.PANEL)
         self.install_point_controls(self._nav_primary)
-        self._nav_icons['point'] = _icon(self.point_button, 'point', 'white')
+        self._nav_icons['point'] = _icon(self.point_button, 'point', paint.ON_AMBER)
         self.point_button.configure(image=self._nav_icons['point'], compound='left')
         _WorkbenchTooltip(self.point_button,
             'Optional. Copy energy, harmonic and c to single-point tools. Scans keep their energy grid and harmonics.')
         _WorkbenchTooltip(self._nav_links['balance'], 'Inspect stored photon streams and losses. No new trace.')
-        self._nav_summary = tk.Label(self._nav_secondary, bg='white', fg=self.TEAL, anchor='e',
+        self._nav_summary = tk.Label(self._nav_secondary, bg=paint.PANEL, fg=paint.AMBER, anchor='e',
                                      font=(self.font, 10, 'bold'))
         self._nav_summary.bind('<Button-1>', lambda _: self.show_working_point())
         self._nav_summary.configure(cursor='hand2')
         self._point_summary()
         nav.bind('<Configure>', self._layout_workspace_nav)
+        # The parent can be configured before the two rows have a usable width.
+        for row in (self._nav_primary, self._nav_secondary):
+            row.bind('<Map>', self._layout_workspace_nav, add='+')
         self._sync_workspace_nav()
         self.root.after_idle(self._layout_workspace_nav)
 
     def _nav_button(self, parent, label, command, bg, bold=False):
         button = tk.Button(parent, text='  '+label if bold else label, command=command, bg=bg, fg=self.INK,
             font=(self.font, 10, 'bold' if bold else 'normal'), activebackground=self.NAV_SELECTED,
-            activeforeground=self.BLUE, relief='flat', borderwidth=0, padx=8, pady=4,
-            highlightthickness=1, highlightbackground=bg, highlightcolor=self.BLUE, takefocus=True)
+            activeforeground=paint.AMBER, relief='flat', borderwidth=0, padx=8, pady=4,
+            highlightthickness=1, highlightbackground=bg, highlightcolor=paint.AMBER, takefocus=True)
         button.bind('<Return>', lambda _: button.invoke())
         return button
 
-    def _layout_workspace_nav(self, _event=None):
+    def _layout_workspace_nav(self, _event=None, *, refresh_icons=False):
         from .workbench_gui import _flow_workbench_buttons
         if not getattr(self, '_nav_active', None):
             return
-        if self._nav_icons['point'].width() != max(17, round(self.root.winfo_fpixels('14p'))):
+        if refresh_icons or self._nav_icons['point'].width() != max(17, round(self.root.winfo_fpixels('14p'))):
             for name, button in {**self._nav_groups, 'point': self.point_button}.items():
-                icon = _icon(button, name, 'white' if name == 'point' else self.TEAL)
+                icon = _icon(button, name, paint.ON_AMBER if name == 'point' else paint.AMBER)
                 self._nav_icons[name] = icon
                 button.configure(image=icon)
         _flow_workbench_buttons(self._nav_primary, [*self._nav_groups.values(), self.point_button])
@@ -147,8 +171,8 @@ class WorkspaceNavigation:
             bg = self.NAV_SELECTED if g == group else self.NAV_BG
             button.configure(bg=bg, highlightbackground=bg)
         for k, _ in GROUPS[group]:
-            bg = self.NAV_SELECTED if k == key else 'white'
-            self._nav_links[k].configure(bg=bg, highlightbackground=bg, fg=self.BLUE if k == key else self.INK,
+            bg = self.NAV_SELECTED if k == key else paint.PANEL
+            self._nav_links[k].configure(bg=bg, highlightbackground=bg, fg=paint.AMBER if k == key else self.INK,
                                         font=(self.font, 10, 'bold' if k == key else 'normal'))
         self._layout_workspace_nav()
         self.root.after_idle(self._layout_workspace_nav)
@@ -238,7 +262,9 @@ class WorkspaceNavigation:
                 self._activate_beamline_rml(path, show_error=True)
                 self.right_tabs.select(self.tabs['rml'])
             for path in paths:
-                action(str(path.relative_to(directory)), lambda p=path: load(p), available)
+                note = _example_source_note(path)
+                title = str(path.relative_to(directory))
+                action(f'{title}   ·   {note}' if note else title, lambda p=path: load(p), available)
             if not paths:
                 hint('No example files installed.')
                 action('Open RML…', lambda: self._browse('rml_path'), available)

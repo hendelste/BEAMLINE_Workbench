@@ -116,6 +116,7 @@ def verify_archive(exe, expected_files):
     if included != expected_files:
         raise ValueError(f'Unexpected bundled input files: {sorted(included ^ expected_files)}')
     needed = {'scipy/stats/_sobol_direction_numbers.npz', '_tcl_data/init.tcl', '_tk_data/tk.tcl',
+              'beamline_core/assets/bessy_ii.png',
               'beamline_core/assets/workbench.ico', 'beamline_core/assets/workbench.png', 'beamline_core/assets/diodes.npz'}
     if not needed <= names:
         raise ValueError(f'Missing runtime files: {sorted(needed - names)}')

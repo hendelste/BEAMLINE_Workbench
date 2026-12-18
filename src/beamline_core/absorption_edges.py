@@ -1,5 +1,6 @@
 """Atomic absorption-edge references and energy-plot guides."""
 
+from beamline_core import theme as paint
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -62,14 +63,14 @@ class _EdgeGuides(Artist):
         self.labels = {energy: ' / '.join(names) for energy, names in labels.items()}
         self.guides = LineCollection([[(energy, 0), (energy, 1)] for energy in labels],
                                      transform=self.energy_transform, linewidths=.9,
-                                     linestyles='dashed', colors='#663e76', alpha=.78)
+                                     linestyles='dashed', colors=paint.PURPLE, alpha=.78)
         self.guides.set_clip_path(axis.patch)
         self.guides.set_figure(axis.figure)
-        self.guides.set_path_effects([Stroke(linewidth=1.8, foreground='white', alpha=.65), Normal()])
+        self.guides.set_path_effects([Stroke(linewidth=1.8, foreground=paint.BASE, alpha=.65), Normal()])
         self.font = FontProperties(size=7.5)
-        self.text = Text(ha='left', va='top', fontproperties=self.font, color='#512862',
+        self.text = Text(ha='left', va='top', fontproperties=self.font, color=paint.PURPLE,
                          transform=IdentityTransform(),
-                         bbox=dict(boxstyle='round,pad=.15', fc='white', ec='none', alpha=.9))
+                         bbox=dict(boxstyle='round,pad=.15', fc=paint.PANEL, ec='none', alpha=.9))
         self.text.set_figure(axis.figure)
 
     @allow_rasterization

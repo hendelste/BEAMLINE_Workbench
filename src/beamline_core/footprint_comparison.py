@@ -1,4 +1,6 @@
 """Compare saved local photon densities without resampling any rays."""
+from beamline_core import theme as paint
+from beamline_core.plot_theme import map_cmap
 from dataclasses import dataclass
 
 import numpy as np
@@ -117,14 +119,14 @@ def draw_maps(fig, pair, station, stage, captions, *, equal=False, log=False):
     from .footprint_plot import _outline
 
     fig.clear()
-    fig.set_facecolor('#f6f9fa')
+    fig.set_facecolor(paint.PANEL)
     fig.set_layout_engine('constrained')
     axes = fig.subplots(1, 3, sharex=True, sharey=True)
     titles = ('A', 'B', 'B − A')
-    colours = ('#08796b', '#455cc1', '#183847')
+    colours = (paint.CYAN, paint.BLUE, paint.INK)
     fig.suptitle(f'{station}   /   {stage.capitalize()}\n' + '\n'.join(
         f'{key}   {caption}' for key, caption in zip('AB', captions)),
-        fontsize=10, color='#173848', weight='bold', parse_math=False)
+        fontsize=10, color=paint.INK, weight='bold', parse_math=False)
     diff = pair.difference
     peak = max(pair.a.max(), pair.b.max())
     limit = np.abs(diff).max()
@@ -135,9 +137,9 @@ def draw_maps(fig, pair, station, stage, captions, *, equal=False, log=False):
     images = []
     for i, (ax, data, flux) in enumerate(zip(axes, (pair.a, pair.b, diff), (fa, fb, fb-fa))):
         ax.set_gid('comparison_'+str(i))
-        ax.set_facecolor('#e9eff3')
+        ax.set_facecolor(paint.GRID)
         image = ax.pcolormesh(pair.x, pair.y, data, shading='flat', rasterized=True,
-                              norm=norms[int(i==2)], cmap='RdBu_r' if i==2 else 'viridis')
+                              norm=norms[int(i==2)], cmap=map_cmap())
         images.append(image)
         rate = f'{flux:+.4g}' if i==2 else f'{flux:.4g}'
         ax.set_title(f'{titles[i]}   ·   {rate} ph/s', color=colours[i], weight='bold', fontsize=10, pad=8)
@@ -154,8 +156,8 @@ def draw_maps(fig, pair, station, stage, captions, *, equal=False, log=False):
             for shape in shapes:
                 for xs, ys in _outline(shape, limits):
                     line, = ax.plot(xs, ys, '--' if side and pair.openings[0] != shapes else '-',
-                                    linewidth=1.3, color='#e58116', scalex=False, scaley=False)
-                    line.set_path_effects([patheffects.withStroke(linewidth=2.7, foreground='white')])
+                                    linewidth=1.3, color=paint.AMBER, scalex=False, scaley=False)
+                    line.set_path_effects([patheffects.withStroke(linewidth=2.7, foreground=paint.BASE)])
         ax.set_xlim(limits[0])
         ax.set_ylim(limits[1])
     for artist, group, title, maximum in (
@@ -173,7 +175,7 @@ def draw_maps(fig, pair, station, stage, captions, *, equal=False, log=False):
             for ax in group:
                 ax.text(.5, .5, 'No difference' if len(group)==1 else 'No photons',
                         transform=ax.transAxes, ha='center', va='center', fontsize=10,
-                        bbox=dict(facecolor='white', edgecolor='none', alpha=.9))
+                        bbox=dict(facecolor=paint.PANEL, edgecolor='none', alpha=.9))
         bar.set_label(title, fontsize=9.5)
         bar.ax.tick_params(labelsize=9)
     return axes

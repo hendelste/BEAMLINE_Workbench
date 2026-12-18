@@ -1,4 +1,5 @@
 """Plot provenance and opt-in transfer of a single operating point."""
+from beamline_core import theme as paint
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -107,9 +108,6 @@ def changes(original, current):
             if original.get(k) != current.get(k)]
 
 
-GREEN = ('#e4f4ed', '#105343')
-AMBER = ('#fff1d5', '#78410b')
-BLUE = ('#e8f1fa', '#204a73')
 
 
 class ScanContext:
@@ -122,7 +120,7 @@ class ScanContext:
         self.job = None
         self.frame = ttk.Frame(parent, style='Card.TFrame', padding=(12, 0, 12, 2))
         self.frame.pack(fill='x')
-        self.line = tk.Frame(self.frame, background=BLUE[0])
+        self.line = tk.Frame(self.frame, background=paint.INFO)
         self.line.pack(fill='x')
         self.details = ttk.Button(self.line, text='Details…', style='Compact.TButton', command=self.explain)
         self.details.pack(side='right', padx=(4, 0))
@@ -223,7 +221,7 @@ class ScanContext:
             if self.saved:
                 text = 'Saved result   /   Inputs changed since opening'
             text += '   ·   Plot shows previous data'
-            tone = AMBER
+            tone = (paint.SELECTED, paint.AMBER)
         elif a.result is not None:
             meta = a.result.get('metadata') or {}
             cfg = meta.get('config') or {}
@@ -253,15 +251,15 @@ class ScanContext:
                         text += f'   H{int(harmonics[0])}'
                 if state.get('front_width_mm') not in (None, 'RML'):
                     text += f"   ·   AU1 {state['front_width_mm']} × {state['front_height_mm']} mm"
-            tone = BLUE if self.saved else GREEN
+            tone = (paint.INFO, paint.BLUE) if self.saved else (paint.SUCCESS, paint.GREEN)
         else:
-            text, tone = 'Trace a point for footprints or run a scan for energy dependence.', BLUE
+            text, tone = 'Trace a point for footprints or run a scan for energy dependence.', (paint.INFO, paint.BLUE)
         if self.review:
             if self.saved and a.result is not None and not diffs:
                 text += '   ·   Review scan range'
             else:
                 text = self.review + ('\n' + text if a.result is not None else '')
-            tone = AMBER
+            tone = (paint.SELECTED, paint.AMBER)
         self.tag.configure(text=text, background=tone[0], foreground=tone[1])
         self.line.configure(background=tone[0])
 
@@ -332,9 +330,9 @@ class ScanContext:
                     current = core.diode_current(value, e, responses[name]) * 1e6
                     readout = f'{current:.6g} µA' if math.isfinite(current) else 'Outside calibration'
                     lines.append(f'{name}     {readout}')
-                output.configure(text='\n'.join(lines), fg=GREEN[1], bg=GREEN[0])
+                output.configure(text='\n'.join(lines), fg=paint.GREEN, bg=paint.SUCCESS)
             except ValueError as exc:
-                output.configure(text=str(exc), fg=AMBER[1], bg=AMBER[0])
+                output.configure(text=str(exc), fg=paint.AMBER, bg=paint.SELECTED)
         for var in fields.values():
             var.trace_add('write', calculate)
         calculate()
@@ -353,6 +351,15 @@ class ScanContext:
             label = f'{energies[0]:g} eV' if len(energies)==1 else f'{energies[0]:g} – {energies[-1]:g} eV'
             note(panel, f"{Path(cfg.get('rml_path') or 'Beamline').name}   ·   {label}   ·   {len(energies)} energies")
             note(panel, a.result_caption.get())
+            point = meta.get('experiment_point') or {}
+            if point.get('harmonic') and point.get('energy') is not None:
+                pair(panel, 'Stored point', f"{point['energy']:g} eV   ·   H{point['harmonic']}")
+            if meta.get('source_selection'):
+                note(panel, meta['source_selection'])
+            if core.central_cone_profile(a.result) is not None:
+                note(panel, 'The LW central cone at on-axis resonance selects the harmonic before AU1. '
+                     'Transmission divides sample flux by the full flux launched by the selected tracer. '
+                     'Both source quantities refer to 0.1% bandwidth.')
             for key in ('front_width_mm','front_height_mm','exit_slit_height_mm','harmonics','rays_per_point','diode_dir'):
                 value = cfg.get(key)
                 if value in ('', None):
@@ -364,7 +371,8 @@ class ScanContext:
                 for name, old, new in diffs:
                     pair(panel, name, f'{old} → {new}')
         title(panel, 'How to read the results')
-        note(panel, 'Internal spectral traces launch a 0.1% energy band. The central-cone reference ranks undulator harmonics before AU1. At the experiment, ph/s counts transmitted photons within the simulated band.')
+        note(panel, 'Internal spectral traces launch a 0.1% energy band. At the experiment, ph/s counts transmitted photons within the simulated band. '
+             'For a direct comparison, use the same energy and harmonic in Working point. On-axis resonance alone does not fix the harmonic.')
         note(panel, 'Internal Trace point measures the connected peak at half height in photon-weighted histograms. RMS measures the spread about the centroid. Misalignment also offers Gaussian FWHM (2.355 × RMS). The two widths can differ for clipped or asymmetric spots.')
         title(panel, 'Detector calibration')
         note(panel, 'New calculations include AXUV (2 – 21,990 eV) and GaAsP (1.96 – 10,000 eV). An optional table in Settings overrides that detector. AuPlate needs its own table. No extrapolation.')
@@ -399,9 +407,9 @@ class WorkingPointMixin:
         win.title(caption)
         win.transient(self.root)
         win.bind('<Escape>', lambda _: win.destroy())
-        bar = tk.Frame(win, background=GREEN[1], padx=16, pady=10)
+        bar = tk.Frame(win, background=paint.HEADER, padx=16, pady=10)
         bar.pack(fill='x')
-        tk.Label(bar, text=caption, font=(self.font, 11, 'bold'), fg='white', bg=GREEN[1]).pack(side='left')
+        tk.Label(bar, text=caption, font=(self.font, 11, 'bold'), fg=paint.AMBER, bg=paint.HEADER).pack(side='left')
         footer = ttk.Frame(win, padding=8, style='Card.TFrame')
         footer.pack(side='bottom', fill='x')
         win.footer = footer
@@ -420,8 +428,8 @@ class WorkingPointMixin:
 
     def install_point_controls(self, parent):
         self.point_button = self._nav_button(parent, 'Working point…', self.show_working_point,
-                                              '#145843', bold=True)
-        self.point_button.configure(fg='white', activebackground='#106b55', activeforeground='white')
+                                              paint.AMBER, bold=True)
+        self.point_button.configure(fg=paint.ON_AMBER, activebackground=paint.BRIGHT, activeforeground=paint.ON_AMBER)
 
     def _point_summary(self, text=''):
         self._nav_summary.configure(text=text or 'Working point optional  ·  Local settings')
@@ -537,13 +545,13 @@ class WorkingPointMixin:
             note(panel, self.scan_context.review)
         note(panel, 'Use one point for Source, Side view, Trace point, Heatload and Broadband.'
              + (' Also updates Misalignment and the MonoDesign incident profile.' if pgm else ''))
-        inputs = tk.Frame(panel, bg=BLUE[0], padx=10, pady=9)
+        inputs = tk.Frame(panel, bg=paint.HEADER, padx=10, pady=9)
         inputs.pack(fill='x', pady=(3, 5))
         fields = {}
         def entry(name, value):
             col = len(fields)
             inputs.columnconfigure(col, weight=1, uniform='point')
-            tk.Label(inputs, text=name, bg=BLUE[0], fg=BLUE[1], font=(self.font,10,'bold')).grid(
+            tk.Label(inputs, text=name, bg=paint.HEADER, fg=paint.INK, font=(self.font,10,'bold')).grid(
                 row=0, column=col, sticky='w', padx=4)
             fields[name] = tk.StringVar(master=win, value=value)
             ttk.Entry(inputs, textvariable=fields[name], width=11, font='TkDefaultFont').grid(
@@ -583,7 +591,7 @@ class WorkingPointMixin:
             pair(panel, 'Scan harmonics', v['harmonics'].get())
         note(panel, 'Apply copies the point once. You can edit each module afterwards.'
              + (' Heatload switches to energy tuning. The selected harmonic applies to single traces at this energy.' if undulator else ''))
-        message = tk.Label(panel, text='', wraplength=460, justify='left', fg=AMBER[1], bg='white', anchor='w')
+        message = tk.Label(panel, text='', wraplength=460, justify='left', fg=paint.AMBER, bg=paint.PANEL, anchor='w')
         message.pack(fill='x')
         def check(*_):
             try:

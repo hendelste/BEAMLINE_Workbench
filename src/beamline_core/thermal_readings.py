@@ -1,17 +1,18 @@
 """Names and modeled locations of the two longitudinal end-face probes."""
+from beamline_core import theme as paint
 import numpy as np
 
 
 END_FACE_READINGS = (
-    ('pt100_us_c', 'PT100 US', '#2555a4', 'o'),
-    ('pt100_ds_c', 'PT100 DS', '#8e4cb4', 's'),
+    ('pt100_us_c', 'PT100 US', paint.BLUE, 'o'),
+    ('pt100_ds_c', 'PT100 DS', paint.PURPLE, 's'),
 )
 LOCAL_END_FACE_READINGS = (
-    ('pt100_minus_c', 'PT100 · local − end', '#2555a4', 'o'),
-    ('pt100_plus_c', 'PT100 · local + end', '#8e4cb4', 's'),
+    ('pt100_minus_c', 'PT100 · local − end', paint.BLUE, 'o'),
+    ('pt100_plus_c', 'PT100 · local + end', paint.PURPLE, 's'),
 )
 ALL_END_FACE_READINGS = (*END_FACE_READINGS,*LOCAL_END_FACE_READINGS)
-PEAK_READING = ('peak_temperature_c', 'Surface peak', '#aa4b22', '^')
+PEAK_READING = ('peak_temperature_c', 'Surface peak', paint.ORANGE, '^')
 
 
 def end_face_probe_axes(x, y, z, direction=None):

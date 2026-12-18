@@ -1,4 +1,5 @@
 """Cooling FEM and views of the modeled optical element."""
+from beamline_core import theme as paint
 from dataclasses import asdict
 import math
 import os
@@ -333,8 +334,9 @@ def _draw_optic(axis, nodes, field, limits, norm, cmap, boundary_faces=None):
         triangles = nodes.reshape(-1,3)[boundary_faces]
         values = field.ravel()[boundary_faces].mean(axis=1)
     # One collection gives the renderer a common depth order for all six faces.
-    surface = Poly3DCollection(triangles,facecolors=cmap(norm(values)),edgecolors='none',
+    surface = Poly3DCollection(triangles,cmap=cmap,norm=norm,edgecolors='none',
                                linewidths=0,antialiased=False,zsort='average')
+    surface.set_array(values)
     axis.add_collection3d(surface)
     for setter, (low, high) in zip((axis.set_xlim,axis.set_ylim,axis.set_zlim),limits):
         setter(low,high)
@@ -366,17 +368,17 @@ def _mark_temperature_scale(axis, norm, result):
 
 def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si', error=None):
     """Draw the FEM field or the material properties for the selected optic."""
-    from matplotlib import cm, colors, colormaps
-    from matplotlib.figure import Figure
+    from matplotlib import cm, colors
+    from beamline_core.plot_theme import Figure, map_cmap
     from matplotlib.ticker import MaxNLocator
 
     temperature_title = 'Temperature field'
     displacement_title = 'Thermoelastic displacement'
     if figure is None:
-        figure = Figure(figsize=(13,6.8),dpi=100,facecolor='white')
+        figure = Figure(figsize=(13,6.8),dpi=100,facecolor=paint.PANEL)
     else:
         figure.clear()
-        figure.set_facecolor('white')
+        figure.set_facecolor(paint.PANEL)
     if mode in ('Material properties', 'Expansion Coefficient'):
         selected_material = result.get('material', material) if result else material
         properties = THERMAL_MATERIALS[selected_material]
@@ -386,10 +388,10 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
         temperatures_k = temperatures_c + kelvin_offset
         figure.suptitle(properties.label, fontsize=14, fontweight='bold', y=.96)
         panels = [('Linear thermal expansion coefficient', 'α [µm/(m·K)]',
-                   properties.expansion, 1.e6, '#365fe8')]
+                   properties.expansion, 1.e6, paint.BLUE)]
         overview = mode == 'Material properties'
         if overview:
-            panels.append(('Thermal conductivity', 'k [W/(m·K)]', properties.conductivity, 1., '#058679'))
+            panels.append(('Thermal conductivity', 'k [W/(m·K)]', properties.conductivity, 1., paint.CYAN))
             layout = figure.add_gridspec(2, 2, left=.10, right=.95, top=.86, bottom=.16,
                                          wspace=.34, hspace=.66)
             axes = [figure.add_subplot(cell) for cell in layout]
@@ -412,20 +414,20 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
                       label='Room-temperature value' if constant else '_nolegend_')
             style(axis, title, units)
             if not conductivity and values.min() < 0 < values.max():
-                axis.axhline(0, color='#697b8e', lw=.8, zorder=0)
+                axis.axhline(0, color=paint.MUTED, lw=.8, zorder=0)
             if computed_c:
                 used_low_k, used_high_k = (value + kelvin_offset for value in computed_c)
                 axis.axvspan(used_low_k, used_high_k, color='#f3a927', alpha=.28,
                              label=f'FEM range {used_low_k:.2f} to {used_high_k:.2f} K')
                 override = result.get('conductivity_override_W_mK')
                 if conductivity and override is not None:
-                    axis.axhline(override, color='#a35a19', ls=':', label=f'FEM override ({override:g})')
+                    axis.axhline(override, color=paint.AMBER, ls=':', label=f'FEM override ({override:g})')
                 else:
                     extensions = [(limits_c[0],low_c,low_c),(high_c,limits_c[1],high_c)]
                     for extension, (start_c,end_c,endpoint_c) in enumerate(
                             interval for interval in extensions if interval[1]-interval[0] > 1.e-9):
                         axis.plot([start_c+kelvin_offset,end_c+kelvin_offset],
-                                  [float(curve(endpoint_c))*scale]*2,'--',color='#a35a19',
+                                  [float(curve(endpoint_c))*scale]*2,'--',color=paint.AMBER,
                                   lw=2,label='Extrapolated' if extension==0 else '_nolegend_')
             handles, _ = axis.get_legend_handles_labels()
             if handles:
@@ -435,9 +437,9 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
             specific_heat_constant = (SI_TRANSIENT_SPECIFIC_HEAT_J_KG_K if selected_material == 'Si' else None)
             for axis, title, units, reference, constant, model_label, color in (
                     (axes[2], "Young's modulus", 'E [GPa]', properties.young_modulus_reference,
-                     elastic_constant, 'FEM constant', '#8e4cb4'),
+                     elastic_constant, 'FEM constant', paint.PURPLE),
                     (axes[3], 'Specific heat capacity', 'cₚ [J/(kg·K)]', properties.specific_heat_reference,
-                     specific_heat_constant, 'Previous Si constant', '#ac5f22')):
+                     specific_heat_constant, 'Previous Si constant', paint.ORANGE)):
                 style(axis, title, units)
                 if reference is not None:
                     first_c, last_c = reference.temperature_range_c
@@ -445,18 +447,18 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
                     axis.plot(samples_c+kelvin_offset, reference.evaluate(samples_c), color=color,
                               lw=2, marker='o' if first_c == last_c else None, label=reference.label)
                 if constant is not None:
-                    axis.axhline(constant, color='#586b82', ls='--', label=f'{model_label} ({constant:g})')
+                    axis.axhline(constant, color=paint.MUTED, ls='--', label=f'{model_label} ({constant:g})')
                 axis.legend(loc='best', frameon=False, fontsize=8)
         source_note = properties.source_note
         if result and result.get('extrapolated_intervals_c'):
             low_k, high_k = low_c + kelvin_offset, high_c + kelvin_offset
             source_note += f' Material data from {low_k:g} to {high_k:g} K. Endpoint values are used outside this range.'
-        figure.text(.5,.065,fill(source_note,110),ha='center',va='center',fontsize=8,color='#435468')
+        figure.text(.5,.065,fill(source_note,110),ha='center',va='center',fontsize=8,color=paint.MUTED)
         return figure
 
     if not result:
         message = fill(error, 50) if error else 'Calculate absorbed power, then run the FEM.'
-        figure.text(.5,.52,message,ha='center',va='center',fontsize=10,color='#536779',wrap=True)
+        figure.text(.5,.52,message,ha='center',va='center',fontsize=10,color=paint.MUTED,wrap=True)
         return figure
 
     overview = mode not in (temperature_title,displacement_title)
@@ -485,10 +487,10 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
         minimum,maximum = minimum-.5,maximum+.5
     plots = {
         temperature_title: (nodes,temperature,colors.Normalize(minimum,maximum),
-                            'turbo','Temperature [°C]'),
+                            'Temperature [°C]'),
         displacement_title: (moved,result['displacement_um'],
                              colors.Normalize(0.,max(result['max_displacement_um'],1.e-12)),
-                             'viridis','Displacement magnitude |u| [µm]'),
+                             'Displacement magnitude |u| [µm]'),
     }
     element = result['element']['name']
     title = (f"{element} · {result.get('material','Si')} · {result['absorbed_W']:.4g} W absorbed · "
@@ -502,14 +504,14 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
     if result['peak_temperature_c']>60.:
         summary += ' · ABOVE 60 °C OPERATING RANGE'
     figure.text(.5,.91,summary,ha='center',fontsize=9,
-                color='#a35a19' if result.get('extrapolated_intervals_c') else '#435468')
-    figure.text(.5,.018,fill(result['model_notes'],175),ha='center',va='bottom',fontsize=7.1,color='#586b82')
+                color=paint.AMBER if result.get('extrapolated_intervals_c') else paint.MUTED)
+    figure.text(.5,.018,fill(result['model_notes'],175),ha='center',va='bottom',fontsize=7.1,color=paint.MUTED)
 
     for title,position,bar_position in panels:
         axis=figure.add_axes(position,projection='3d')
         axis.set_title(title,pad=10,fontweight='bold')
-        geometry, field, norm, palette, label = plots[title]
-        cmap = colormaps[palette]
+        geometry, field, norm, label = plots[title]
+        cmap = map_cmap()
         faces = result.get('boundary_faces')
         _draw_optic(axis,geometry,field,limits,norm,cmap,faces)
         if faces is None:
@@ -548,5 +550,5 @@ def create_cooling_figure(result, mode='Overview', *, figure=None, material='Si'
         if title==displacement_title:
             factor = f'{magnification:,.0f}' if magnification >= 10. else f'{magnification:.2g}'
             axis.text2D(.5,.98,f'Display deformation ×{factor}',ha='center',
-                        transform=axis.transAxes,fontsize=8,color='#435468')
+                        transform=axis.transAxes,fontsize=8,color=paint.MUTED)
     return figure

@@ -1,11 +1,11 @@
 """Draw the live comparison of metrics and sample footprints."""
 
+from beamline_core import theme as paint
 import math
 
-from matplotlib import colormaps
 from matplotlib.axes import Axes
 from matplotlib.colors import Normalize
-from matplotlib.figure import Figure
+from beamline_core.plot_theme import Figure, map_cmap
 from matplotlib.patches import Ellipse, Polygon, Rectangle
 from matplotlib.patheffects import withStroke
 from matplotlib.ticker import MaxNLocator
@@ -13,7 +13,7 @@ import numpy as np
 
 
 class MisalignmentPlot:
-    SERIES = (('RML', '#657888'), ('Preview', '#11796e'), ('Precise', '#6d49a1'))
+    SERIES = (('RML', paint.MUTED), ('Preview', paint.CYAN), ('Precise', paint.PURPLE))
     METRICS = (
         ('Focus size at sample', ('spot_x', 'spot_y'), ('Horizontal', 'Vertical')),
         ('Resolving power', ('resolution',), ('E/ΔE',)),
@@ -40,7 +40,7 @@ class MisalignmentPlot:
             axis.set_yticks(range(len(keys)), labels)
             axis.set_ylim(len(keys)-.55, -.45)
             axis.set_xlim(0., self.DEFAULT_LIMIT)
-            axis.axvline(100., lw=.8, color='#657888', linestyle=':', alpha=.65)
+            axis.axvline(100., lw=.8, color=paint.MUTED, linestyle=':', alpha=.65)
             axis.set_xlabel('% of corresponding RML reference', fontsize=8)
             axis.grid(axis='x', color=self.theme['grid'], alpha=.65)
             axis.set_axisbelow(True)
@@ -258,7 +258,7 @@ class _FootprintAxes(Axes):
 class MisalignmentFootprintPlot:
     MODES = ('Rays', 'Density')
     GRID_LEVELS = ('Standard', 'Fine')
-    CLIPPED_COLOR = '#d43d78'
+    CLIPPED_COLOR = paint.PINK
 
     def __init__(self, panel, theme):
         self.panel, self.theme = panel, theme
@@ -283,12 +283,12 @@ class MisalignmentFootprintPlot:
         second.tick_params(labelleft=False)
         self.axes = first, second
         self.norm = Normalize(0.,1.)
-        cmap = colormaps['viridis'].with_extremes(bad='#f7fbf9')
+        cmap = map_cmap().with_extremes(bad=paint.PANEL)
         self.images, self.rays, self.clipped, self.empty = [], [], [], []
         for axis, title in zip(self.axes, ('RML reference', 'With edits')):
             axis.set_title(title, fontsize=10, loc='left')
             axis.set_xlabel('X [µm]', fontsize=9)
-            axis.set_facecolor('#f7fbf9')
+            axis.set_facecolor(paint.PANEL)
             image = axis.imshow([[0.]], origin='lower', extent=(-1,1,-1,1), aspect='auto',
                                 interpolation='nearest', norm=self.norm, cmap=cmap)
             image.set_mouseover(False)
@@ -320,7 +320,7 @@ class MisalignmentFootprintPlot:
             axis.grid(color=self.theme['grid'], alpha=.65)
             axis.set_axisbelow(True)
             self.steps.append(tuple(axis.stairs([0.], [-1., 1.], baseline=None, color=colour, label=label)
-                                    for label, colour in (('RML reference', '#657888'), ('With edits', '#11796e'))))
+                                    for label, colour in (('RML reference', paint.MUTED), ('With edits', paint.CYAN))))
         for axis in (*self.axes, self.color.ax, *self.profiles):
             axis.tick_params(labelsize=8,colors=self.theme['muted'])
         self.title = figure.suptitle('', fontsize=12, color=self.theme['ink'], wrap=True)
@@ -498,9 +498,9 @@ class MisalignmentFootprintPlot:
     @staticmethod
     def _draw_opening(axis, outline):
         blocked = outline.get('blocked', False)
-        style = dict(color='#b7490c', linewidth=1.1, linestyle='--' if blocked else '-', zorder=5,
+        style = dict(color=paint.AMBER, linewidth=1.1, linestyle='--' if blocked else '-', zorder=5,
                      label='Obstruction' if blocked else 'Opening',
-                     path_effects=[withStroke(linewidth=2.2, foreground='white')])
+                     path_effects=[withStroke(linewidth=2.2, foreground=paint.BASE)])
         width, height = (outline[key]*1000. if outline[key] is not None else None for key in ('width', 'height'))
         if outline['kind'] == 'polygon':
             patch = Polygon(np.asarray(outline['vertices_mm'])*1000., closed=True, fill=False, **style)

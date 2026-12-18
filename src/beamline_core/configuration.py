@@ -90,13 +90,13 @@ _setting('adaptive_metric_tolerance_pct', 'Metric convergence tolerance [%]', 'A
 _setting('adaptive_max_point_time_s', 'Adaptive point budget [s]', 'Advanced', 'float', 300.0,
          'Elapsed budget checked between adaptive passes. A running trace is not interrupted by this limit; the separate ray-trace timeout remains its hard communication deadline.')
 _setting('harmonics', 'Undulator harmonics', 'Source', 'int_list', [1, 3, 5, 7],
-         'Harmonic numbers to consider for a Gaussian Undulator source, for example 1, 3, 5, 7. Reachable ranges come from the RML for the internal tracer and from RAY for RayUI. This field is not used for a dipole source.')
+         'Automatic selection ranks reachable harmonics by their LW central-cone flux at on-axis resonance, before any aperture. RayUI also checks its native tuning range. Enter a single harmonic to fix the order. Dipoles ignore this setting.')
 _setting('source_selection_max_queries', 'Maximum source flux evaluations', 'Source', 'int', 20000,
          'Hard limit for comparing reachable harmonics at map energies and SURVEY refinement midpoints. Internal evaluates its detailed source model; RayUI queries source-only RAY spectra. If exceeded, the run stops before beamline traces. Narrow the range, increase ΔE, or raise this limit. Cached values avoid repeated evaluations but still count toward the limit.')
 _setting('undulator_flux_range_decades', 'Overlap-curve flux range [decades]', 'Source', 'optional_float', 2.0,
-         'Limits only additional lower-flux harmonic points used for overlap reference curves. It never removes a harmonic from the exact per-energy comparison: each map energy uses the configured available harmonic with the highest exact source flux. Blank, None or off keeps all overlap points.')
+         'The overlap window leaves the LW central-cone ranking unchanged. Blank, None or off keeps all overlap candidates.')
 _setting('harmonic_overlap_points_per_side', 'Harmonic overlap samples / side', 'Source', 'int', 2,
-         'Number of neighbouring energy-grid samples on each side of a dominant-harmonic switch where additional reference-c traces retain both harmonics. Use 0 to disable these extra overlap traces. This field is not used for dipole sources.')
+         'Number of neighbouring energy samples on each side of a switch shown as dashed branches in the LW reference plot. These samples require no additional optical traces. Set 0 to hide them.')
 _setting('ml_survey_use_monodesign', 'Use MonoDesign guide', 'Survey', 'bool', False,
          'Use a matching MonoDesign optical map for Internal ML-PGM surveys. The completed map reports whether the independent checks met the survey target.', modes=('SURVEY',))
 _setting('survey_initial_ray_points', 'Additional starting traces', 'Survey', 'int', 24,

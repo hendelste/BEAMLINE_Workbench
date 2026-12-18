@@ -1023,7 +1023,10 @@ def geometry_arrays(energies, c_values, p: SX700Parameters, *, zero_order_theta=
         )
         throughput_fraction = transmitted_height / p.beam_height_mm
         profile = getattr(p,'incident_profile',None)
-        if profile is not None:
+        if profile is not None and profile.get('bands'):
+            from beamline_core.mono_dipole import transmission
+            throughput_fraction = transmission(profile, energies, y_allowed_low-y_center, y_allowed_high-y_center)
+        elif profile is not None:
             low = np.interp(y_allowed_low-y_center,profile['y_mm'],profile['cdf'])
             high = np.interp(y_allowed_high-y_center,profile['y_mm'],profile['cdf'])
             throughput_fraction = np.clip(high-low,0.,1.)
@@ -4383,32 +4386,46 @@ def _reused_optics(geometry, energies, c_values, mirror=None, grating=None):
 
 
 def _incident_profile_cache(request, values):
-    e,c = values['example_energy_eV'],values['example_c']
     cfg = request['config']
-    signature = dict(version=3,rml=request['rml_sha256'],premirror=request['premirror'],e=e,c=c,
-        settings={key:cfg.get(key) for key in ('rays_per_point','harmonics','current_mA','optics_mode',
-            'grating_line_density_l_mm','front_width_mm','front_height_mm','exit_slit_height_mm')})
+    signature = dict(version=4, rml=request['rml_sha256'], premirror=request['premirror'],
+                     rays=cfg.get('rays_per_point'), current=cfg.get('current_mA'),
+                     aperture=_incident_opening(request.get('aperture')),
+                     width=cfg.get('front_width_mm'), height=cfg.get('front_height_mm'))
+    if request.get('dipole_range'):
+        from beamline_core.mono_dipole import MODEL
+        signature.update(model=MODEL, scan=request['dipole_range'])
+    else:
+        signature.update(e=values['example_energy_eV'], c=values['example_c'],
+            settings={key:cfg.get(key) for key in ('harmonics','optics_mode','undulator_sync',
+                'undulator_offset_ev','grating_line_density_l_mm','exit_slit_height_mm','exit_slit_element')})
     key = hashlib.sha256(json.dumps(signature,sort_keys=True).encode()).hexdigest()
     return _default_cache_root()/'incident_profiles'/f'{key}.json'
 
 
-def _load_incident_profile(request, values):
+def _load_incident_profile(request, values, *, document=None, fresh=False):
     from beamline_core.workbench_engine import trace_pgm_incident_profile
+    from beamline_core.json_io import _atomic_json
 
     cache = _incident_profile_cache(request,values)
     e,c = values['example_energy_eV'],values['example_c']
     try:
-        cached = json.loads(cache.read_text(encoding='utf-8'))
+        cached = None if fresh else json.loads(cache.read_text(encoding='utf-8'))
     except (OSError,ValueError):
         cached = None
-    if cached:
+    if (isinstance(cached,dict) and cached.get('profile_key') == cache.stem
+            and bool(cached.get('bands')) == bool(request.get('dipole_range'))):
         cached.setdefault('aperture',request.get('aperture'))
         return cached,True
     notify = lambda message,_fraction:_emit('stage',name='Incident RML beam',detail=message)
-    profile = trace_pgm_incident_profile(request,e,c,_check_calculation_cancelled,notify)
+    if request.get('dipole_range'):
+        from beamline_core.mono_dipole import trace
+        profile = trace(request,document,*request['dipole_range'],cache.with_suffix('.npz'),
+                        _check_calculation_cancelled,notify)
+    else:
+        profile = trace_pgm_incident_profile(request,e,c,_check_calculation_cancelled,notify)
+    profile['profile_key'] = cache.stem
     try:
-        cache.parent.mkdir(parents=True,exist_ok=True)
-        _write_json(cache,profile)
+        _atomic_json(cache,profile)
     except OSError as error:
         print(f'Incident profile cache unavailable: {error}',flush=True)
     return profile,False
@@ -4436,8 +4453,21 @@ def _saved_incident_beam(request, values, run_dir):
         except (OSError,ValueError):
             continue
         profile = data if path==cache else data.get('incident_profile')
-        if not profile:
+        if not isinstance(profile,dict) or profile.get('bands'):
             continue
+        if profile.get('profile_key') != cache.stem:
+            if path == cache or 'profile_key' in profile:
+                continue
+            # A pre-v4 result has no embedded signature. Verify its saved
+            # source settings before reusing a single-energy undulator trace.
+            try:
+                archived = json.loads(path.with_name('request.json').read_text(encoding='utf-8'))['incident_profile']
+                if 'aperture' not in archived:
+                    archived = dict(archived, aperture=incident.get('default_aperture'))
+                if _incident_profile_cache(archived, values) != cache:
+                    continue
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                continue
         actual = (profile.get('rml_sha256'),profile.get('premirror'),profile.get('energy_eV'),profile.get('c'))
         density = (data.get('parameters') or {}).get('groove_density_l_mm',values['groove_density_l_mm'])
         if actual != expected[:4] or density != values['groove_density_l_mm']:
@@ -4653,12 +4683,24 @@ def run_worker(request_file):
             profile = json.loads(previous_summary.read_text(encoding='utf-8')).get('incident_profile')
             reused = True
         elif request.get('incident_profile'):
-            if unified:
+            from beamline_core.workbench_engine import inspect_rml, source_kind
+            incident = request['incident_profile']
+            document = inspect_rml(incident['config']['rml_path'])
+            if document['rml_sha256'] != incident['rml_sha256']:
+                raise ValueError('The RML changed before calculating the incident profile.')
+            if unified and source_kind(document['source']['type']) == 'dipole':
+                grid = request['scan_grid']['energy_eV']
+                incident = dict(incident, dipole_range=[float(grid[0]), float(grid[-1])])
+                _emit('stage',name='Incident beam',detail='Energy-resolved dipole illumination before M2')
+                profile,reused = _load_incident_profile(incident,values,document=document,
+                                                        fresh=request.get('fresh_incident',False))
+            elif unified:
                 _emit('stage',name='Incident beam',detail='Look for a saved profile at the reference point')
-                profile,reused = _saved_incident_beam(request,values,run_dir),True
+                fresh = request.get('fresh_incident',False)
+                profile,reused = (None,False) if fresh else (_saved_incident_beam(request,values,run_dir),True)
                 if profile is None and request.get('trace_incident'):
                     _emit('stage',name='Incident beam',detail='Trace a single setting before the premirror')
-                    profile,reused = _load_incident_profile(request['incident_profile'],values)
+                    profile,reused = _load_incident_profile(request['incident_profile'],values,fresh=fresh)
                 if profile is None:
                     notes.append(f"No saved RML profile at {values['example_energy_eV']:g} eV, "
                                  f"c={values['example_c']:g} with the current aperture. "
@@ -4669,7 +4711,17 @@ def run_worker(request_file):
         if profile:
             p.incident_profile = profile
             p.beam_height_mm = 2.*max(abs(profile['y_mm'][0]),abs(profile['y_mm'][-1]))
-            notes.append(f"Incident RML profile at {profile['energy_eV']:g} eV, c={profile['c']:g} before "
+            if profile.get('bands'):
+                rows = profile['bands']
+                notes.append(f"Dipole broadband before {profile['premirror']} · "
+                    f"{profile['edges_eV'][0]:g}–{profile['edges_eV'][-1]:g} eV · {len(rows)} bands. "
+                    f"{sum(row['samples'] for row in rows):,} source rays, {profile['number_of_rays']:,} hits. "
+                    f"Minimum effective rays per band {min(row['effective_rays'] for row in rows):,.0f}. "
+                    f"Max. replicate standard error of cumulative fraction {100*max(row['cdf_se'] for row in rows):.3f} pp. "
+                    "Clipping uses normalized vertical profiles interpolated in energy at the fixed RML entrance plane. "
+                    + ('Cached profile.' if reused else 'New broadband trace.'))
+            else:
+                notes.append(f"Incident RML profile at {profile['energy_eV']:g} eV, c={profile['c']:g} before "
                          f"{profile['premirror']}: height {profile['height_mm']:.4g} mm, width {profile['width_mm']:.4g} mm. "
                          f"Central 99%: height {profile['height_99_mm']:.4g} mm, width {profile['width_99_mm']:.4g} mm. "
                          +( 'Cached profile. ' if reused else '')+

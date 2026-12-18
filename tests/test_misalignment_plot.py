@@ -231,7 +231,12 @@ class MisalignmentPlotTests(unittest.TestCase):
         panel.figure.savefig(export, format='png', dpi=140)
         export.seek(0)
         pixels = np.asarray(Image.open(export).convert('RGB'))
-        distance = np.abs(pixels.astype(int) - (41, 134, 124)).max(axis=-1)
+        # A translucent bar is composited over the current plot background.
+        rgb = np.array(preview_bar.get_facecolor()[:3])
+        alpha = preview_bar.get_alpha()
+        background = np.array(axis.get_facecolor()[:3])
+        expected = np.round(255 * (alpha * rgb + (1 - alpha) * background))
+        distance = np.abs(pixels.astype(int) - expected).max(axis=-1)
         self.assertGreater(np.count_nonzero(distance <= 2), 10)
         plot.update(reference, dict(reference, spot_x=44.), None, None)
         self.assertEqual(preview_bar.get_width(), 110.)

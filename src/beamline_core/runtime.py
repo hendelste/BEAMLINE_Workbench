@@ -1,5 +1,6 @@
 """Shared calculation control and worker startup."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +18,18 @@ def workbench_command(script, *arguments):
     if getattr(sys, 'frozen', False):
         return [sys.executable, *arguments]
     return [sys.executable, '-u', '-m', 'beamline_workbench', *arguments]
+
+
+def worker_environment(**overrides):
+    """Keep checkout workers on the GUI's source tree even in a run directory."""
+    env = dict(os.environ, **overrides)
+    # Spyder and the checkout launcher add src to sys.path in this process
+    # only. A new python -m process needs that path at interpreter startup.
+    source = WORKBENCH_ENTRY.parents[1]
+    if not getattr(sys, 'frozen', False) and source.name == 'src':
+        previous = env.get('PYTHONPATH')
+        env['PYTHONPATH'] = str(source) + (os.pathsep + previous if previous else '')
+    return env
 
 
 _external_launch_lock = threading.Lock()

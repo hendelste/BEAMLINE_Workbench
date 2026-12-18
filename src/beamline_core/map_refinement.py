@@ -118,7 +118,8 @@ def expand_map_energies(bundle, energy, source_flux, *, reference_flux=None):
         if flux is not None:
             bundle['fields']['source_flux'][bundle['allowed_mask'][:,index],index] = flux
             if len(profile.get('selected_flux',()))==len(energy):
-                profile['selected_flux'][index] = (reference_flux or source_flux).get(float(energy[index]))
+                reference = source_flux if reference_flux is None else reference_flux
+                profile['selected_flux'][index] = reference.get(float(energy[index]))
     bundle.update(energies=energy,harmonic=harmonics)
 
 

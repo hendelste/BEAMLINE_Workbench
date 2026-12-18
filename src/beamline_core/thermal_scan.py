@@ -1,4 +1,5 @@
 """Time-dependent heat conduction and presentation of an energy scan."""
+from beamline_core import theme as paint
 from dataclasses import dataclass
 import math
 
@@ -520,7 +521,7 @@ def create_transient_preview_figure(frame, view, *, figure=None, openings=''):
         f"{state} · {phase} · {frame['completed']}/{frame['total']} {unit}",openings=openings)
     energies = np.asarray(frame['energies'])
     harmonics = np.asarray(frame['harmonics'])
-    colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
+    colors = (paint.CYAN,paint.ORANGE,paint.PURPLE,paint.BLUE,paint.AMBER)
     xlabel = 'Photon energy [eV]'
     extent = energies[0],energies[-1]
 
@@ -534,7 +535,7 @@ def create_transient_preview_figure(frame, view, *, figure=None, openings=''):
             (line,) = ax.plot(energies,values,'.-',ms=4,color=colors[0])
             line._workbench_csv_harmonic = harmonics
             if outside.any():
-                ax.scatter(energies[outside],values[outside],marker='D',s=13,color='#b56e2b',
+                ax.scatter(energies[outside],values[outside],marker='D',s=13,color=paint.ORANGE,
                            label='Outside common half-power band',zorder=3)
             ax.set_ylabel(label)
         if outside.any():
@@ -575,7 +576,7 @@ def create_transient_preview_figure(frame, view, *, figure=None, openings=''):
                 ('beamline_flux','Photon flux [ph/s]'),('centroid_x_um','Spot center X [µm]'),
                 ('centroid_y_um','Spot center Y [µm]'))):
             ax.set_ylabel(label)
-            for trace,color,style in (('Without Heatload','#646e7a',':'),
+            for trace,color,style in (('Without Heatload',paint.MUTED,':'),
                                        ('Steady',colors[1],'--'),('Transient',colors[0],'-')):
                 samples = [row.get('metrics',{}).get(trace,{}) for row in rows]
                 values = np.asarray([sample.get(key,np.nan) for sample in samples],dtype=float)
@@ -600,7 +601,7 @@ def _style_transient_panels(fig,axes,xlabel,extent):
         if ax.get_subplotspec().is_last_row():
             ax.set_xlabel(xlabel,fontsize=8)
         ax.yaxis.label.set_size(8)
-        ax.tick_params(labelsize=8,colors='#405865')
+        ax.tick_params(labelsize=8,colors=paint.MUTED)
         ax.xaxis.set_major_locator(MaxNLocator(6))
         ax.yaxis.set_major_locator(MaxNLocator(5))
         ax.grid(alpha=.22)
@@ -618,7 +619,7 @@ def _power_footprints_panels(fig,energies,optics,view=POWER_FOOTPRINTS_VIEW,*,ha
     for ax,(_,label) in zip(axes,plots):
         ax.set_ylabel(label)
     centroid = next((ax for ax,(key,_) in zip(axes,plots) if key=='footprint_y_mm'),None)
-    colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
+    colors = (paint.CYAN,paint.ORANGE,paint.PURPLE,paint.BLUE,paint.AMBER)
     for i,optic in enumerate(optics):
         color = colors[i%len(colors)]
         rows = [row or {} for row in optic['rows']]
@@ -658,7 +659,7 @@ def _create_saved_power_footprints(result,view,figure,openings):
     _style_transient_panels(fig,axes,'Photon energy [eV]',(energies[0],energies[-1]))
     if view==POWER_FOOTPRINTS_VIEW or _POWER_FOOTPRINTS_PLOTS[view][0]=='footprint_y_mm':
         fig.text(.085,.04,'Shaded regions contain the central 90% of absorbed power along each optic.',
-                 fontsize=8,color='#435c68')
+                 fontsize=8,color=paint.MUTED)
     return fig
 
 
@@ -675,7 +676,7 @@ def _temperature_curves(optics, states):
 
 
 def _plot_thermal_series(ax,optics,curves,*,x_key='time_s'):
-    colors = ('#077b7b','#9e5024','#614b9a','#2555a4','#897019')
+    colors = (paint.CYAN,paint.ORANGE,paint.PURPLE,paint.BLUE,paint.AMBER)
     for i,optic in enumerate(optics):
         name,rows = optic['name'],optic['rows']
         for key,label,style,color,marker in curves:
@@ -724,14 +725,14 @@ def _create_saved_temperature_hotspot(result,view,figure,openings):
 
 
 def _bragg_figure(figure,title,caption,*,openings=''):
-    from matplotlib.figure import Figure
+    from beamline_core.plot_theme import Figure, map_cmap
 
     fig = Figure(figsize=(12,7.3)) if figure is None else figure
     fig.clear()
     use_manual_plot_layout(fig)
-    fig.set_facecolor('#f6f9fa')
-    fig.text(.09,.965,title,fontsize=17,weight='bold',color='#17364a',va='top')
-    fig.text(.09,.905,' · '.join(filter(None,(caption,openings))),fontsize=9,color='#435c68')
+    fig.set_facecolor(paint.PANEL)
+    fig.text(.09,.965,title,fontsize=17,weight='bold',color=paint.INK,va='top')
+    fig.text(.09,.905,' · '.join(filter(None,(caption,openings))),fontsize=9,color=paint.MUTED)
     return fig
 
 
@@ -744,7 +745,7 @@ def create_bragg_point_figure(bragg, *, figure=None, openings=''):
     fig.subplots_adjust(left=.085,right=.93,bottom=.15,top=.81,wspace=.50)
     for ax,optic in zip(axes,bragg['optics']):
         image=ax.pcolormesh(optic['x_edges_mm'],optic['y_edges_mm'],optic['density_W_mm2'],
-                            cmap='magma',shading='flat')
+                            cmap=map_cmap(),shading='flat')
         ax.set(title=f"{optic['name']} · {optic['absorbed_W']:.2f} W",xlabel='Local width [mm]',
                ylabel='Local length [mm]')
         length=optic['footprint_length_mm']
@@ -761,10 +762,10 @@ def create_bragg_point_figure(bragg, *, figure=None, openings=''):
     footer='Broadband load on the nominal optics. The cross marks the absorbed-power centroid.'
     if any(optic.get('smoothed') for optic in bragg['optics']):
         footer+=' Display uses the Power maps smoothing.'
-    fig.text(.085,.04,footer,fontsize=8,color='#435c68')
+    fig.text(.085,.04,footer,fontsize=8,color=paint.MUTED)
     if not setting.get('half_power_overlap',True):
         fig.text(.09,.87,'No common half-power band · c maximizes the combined M2 and grating efficiency.',
-                 color='#a75921',fontsize=8.5)
+                 color=paint.AMBER,fontsize=8.5)
     return fig
 
 
@@ -783,16 +784,16 @@ def create_bragg_scan_figure(result, *, figure=None, openings=''):
     fig.subplots_adjust(left=.105,right=.965,bottom=.125,top=.835,wspace=.27,hspace=.38)
     c_ax,power_ax,*footprint_axes=panels.ravel()
     c_ax.plot([point['energy_eV'] for point in settings],[point['c_factor'] for point in settings],
-              '-o',color='#176887',ms=4)
+              '-o',color=paint.BLUE,ms=4)
     outside=[point for point in settings if not point.get('half_power_overlap',True)]
     if outside:
         c_ax.scatter([point['energy_eV'] for point in outside],[point['c_factor'] for point in outside],
-                     marker='D',s=30,facecolor='#f4ae59',edgecolor='#92501d',zorder=4,
+                     marker='D',s=30,facecolor='#f4ae59',edgecolor=paint.AMBER,zorder=4,
                      label='Outside common half-power band')
         c_ax.legend(frameon=False,fontsize=7.5,loc='lower right')
     c_ax.set(title='Automatic Bragg setting',ylabel='Fixed-focus factor c')
     power_ax.set(title='Absorbed broadband power',ylabel='Power [W]')
-    for ax,optic,color in zip(footprint_axes,result['bragg_optics'],('#087e92','#ad5e2a')):
+    for ax,optic,color in zip(footprint_axes,result['bragg_optics'],(paint.CYAN,paint.ORANGE)):
         loads=[optic['rows'][optic['series_indices'][i]] for i,_ in rows]
         (power,) = power_ax.plot(energies,[load['absorbed_W'] for load in loads],'-o',ms=4,color=color,label=optic['name'])
         power._workbench_csv_harmonic = selected
@@ -806,14 +807,14 @@ def create_bragg_scan_figure(result, *, figure=None, openings=''):
     power_ax.legend(frameon=False,fontsize=8)
     switches=[(row['energy_eV'],row['harmonic']) for _,row in rows if row['leg']=='Harmonic change']
     for ax in panels.ravel():
-        ax.set_facecolor('white')
+        ax.set_facecolor(paint.PANEL)
         ax.grid(alpha=.22)
-        ax.tick_params(labelsize=8,colors='#405865')
+        ax.tick_params(labelsize=8,colors=paint.MUTED)
         ax.title.set_size(10)
         ax.xaxis.label.set_size(9)
         ax.yaxis.label.set_size(9)
         for spine in ax.spines.values():
-            spine.set_color('#cedbdf')
+            spine.set_color(paint.EDGE)
         for energy,harmonic in switches:
             ax.axvline(energy,color='#57778b',ls=':',lw=.8)
             if ax is c_ax:
@@ -822,7 +823,7 @@ def create_bragg_scan_figure(result, *, figure=None, openings=''):
     footer='The footprint interval is projected along each optic.'
     if switches:
         footer+=' Both source harmonics are shown at the changeover.'
-    fig.text(.09,.035,footer,fontsize=8,color='#435c68')
+    fig.text(.09,.035,footer,fontsize=8,color=paint.MUTED)
     return fig
 
 
@@ -842,14 +843,14 @@ def create_bragg_transmission_figure(result, *, figure=None, openings=''):
     for ax,key,factor,title,label in ((c_ax,'c_factor',1.,'Automatic Bragg setting','Fixed-focus factor c'),
             (efficiency_ax,'throughput_unpolarized',100.,'M2 × grating at nominal energy','Combined efficiency [%]')):
         values=factor*np.array([point[key] for point in settings])
-        ax.plot(tuning_energy,values,color='#176887',lw=1.5)
+        ax.plot(tuning_energy,values,color=paint.BLUE,lw=1.5)
         ax.scatter(tuning_energy[outside],values[outside],marker='D',s=23,facecolor='#f4ae59',
-                   edgecolor='#92501d',zorder=4,label='Outside common half-power band')
+                   edgecolor=paint.AMBER,zorder=4,label='Outside common half-power band')
         ax.set(title=title,ylabel=label)
     if outside.any():
         c_ax.legend(frameon=False,fontsize=7.5,loc='upper left')
-    for trace,color,linestyle in (('Without Heatload','#667580',':'),('Steady','#a75921','--'),
-                                  ('Transient','#057b7c','-')):
+    for trace,color,linestyle in (('Without Heatload',paint.MUTED,':'),('Steady',paint.AMBER,'--'),
+                                  ('Transient',paint.CYAN,'-')):
         for ax,metric in ((transmission_ax,'transmission_percent'),(flux_ax,'beamline_flux')):
             values=np.array([row['metrics'][trace].get(metric,np.nan) for row in rows])
             (line,) = ax.plot(energies,values,color=color,ls=linestyle,lw=1.4,label=trace)
@@ -859,20 +860,20 @@ def create_bragg_transmission_figure(result, *, figure=None, openings=''):
     flux_ax.set(title='Photon flux at sample',ylabel='Photon flux [ph/s]',xlabel='Photon energy [eV]')
     transmission_ax.legend(frameon=False,fontsize=7.5)
     for ax in panels.ravel():
-        ax.set_facecolor('white')
+        ax.set_facecolor(paint.PANEL)
         ax.grid(alpha=.22)
         ax.ticklabel_format(axis='y',style='sci',scilimits=(-2,4))
-        ax.tick_params(labelsize=8,colors='#405865')
+        ax.tick_params(labelsize=8,colors=paint.MUTED)
         ax.title.set_size(10)
         ax.xaxis.label.set_size(9)
         ax.yaxis.label.set_size(9)
         for spine in ax.spines.values():
-            spine.set_color('#cedbdf')
+            spine.set_color(paint.EDGE)
     return fig
 
 
 def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, openings=''):
-    from matplotlib.figure import Figure
+    from beamline_core.plot_theme import Figure, map_cmap
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MaxNLocator
 
@@ -887,7 +888,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
     fig = Figure(figsize=(13,7.2)) if figure is None else figure
     fig.clear()
     use_manual_plot_layout(fig)
-    fig.set_facecolor('#f6f9fa')
+    fig.set_facecolor(paint.PANEL)
     settings, rows = result['settings'], result['rows']
     full = settings.get('mode')=='full'
     history = view.startswith('Scan history')
@@ -896,7 +897,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
     optic_name = optic.get('name',result['mirror'])
     selected_names = ', '.join(item['name'] for item in result.get('optics',())) or result['mirror']
     title = f'{optic_name} · Scan history' if history else f'{view} · {selected_names}'
-    fig.text(.07,.96,title,fontsize=15,weight='bold',color='#17364a',va='top')
+    fig.text(.07,.96,title,fontsize=15,weight='bold',color=paint.INK,va='top')
     harmonic = [row['harmonic'] for row in rows] if full else [settings['harmonic']]*len(rows)
     export_harmonic = np.asarray([h or 0 for h in harmonic],dtype=int)
     branches = ' / '.join(f'H{h:g}' for h in dict.fromkeys(harmonic))
@@ -904,7 +905,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
     c_label='Bragg auto c(E)' if settings.get('bragg') else f"c = {settings['cff']:g}"
     caption = (f"{branches} · {c_label} · {settings['rate_eV_s']:g} eV/s · "
                f"{settings['hold_s']:g} s hold {hold_label} · Si · {result['conductivity_W_mK']:.1f} W/(m·K)")
-    fig.text(.07,.907,' · '.join(filter(None,(caption,openings))),fontsize=8.5,color='#435c68')
+    fig.text(.07,.907,' · '.join(filter(None,(caption,openings))),fontsize=8.5,color=paint.MUTED)
     time = np.array([row['time_s'] for row in rows])
     energy = np.array([row['energy_eV'] for row in rows])
     legs = np.array([row['leg'] for row in rows])
@@ -914,30 +915,30 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
     switches = np.flatnonzero(legs=='Harmonic change')
 
     def style(axis, xlabel, ylabel):
-        axis.set(xlabel=xlabel,ylabel=ylabel,facecolor='white')
-        axis.tick_params(labelsize=8,colors='#405865')
+        axis.set(xlabel=xlabel,ylabel=ylabel,facecolor=paint.PANEL)
+        axis.tick_params(labelsize=8,colors=paint.MUTED)
         axis.xaxis.label.set_size(8)
         axis.yaxis.label.set_size(8)
         axis.grid(alpha=.22)
         axis.xaxis.set_major_locator(MaxNLocator(6))
         axis.yaxis.set_major_locator(MaxNLocator(5))
         for spine in axis.spines.values():
-            spine.set_color('#cedbdf')
+            spine.set_color(paint.EDGE)
 
     if history:
         panels = fig.subplots(2,2)
         fig.subplots_adjust(left=.085,right=.91,bottom=.115,top=.845,hspace=.46,wspace=.32)
         drive, temperatures, load_map, temperature_map = panels.ravel()
-        (line,) = drive.plot(time,energy,color='#215bc3',label='Monochromator energy')
+        (line,) = drive.plot(time,energy,color=paint.BLUE,label='Monochromator energy')
         line._workbench_csv_harmonic = export_harmonic
         style(drive,'Time [s]','Energy [eV]')
         drive.set_xlim(time[0],time[-1])
         k_axis = drive.twinx()
-        (line,) = k_axis.plot(time,[r['undulator_k'] for r in rows],color='#744a9d',ls='--')
+        (line,) = k_axis.plot(time,[r['undulator_k'] for r in rows],color=paint.PURPLE,ls='--')
         line._workbench_csv_harmonic = export_harmonic
         k_axis._workbench_csv_headers = ('Time [s]', 'Undulator K')
-        k_axis.set_ylabel('Undulator K',color='#744a9d',fontsize=8)
-        k_axis.tick_params(labelsize=8,colors='#744a9d')
+        k_axis.set_ylabel('Undulator K',color=paint.PURPLE,fontsize=8)
+        k_axis.tick_params(labelsize=8,colors=paint.PURPLE)
         thermal_rows=optic['rows']
         series_optics = [dict(name=optic_name,rows=thermal_rows,time_s=time,harmonics=export_harmonic)]
         temperature_curves = _temperature_curves(series_optics,(('Steady','--'),('Transient','-')))
@@ -954,13 +955,13 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
 
         time_edges=cell_edges(time[unique])
         optic_edges=cell_edges(optic['mesh_y_mm'])
-        for axis,key,caption,cmap in (
-                (load_map,'power_line_W_mm','Absorbed power [W/mm]','magma'),
-                (temperature_map,'surface_profile_c','Peak across optic width [°C]','viridis')):
+        for axis,key,caption in (
+                (load_map,'power_line_W_mm','Absorbed power [W/mm]'),
+                (temperature_map,'surface_profile_c','Peak across optic width [°C]')):
             data = np.asarray(optic[key])[unique]
             style(axis,'Time [s]','Optic length coordinate [mm]')
             axis.grid(False)
-            mesh = axis.pcolormesh(time_edges,optic_edges,data.T,shading='flat',cmap=cmap)
+            mesh = axis.pcolormesh(time_edges,optic_edges,data.T,shading='flat',cmap=map_cmap())
             mesh._workbench_csv_harmonic = np.broadcast_to(export_harmonic[unique],data.T.shape).ravel()
             axis.set_xlim(time[0],time[-1])
             bar = fig.colorbar(mesh,ax=axis,pad=.02)
@@ -980,7 +981,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                 axis.axvline(time[i],color='#52768a',alpha=.6,lw=.8,ls=':')
                 axis.axvspan(time[i],time[i]+settings['hold_s'],color='#90b0c1',alpha=.15)
             drive.annotate(f'H{harmonic[i]}',xy=(time[i],1),xycoords=('data','axes fraction'),
-                           xytext=(3,-3),textcoords='offset points',va='top',fontsize=8,color='#17364a')
+                           xytext=(3,-3),textcoords='offset points',va='top',fontsize=8,color=paint.INK)
         footer = ('Starts in thermal equilibrium. Shaded intervals mark holds on the new harmonic.' if full else
                   'Starts in thermal equilibrium at the lower energy. Holds follow the forward and reverse ramps.')
         if shutter_closed.any():
@@ -998,10 +999,10 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
             panels = fig.subplots(2,4).ravel()
         outside = np.isin(energy,[point['energy_eV'] for point in result.get('bragg_settings',())
                                  if not point.get('half_power_overlap',True)])
-        curves = (('Without Heatload','#646e7a',':'),('Steady','#a75921','--'),
-                  ('Transient forward','#076d94','-'),('Transient reverse','#8646a0','-'))
+        curves = (('Without Heatload',paint.MUTED,':'),('Steady',paint.AMBER,'--'),
+                  ('Transient forward',paint.BLUE,'-'),('Transient reverse',paint.PURPLE,'-'))
         if full:
-            curves=(*curves[:2],('Transient','#076d94','-'))
+            curves=(*curves[:2],('Transient',paint.BLUE,'-'))
         if paired:
             curves=curves[1:]
         if not difference:
@@ -1021,7 +1022,7 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                 if key=='energy_centroid_eV':
                     delta *= 1000.
                 ax.axhline(0.,color='#8a99a3',lw=.8)
-                ax.plot(energy[forward],delta,color='#8646a0',lw=1.5,label='Reverse minus forward')
+                ax.plot(energy[forward],delta,color=paint.PURPLE,lw=1.5,label='Reverse minus forward')
                 ax.set_ylabel('Δ '+label)
                 continue
             if paired:
@@ -1061,13 +1062,13 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
                 if key=='beamline_flux' and mode==2 and outside.any():
                     marked=group & outside
                     ax.scatter(energy[marked],values[marked],marker='D',s=14,facecolor='#f4ae59',
-                               edgecolor='#92501d',linewidth=.5,zorder=4,label='Outside common half-power band')
+                               edgecolor=paint.AMBER,linewidth=.5,zorder=4,label='Outside common half-power band')
             if full:
                 for i in switches:
                     ax.axvline(energy[i],color='#52768a',alpha=.55,lw=.8,ls=':')
                     if key=='temperature' or single:
                         ax.annotate(f'H{harmonic[i]}',xy=(energy[i],1),xycoords=('data','axes fraction'),
-                                    xytext=(3,1),textcoords='offset points',fontsize=7,color='#17364a')
+                                    xytext=(3,1),textcoords='offset points',fontsize=7,color=paint.INK)
             annotate_comparison_samples(ax,key,(metrics for row in rows if row.get('leg')!='Pre-hold'
                                                 for metrics in row.get('metrics',{}).values()))
             if probes:
@@ -1088,5 +1089,5 @@ def create_transient_figure(result, view=TRANSIENT_VIEWS[0], *, figure=None, ope
     if '\n' in footer:
         line_height = 11./(72.*fig.get_figheight())
         fig.subplots_adjust(bottom=min(.21,max(fig.subplotpars.bottom,.105+line_height)))
-    fig.text(.07,.018,footer,fontsize=7.6,color='#435c68',va='bottom')
+    fig.text(.07,.018,footer,fontsize=7.6,color=paint.MUTED,va='bottom')
     return fig

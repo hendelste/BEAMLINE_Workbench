@@ -42,6 +42,29 @@ def run(legacy):
 
 
 class PhotonFlowTests(unittest.TestCase):
+    def test_loss_branches_belong_to_the_correct_station(self):
+        from matplotlib.colors import to_rgb
+        from matplotlib.patches import PathPatch
+        from beamline_core.photon_flow import COLOURS, compare_stations, draw_comparison
+
+        rows = balance_rows(trace(False))
+        pairs = compare_stations(rows, rows)
+        for start in (0, 1):
+            single = draw_sankey(Figure(), stations(rows), 'Trace', start)
+            both = draw_comparison(Figure(), pairs, ('A', 'B'), start)
+            for ax, count in ((single, 1), (both, 2)):
+                y = next(t.get_position()[1] for t in ax.texts if t.get_text().startswith('3  Incident'))
+                for kind in ('Other', 'Absorbed', 'Before'):
+                    paths = [p.get_path().vertices[:,1] for p in ax.patches
+                             if isinstance(p, PathPatch) and p.get_facecolor()[:3] == to_rgb(COLOURS[kind])]
+                    self.assertEqual(len(paths), count)
+                    for ys in paths:
+                        if kind == 'Before':
+                            self.assertLess(ys.max(), y)
+                        else:
+                            self.assertLess(abs(ys.min()-y), .1)
+                            self.assertLess(ys.max(), y+.5)
+
     def test_closed_flow(self):
         rows = balance_rows(trace(False))
         flow = stations(rows)
@@ -53,6 +76,7 @@ class PhotonFlowTests(unittest.TestCase):
             ax = draw_sankey(fig, flow, 'Test', start)
             self.assertEqual(len(fig.axes), 1)
             self.assertIn('15.000%', [t.get_text() for t in ax.texts])
+            self.assertTrue(any('unselected grating orders' in t.get_text() for t in ax.texts))
 
     def test_legacy_loss_not_absorption(self):
         flow = stations(balance_rows(trace(True)))

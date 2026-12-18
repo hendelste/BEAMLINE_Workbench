@@ -1,5 +1,6 @@
 """Operating-point input and plots for steady Heatload comparisons."""
 
+from beamline_core import theme as paint
 import math
 import re
 from collections import Counter
@@ -77,13 +78,13 @@ def annotate_comparison_samples(ax, key, trace_metrics):
     position = (.025,.97) if available else (.5,.5)
     ax.text(*position, '\n'.join(lines), transform=ax.transAxes,
             ha='left' if available else 'center', va='top' if available else 'center',
-            color='#784316', fontsize=7.5, zorder=6,
-            bbox=dict(boxstyle='round,pad=.32', facecolor='#fff7e8', edgecolor='#dfbd8d', alpha=.96))
+            color=paint.AMBER, fontsize=7.5, zorder=6,
+            bbox=dict(boxstyle='round,pad=.32', facecolor=paint.SELECTED, edgecolor='#dfbd8d', alpha=.96))
 
 
 def comparison_figure(points, view, *, figure, openings='', extent=None):
     figure.clear()
-    figure.set_facecolor('#f3f6f7')
+    figure.set_facecolor(paint.PANEL)
     figure.set_layout_engine('constrained')
     overview = view == COMPARISON_OVERVIEW
     if overview:
@@ -92,7 +93,7 @@ def comparison_figure(points, view, *, figure, openings='', extent=None):
     else:
         axes = (figure.add_subplot(111),)
         metrics = (COMPARISON_METRICS[view],)
-    figure.suptitle('\n'.join(filter(None,(view,openings))), fontweight='bold', color='#173346')
+    figure.suptitle('\n'.join(filter(None,(view,openings))), fontweight='bold', color=paint.INK)
     energies = np.asarray([point['energy'] for point in points])
     harmonics = [point.get('harmonic') or 0 for point in points]
     for ax, (key, label) in zip(axes, metrics):
@@ -102,8 +103,8 @@ def comparison_figure(points, view, *, figure, openings='', extent=None):
         if ax.get_subplotspec().is_last_row():
             ax.set_xlabel('Photon energy [eV]')
         for trace, color, marker, size, face in (
-                ('Without Heatload', '#54616f', 'o', 8, 'none'),
-                ('With Heatload', '#007d87', 'D', 4.5, '#007d87')):
+                ('Without Heatload', paint.MUTED, 'o', 8, 'none'),
+                ('With Heatload', paint.CYAN, 'D', 4.5, paint.CYAN)):
             values = np.asarray([point['metrics'][trace].get(key, np.nan) for point in points], dtype=float)
             if key == 'energy_centroid_eV':
                 values = 1000. * (values - energies)

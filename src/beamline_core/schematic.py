@@ -1,12 +1,13 @@
 """Presentation view of an RML reference layout, independent of the tracer."""
 
+from beamline_core import theme as paint
 from pathlib import Path
 import math
 import textwrap
 
 import numpy as np
 from matplotlib.collections import PolyCollection
-from matplotlib.figure import Figure
+from beamline_core.plot_theme import Figure
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path as MarkerPath
@@ -16,23 +17,23 @@ from matplotlib.transforms import ScaledTranslation
 from .beam_guide import clip_envelope_to_surface, guide_profile
 
 
-_INK = '#142f43'
-_MUTED = '#506678'
-_RULE = '#b3c2ce'
+_INK = paint.INK
+_MUTED = paint.MUTED
+_RULE = paint.EDGE
 _SOURCE_AXIS = '#7b8d9b'
 _SOURCE_AXIS_STYLE = (0, (4, 3))
-_BEAM = '#e9a822'
-_ENVELOPE = '#f1bb3f'
+_BEAM = paint.AMBER
+_ENVELOPE = paint.BRIGHT
 _TURN_TOLERANCE = 1.e-6  # radians, above RML direction rounding
 _OPTICS = {
-    'source': ('Source', '#263e50'),
-    'mirror': ('Mirror', '#b13a48'),
-    'grating': ('Grating', '#087768'),
-    'crystal': ('Crystal', '#704e97'),
-    'aperture': ('Aperture', '#455c70'),
-    'slit': ('Slit', '#25354a'),
-    'foil': ('Filter', '#93641d'),
-    'detector': ('Image plane', '#286d9b'),
+    'source': ('Source', paint.INK),
+    'mirror': ('Mirror', paint.RED),
+    'grating': ('Grating', paint.CYAN),
+    'crystal': ('Crystal', paint.PURPLE),
+    'aperture': ('Aperture', paint.MUTED),
+    'slit': ('Slit', paint.INK),
+    'foil': ('Filter', paint.AMBER),
+    'detector': ('Image plane', paint.BLUE),
     'unknown': ('Other element', '#778691'),
 }
 
@@ -113,7 +114,44 @@ def _schematic_symbol(axis, kind, x, y, angle, scale, *, beam_in_front, turn, ou
     return icon
 
 
-def _label_stations(axis, stations, x, y, size, *, pickable=False):
+def _home_labels(axis, stations, x, y, size):
+    """Fit the names in rows measured in points, independent of the beam offset."""
+    box = axis.get_position()
+    width = box.width * axis.figure.get_figwidth() * 72.
+    height = box.height * axis.figure.get_figheight() * 72.
+    names = [textwrap.wrap(s['component']['name'].replace('_', ' '), width=20)
+             or ['Element'] for s in stations]
+    widths = [max(TextPath((0, 0), line, size=1.).get_extents().width for line in lines)
+              for lines in names]
+    # Fit the top half of the small Home canvas. Keep the end labels in
+    # bounds, even for long source and detector names at high DPI.
+    while True:
+        rows, right, heights = [], [], []
+        for xx, lines, units in zip(x, names, widths):
+            half = (units * size * .54 + 2.) / width * 1.1
+            centre = np.clip(xx, -.05 + half, 1.05 - half)
+            lane = next((i for i, end in enumerate(right) if centre-half >= end), len(right))
+            if lane == len(right):
+                right.append(0.)
+                heights.append(0.)
+            right[lane] = centre + half
+            heights[lane] = max(heights[lane], size * 1.35 * len(lines))
+            rows.append((lane, centre))
+        if sum(heights) <= height * .48 or size <= 5.:
+            break
+        size -= .5
+    for station, xx, yy, lines, (row, centre) in zip(stations, x, y, names, rows):
+        span = np.ptp(axis.get_ylim())
+        top = axis.get_ylim()[1] - span * sum(heights[row+1:]) / height
+        bottom = top - span * size * 1.35 * len(lines) / height
+        axis.plot([xx, centre], [yy+.085, bottom], color=_RULE, lw=.6, zorder=1)
+        index = station['component']['index']
+        label = axis.text(centre, top, '\n'.join(lines), ha='center', va='top', color=_INK,
+                          fontsize=size, linespacing=1.02, zorder=6, picker=True, label=index)
+        label.set_gid(f'schematic-label-{index}')
+
+
+def _label_stations(axis, stations, x, y, size):
     width_pt = axis.get_position().width * axis.figure.get_figwidth() * 72.
     # Use the measured text width to stagger closely spaced optic names.
     last_right = [-math.inf]*3
@@ -132,9 +170,6 @@ def _label_stations(axis, stations, x, y, size, *, pickable=False):
         label = axis.text(xx, yy_text, '\n'.join(lines), ha='center', va='bottom', color=_INK,
                           fontsize=size, linespacing=1.02, zorder=6)
         label.set_gid(f'schematic-label-{component["index"]}')
-        if pickable:
-            label.set_label(component['index'])
-            label.set_picker(True)
 
 
 def _schematic_profiles(segments, transverse):
@@ -260,6 +295,12 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
     magnification = .65/span if span>1.e-6 else 0.
     y = (coordinates-centre)*magnification
     ylim = (-.50,1.50) if compact else (-.67,1.34) if names else (-.60,.79)
+    if compact:
+        height_pt = axis.get_position().height * axis.figure.get_figheight() * 72.
+        # Reserve the rotated mirror symbol plus its offset from the beam.
+        margin = 2. * 15. * scale / height_pt
+        pad = .325 / max(.16, 1.-2.*margin)
+        ylim = (-max(.50, pad), 3.*max(.50, pad))
     axis.set(xlim=(-.05,1.05), ylim=ylim)
     axis.set_axis_off()
     if not compact:
@@ -343,11 +384,12 @@ def _draw_projection(axis, stations, x, segments, transverse, scale, *, names=Fa
             icon.set_label(component['index'])
             icon.set_picker(max(6., icon.get_markersize()/2.))
         if projected_footprint:
-            hit, = axis.plot(x[i],y[i],marker='o',ms=2.6*scale,mfc='white',mec=_OPTICS[kind][1],
+            hit, = axis.plot(x[i],y[i],marker='o',ms=2.6*scale,mfc=paint.PANEL,mec=_OPTICS[kind][1],
                              mew=.8,ls='none',zorder=6)
             hit.set_gid('schematic-reflection-point')
     if names:
-        _label_stations(axis, stations, x, y, 9.0*scale, pickable=compact)
+        label_stations = _home_labels if compact else _label_stations
+        label_stations(axis, stations, x, y, 9.0*scale)
 
 
 def _draw_path_ruler(axis, stations, x, scale):
@@ -384,7 +426,7 @@ def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view
     if figure is None:
         figure = Figure(figsize=(11.,1.6) if compact else (16.,9.), dpi=100)
     figure.clear()
-    figure.set_facecolor('white')
+    figure.set_facecolor(paint.PANEL)
     stations = _schematic_stations(layout, longitudinal_range)
     if not stations:
         figure.text(.5,.53,'Beamline geometry unavailable',ha='center',va='center',fontsize=16,color=_INK)
@@ -400,7 +442,7 @@ def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view
     if source['kind']=='source' and origin is not None and direction is not None and abs(direction[2])>1.e-9:
         source_axis = (origin,direction)
     if compact:
-        figure.set_facecolor('#f0f7f5')
+        figure.set_facecolor(paint.BASE)
         axis = figure.add_axes((.045,.055,.91,.89))
         scale = min(1., max(.70, figure.get_figwidth()/11.))
         _draw_projection(axis, stations, x, segments, 1, scale, names=True, source_axis=source_axis, compact=True)

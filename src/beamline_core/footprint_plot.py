@@ -1,10 +1,27 @@
 """Views of saved photon-weighted histograms. No ray tracing on view changes."""
+from beamline_core import theme as paint
+from beamline_core.plot_theme import map_cmap
 from types import SimpleNamespace
 import math
 
 import numpy as np
-from matplotlib import colormaps, patheffects
-from matplotlib.colors import LogNorm, Normalize
+from matplotlib import patheffects
+from matplotlib.colors import LogNorm, Normalize, PowerNorm
+
+
+def _density_readout(x, y, density, vertical):
+    """Report the original histogram bin, independent of the colour transform."""
+    def format_coord(u, v):
+        if u is None or v is None:
+            return ''
+        position = f'X={u:.5g} mm, {vertical}={v:.5g} mm'
+        if not (x[0] <= u <= x[-1] and y[0] <= v <= y[-1]):
+            return position
+        col = min(np.searchsorted(x, u, side='right') - 1, len(x)-2)
+        row = min(np.searchsorted(y, v, side='right') - 1, len(y)-2)
+        label = 'Density' if vertical == 'Z' else 'Z'
+        return f'{position}, {label}={density[row, col]:.5g} ph/s/mm²'
+    return format_coord
 
 
 def stage_data(point, element, stream):
@@ -51,9 +68,12 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
     for shape in shapes:
         size = ' × '.join(f'{v:g}' if v else '∞' for v in (shape['width'], shape['height']))
         title.append(('Stop ' if shape.get('blocked') else 'Opening ') + size + ' mm')
-    fig.set_layout_engine('constrained')
-    fig.set_facecolor('#f4f8fa')
-    fig.suptitle('  ·  '.join(title), fontsize=12, weight='bold', color='#173848')
+    spatial = view.startswith('3D')
+    # A long text2D inside a 3D axes can force constrained_layout to shrink
+    # that axes to almost zero. Place the annotations outside the projection.
+    fig.set_layout_engine('none' if spatial else 'constrained')
+    fig.set_facecolor(paint.PANEL)
+    fig.suptitle('  ·  '.join(title), fontsize=12, weight='bold', color=paint.INK)
     if not maps['density']:
         fig.text(.5, .5, 'No hits recorded for this selection.', ha='center')
         return fig
@@ -67,17 +87,26 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
     limits += np.diff(limits, axis=1)*np.array([-.04, .04])
     peak = peak_density(point)
     maximum = limit or peak or 1.
-    norm = LogNorm(maximum*1.e-5, maximum) if colour == 'Log' else Normalize(0., maximum)
-    cmap = colormaps['viridis']
+    if colour == 'Log':
+        norm = LogNorm(maximum*1.e-5, maximum)
+    elif colour == 'Power (0.5)':
+        norm = PowerNorm(.5, vmin=0., vmax=maximum)
+    else:
+        norm = Normalize(0., maximum)
+    cmap = map_cmap()
     flat = view == '3D footprint'
-    spatial = view.startswith('3D')
     axes = []
     units = 'Photon flux density [ph/s/mm²]'
     for index, (name, data) in enumerate(maps['density'].items()):
-        ax = fig.add_subplot(1, len(maps['density']), index+1, projection='3d' if spatial else None)
+        if spatial:
+            cell = .80 / len(maps['density'])
+            center = cell*(index+.5)
+            ax = fig.add_axes((center-.44*cell, .19, .88*cell, .62), projection='3d')
+        else:
+            ax = fig.add_subplot(1, len(maps['density']), index+1)
         axes.append(ax)
         ax.set_gid(f'footprint_{index}')
-        ax.set_facecolor('#e7eef1')
+        ax.set_facecolor(paint.GRID)
         ax.set_xlim(limits[0])
         ax.set_ylim(limits[1])
         density = np.array(data)
@@ -89,29 +118,39 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
             image = draw_3d(ax, grid, None, flat, equal, cmap, norm, peak)
             if not flat:
                 # The colour bar carries the units. Keep the z exponent off the label.
-                ax.set_zlabel('')
-            from matplotlib.ticker import MaxNLocator
+                ax.set_zlabel('Flux density')
+            from matplotlib.ticker import FuncFormatter, MaxNLocator
+            if not flat:
+                # Axes3D places the scientific offset over the rotated z label.
+                ax.zaxis.set_major_formatter(FuncFormatter(lambda z, _: f'{z:.3g}'.replace('e+', 'e')))
+                ax.zaxis.set_major_locator(MaxNLocator(4))
+                ax.zaxis.labelpad = 3
             for coordinate in (ax.xaxis, ax.yaxis):
-                coordinate.set_major_locator(MaxNLocator(5))
-                coordinate.labelpad = 9
-            ax.tick_params(labelsize=9, pad=1)
+                coordinate.set_major_locator(MaxNLocator(4))
+                coordinate.labelpad = 4
+            ax.tick_params(labelsize=8, pad=0)
             xx, yy = np.meshgrid((x[:-1]+x[1:])/2, (y[:-1]+y[1:])/2)
             ax._workbench_csv_columns = (['X [mm]', f'{vertical} [mm]', f'{name} {units}'],
                                          [xx.ravel(), yy.ravel(), density.ravel()])
         else:
             image = ax.imshow(np.ma.masked_less_equal(density, 0), extent=maps['extent'], origin='lower',
                               aspect='equal' if equal else 'auto', cmap=cmap, norm=norm, interpolation='nearest')
+            ax.format_coord = _density_readout(x, y, density, vertical)
         ax._workbench_csv_harmonic = point.get('harmonic')
         for shape in shapes:
             for xs, ys in _outline(shape, limits):
-                line, = ax.plot(xs, ys, '--' if shape.get('blocked') else '-', color='#dc6309',
+                line, = ax.plot(xs, ys, '--' if shape.get('blocked') else '-', color=paint.AMBER,
                                 linewidth=1.6, zorder=5, **({'zs': 0.} if spatial else {}))
-                line.set_path_effects([patheffects.withStroke(linewidth=3, foreground='white')])
+                line.set_path_effects([patheffects.withStroke(linewidth=3, foreground=paint.BASE)])
                 line._workbench_csv_skip = True
         metrics = point['metrics'][name]
         hits = point['hits'][name]
         summary = f"{metrics['beamline_flux']:.4g} ph/s  ·  {hits:,} hits" if hits else 'No ray hits'
-        ax.set_title(f'{name}  ·  {summary}', fontsize=10, color='#173848', pad=9)
+        if spatial:
+            sep = '\n' if len(maps['density']) > 1 else '  ·  '
+            fig.text(center, .865, name+sep+summary, ha='center', va='center', fontsize=9, color=paint.INK)
+        else:
+            ax.set_title(f'{name}  ·  {summary}', fontsize=10, color=paint.INK, pad=9)
         ax.set_xlabel('Local X [mm]')
         ax.set_ylabel(f'Local {vertical} [mm]')
         def widths(*keys):
@@ -122,12 +161,23 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
         if math.isfinite(rp) and rp > 0:
             details.append(f"ΔE (FWHM)  {1000*point['energy']/rp:.3g} meV")
         if spatial:
-            ax.text2D(.5, -.06, '   ·   '.join(details), transform=ax.transAxes, ha='center', fontsize=9)
+            if len(maps['density']) > 1:
+                caption = '\n'.join(details)
+            else:
+                caption = details[0]+'\n'+'   ·   '.join(details[1:])
+            fig.text(center, .07, caption, ha='center', va='center', fontsize=8.5, color=paint.INK)
         else:
-            sep = '\n' if len(maps['density']) > 1 else '   ·   '
-            ax.set_xlabel('Local X [mm]\n'+sep.join(details))
-    bar = fig.colorbar(image, ax=axes, pad=.08 if spatial else .025, shrink=.86,
+            label = ax.set_xlabel('Local X [mm]\n'+'\n'.join(details))
+            # Keep each value with its units when the Tk pane is resized.
+            if len(maps['density']) == 1:
+                label._workbench_footprint_details = tuple(details)
+                if fig.get_figwidth() >= 8:
+                    label.set_text('Local X [mm]\n'+'   ·   '.join(details))
+    cax = fig.add_axes((.866, .19, .016, .62)) if spatial else None
+    bar = fig.colorbar(image, ax=axes, cax=cax, pad=.025, shrink=.86,
                        extend='max' if peak > maximum else 'neither')
-    bar.set_label(units)
+    if spatial:
+        bar.ax.tick_params(labelsize=8)
+    bar.set_label(units, **({'fontsize': 8.5} if spatial else {}))
     bar.ax.set_gid('colorbar_footprint')
     return fig

@@ -1,5 +1,7 @@
 """Tk interface and plots for MonoDesign."""
 
+from beamline_core import theme as paint
+from hashlib import sha256
 import json
 import math
 import os
@@ -16,9 +18,11 @@ from datetime import datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from beamline_core.plot_theme import Figure, map_cmap, map_control
 import numpy as np
 from matplotlib.colors import LogNorm, Normalize, PowerNorm
 from matplotlib.lines import Line2D
+from matplotlib.patheffects import withStroke
 from matplotlib.ticker import (
     AutoMinorLocator,
     FixedLocator,
@@ -29,6 +33,7 @@ from matplotlib.ticker import (
 )
 
 from beamline_core.file_dialogs import ask_save_file
+from beamline_core.json_io import _atomic_json
 from beamline_core.mono_design_engine import (
     APP_VERSION,
     CROSS_SECTION_SCALES,
@@ -93,7 +98,7 @@ from beamline_core.mono_design_engine import (
     solve_alpha_beta,
     validate_configuration,
 )
-from beamline_core.runtime import workbench_command
+from beamline_core.runtime import workbench_command, worker_environment
 from beamline_core.version import BASE_DIR
 
 try:
@@ -212,6 +217,74 @@ def _active_optics_title(p: SX700Parameters):
     )
 
 
+# Fixed high-contrast ink and outline remain legible across all three maps.
+_LIMIT_INK = '#faffff'
+_CLEARANCE_INK = '#46ecff'
+_LIMIT_STROKE = [withStroke(linewidth=3.4, foreground='#101827')]
+
+
+def _map_limits_caption(result):
+    """Describe the stored map, even while the next run's inputs are edited."""
+    p, geom = result['p'], result['geometry']
+    valid = np.asarray(geom['optical'], dtype=bool)
+    allowed = np.asarray(geom['theta_ok']) & np.asarray(geom['beta_ok'])
+    angles = (f'Θ {p.theta_min_deg:g}–{p.theta_max_deg:g}°   ·   '
+              f'|β| {p.beta_min_deg:g}–{p.beta_max_deg:g}°')
+    if not valid.any():
+        return angles + '\nNo optical solution · Touchdiff unavailable'
+    if np.all(allowed[valid]):
+        status = 'Within angle limits'
+    elif np.any(allowed[valid]):
+        status = 'Angle limits crossed'
+    else:
+        status = 'Outside angle limits'
+    distance = np.asarray(geom['mirror_grating_distance_mm'])
+    d = distance[valid & np.isfinite(distance)]
+    diagnostic = result['summary'].get('touch_diff_deg')
+    if diagnostic is not None and np.isfinite(diagnostic):
+        touch = f'Touchdiff (median) {diagnostic:.3f}°'
+    elif p.crit_distance <= 0:
+        touch = 'Touchdiff undefined at zero clearance'
+    else:
+        touch = 'Touchdiff · no crossing in scan'
+    if not d.size:
+        return f'{angles}   ·   {status}\nClearance unavailable'
+    info = f'Gap {d.min():.2f}–{d.max():.2f} mm   ·   limit {p.crit_distance:g} mm'
+    return f'{angles}   ·   {status}\n{info}   ·   {touch}'
+
+
+def _label_limit(ax, contour, text, color, preferred_y):
+    """Attach the label to a visible part of the actual contour after zooming."""
+    segments = [seg for seg in contour.allsegs[0] if len(seg) >= 2]
+    if not segments:
+        return
+    points = np.concatenate(segments)
+    note = ax.annotate(text, xy=(0, 0), xytext=(0, 0), textcoords='axes fraction',
+                       fontsize=8.5, color=color, va='center', zorder=12,
+                       bbox=dict(boxstyle='round,pad=.28', fc='#101827', ec=color, alpha=.92),
+                       arrowprops=dict(arrowstyle='->', color=color, lw=1.1,
+                                       path_effects=_LIMIT_STROKE))
+    note.set_in_layout(False)
+    note.set_gid('mono-limit-label')
+
+    def place(_axis):
+        pos = ax.transAxes.inverted().transform(ax.transData.transform(points))
+        visible = np.flatnonzero(((pos >= 0.) & (pos <= 1.)).all(axis=1))
+        note.set_visible(bool(visible.size))
+        if not visible.size:
+            return
+        i = visible[np.argmin(abs(pos[visible, 1] - preferred_y))]
+        note.xy = points[i]
+        x, y = pos[i]
+        right = x < .5
+        note.set_ha('left' if right else 'right')
+        note.set_position((x + (.065 if right else -.065), preferred_y))
+
+    place(ax)
+    for event in ('xlim_changed', 'ylim_changed'):
+        ax.callbacks.connect(event, place)
+
+
 def _plot_angle_limits(ax, energies, c_values, data, p: SX700Parameters,
                        add_legend=False):
     """
@@ -235,28 +308,26 @@ def _plot_angle_limits(ax, energies, c_values, data, p: SX700Parameters,
             c_values,
             z,
             levels=[level],
-            colors="red",
+            colors=_LIMIT_INK,
             linewidths=1.4,
             linestyles=linestyle,
             zorder=8,
         )
 
+        cs.set_path_effects(_LIMIT_STROKE)
         if not cs.allsegs or not cs.allsegs[0]:
             return
         if not any(len(seg) >= 2 for seg in cs.allsegs[0]):
             return
 
-        ax.clabel(
-            cs,
-            fmt={level: label},
-            inline=True,
-            fontsize=9,
-        )
-
+        name = 'M2 Θ' if field == 'theta_deg' else 'Grating |β|'
+        bound = 'min' if 'min' in label else 'max'
+        _label_limit(ax, cs, f'{name} {bound} = {level:g}°', _LIMIT_INK,
+                     (.20, .36, .52, .87)[len(limit_handles)])
         limit_handles.append(
             Line2D(
                 [0], [0],
-                color="red",
+                color=_LIMIT_INK, path_effects=_LIMIT_STROKE,
                 linewidth=1.4,
                 linestyle=linestyle,
                 label=label,
@@ -314,70 +385,28 @@ def _plot_critical_distance(ax, energies, c_values, data,
         data["mirror_grating_distance_mm"],
         dtype=float,
     )
-    finite = np.isfinite(distance)
-
-    if not np.any(finite):
-        return None
-
-    critical = (
-        np.asarray(data["optical"], dtype=bool)
-        & finite
-        & (distance < float(p.crit_distance))
-    )
-
-    # Hatched critical region. The underlying efficiency/geometry colors
-    # remain visible because the face color is transparent.
-    if np.any(critical):
-        hatch = ax.contourf(
-            energies,
-            c_values,
-            critical.astype(float),
-            levels=[0.5, 1.5],
-            colors="none",
-            hatches=["////"],
-            antialiased=True,
-            zorder=5,
-        )
-
-    dmin = float(np.nanmin(distance[finite]))
-    dmax = float(np.nanmax(distance[finite]))
     level = float(p.crit_distance)
-
-    if dmin <= level <= dmax:
-        ax.contour(
-            energies,
-            c_values,
-            distance,
-            levels=[level],
-            colors="black",
-            linewidths=1.7,
-            linestyles="--",
-            zorder=8,
-        )
-
-    if not critical.any():
+    finite = np.asarray(data["optical"], dtype=bool) & np.isfinite(distance)
+    if not np.any(finite & (distance < level)):
         return None
-    # Find space inside the hatched contour on the logarithmic c axis.
-    from scipy.ndimage import distance_transform_edt
-
-    e = np.linspace(energies[0],energies[-1],160)
-    c = np.geomspace(c_values[0],c_values[-1],160)
-    xy = np.column_stack([grid.ravel() for grid in np.meshgrid(e,c)])
-    inside = np.logical_or.reduce([path.contains_points(xy) for path in hatch.get_paths()]).reshape(len(c),len(e))
-    depth = distance_transform_edt(np.pad(inside,1),sampling=(1.,.55))[1:-1,1:-1]
-    i,j = np.unravel_index(depth.argmax(),depth.shape)
-    if depth[i,j]>=4.5:
-        ax.text(e[j],c[i],"Collision", ha="center",va="center",fontsize=9,zorder=12,
-                bbox=dict(boxstyle="round,pad=.25",facecolor="white",edgecolor="0.6",alpha=.92))
-        return None
-    return Line2D(
-        [0], [0],
-        color="black",
-        linewidth=1.7,
-        linestyle="--",
-        label="Collision",
-    )
-
+    # Draw both the hatching and its edge from the same physical distance
+    # field. A contour of the binary warning mask would shift the boundary
+    # to the midpoint between samples, particularly on coarse c grids.
+    gap = np.ma.masked_where(~finite, distance)
+    hatch = ax.contourf(energies, c_values, gap, levels=[float(gap.min())-1., level],
+                        colors='none', hatches=['///'], antialiased=True, zorder=5)
+    hatch.set_edgecolor('#495469')
+    hatch.set_linewidth(0.)
+    if np.any(finite & (distance >= level)):
+        contour = ax.contour(energies, c_values, gap, levels=[level], colors=_CLEARANCE_INK,
+                             linewidths=1.6, linestyles='--', zorder=9)
+        contour.set_path_effects(_LIMIT_STROKE)
+        _label_limit(ax, contour, f'Collision limit · {level:g} mm', _CLEARANCE_INK, .74)
+        return Line2D([], [], color=_CLEARANCE_INK, linewidth=1.6, linestyle='--',
+                      path_effects=_LIMIT_STROKE, label=f'Collision risk · gap < {level:g} mm')
+    from matplotlib.patches import Patch
+    return Patch(facecolor='none', hatch='///', edgecolor=paint.INK,
+                 label=f'Collision risk everywhere · gap < {level:g} mm')
 
 
 def _actual_percent_max(percent_data):
@@ -484,15 +513,16 @@ def _plot_map_on_axis(
     discrete_geometry=False,
     blackout_angle_cut=False,
     show_angle_limits=True,
-    show_angle_legend=False,
-    show_critical_distance=False,
+    show_angle_legend=True,
+    show_critical_distance=True,
+    external_legend=False,
     cmap=None,
 ):
     """
     Gemeinsame Kartenroutine fuer das Dashboard.
 
     All maps:
-        turbo colormap + PowerNorm(gamma=0.5)
+        Workbench colormap + PowerNorm(gamma=0.5)
 
     Geometry:
         scale 0...100 %
@@ -503,13 +533,13 @@ def _plot_map_on_axis(
     values = np.asarray(percent_data, dtype=float)
 
     # Unified colour mapping for ALL maps:
-    # turbo + PowerNorm(gamma=0.5)
+    # Shared palette + PowerNorm(gamma=0.5)
     #
     # This expands colour contrast in the low/mid-value range without
     # changing or smoothing the underlying calculated data.
     gamma = 0.5
     if cmap is None:
-        cmap = plt.get_cmap("turbo")
+        cmap = map_cmap()
 
     if discrete_geometry:
         # Geometry remains physically scaled from 0 to 100 %.
@@ -606,7 +636,7 @@ def _plot_map_on_axis(
             fontsize=9,
             bbox=dict(
                 boxstyle="round,pad=0.25",
-                facecolor="white",
+                facecolor=paint.PANEL,
                 edgecolor="0.7",
                 alpha=0.85,
             ),
@@ -664,7 +694,14 @@ def _plot_map_on_axis(
     if distance_handle is not None:
         legend_handles.append(distance_handle)
     if legend_handles:
-        ax.legend(handles=legend_handles, loc="lower left", fontsize=9, framealpha=0.90)
+        if external_legend:
+            ax.legend(handles=legend_handles, loc="lower left", bbox_to_anchor=(0, 1.),
+                      ncol=len(legend_handles), frameon=False, handlelength=2.6, fontsize=8.5,
+                      borderaxespad=.25, borderpad=.15, columnspacing=1.3, labelcolor=paint.INK)
+        else:
+            legend = ax.legend(handles=legend_handles, loc="best", fontsize=8, framealpha=.96,
+                               facecolor=paint.PANEL, labelcolor=paint.INK, handlelength=3.)
+            legend.set_zorder(15)
 
 
     ax.set_xlabel(
@@ -711,7 +748,7 @@ def _draw_dashboard_legend_panel(ax, p: SX700Parameters):
         transform=ax.transAxes,
         ha="left", va="top",
         fontsize=8.5, family="monospace", linespacing=1.08,
-        bbox=dict(boxstyle="round,pad=0.35", facecolor="white",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor=paint.PANEL,
                   edgecolor="0.65", alpha=0.96),
     )
     ax.text(
@@ -719,7 +756,7 @@ def _draw_dashboard_legend_panel(ax, p: SX700Parameters):
         transform=ax.transAxes,
         ha="left", va="top",
         fontsize=8.5, family="monospace", linespacing=1.08,
-        bbox=dict(boxstyle="round,pad=0.35", facecolor="white",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor=paint.PANEL,
                   edgecolor="0.65", alpha=0.96),
     )
 
@@ -897,7 +934,7 @@ def _draw_side_view_on_axis(ax, energy_eV, c, p: SX700Parameters,
         fontsize=9,
         bbox=dict(
             boxstyle="round,pad=0.35",
-            facecolor="white",
+            facecolor=paint.PANEL,
             edgecolor="0.7",
             alpha=0.88,
         ),
@@ -990,6 +1027,7 @@ def plot_dashboard(
         )
 
     fig = plt.figure(
+        FigureClass=Figure,
         figsize=(18.5, 16.0),
         constrained_layout=True,
     )
@@ -1156,6 +1194,7 @@ def plot_working_range(p: SX700Parameters, calculated=None):
     energies, c_values, data = calculated
 
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(10.5, 7.0),
         constrained_layout=True,
     )
@@ -1197,6 +1236,7 @@ def plot_mirror_efficiency(p: SX700Parameters, calculated=None, optics=None):
         )
 
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(10.5, 7.0),
         constrained_layout=True,
     )
@@ -1236,6 +1276,7 @@ def plot_grating_efficiency(p: SX700Parameters, calculated=None, optics=None):
         )
 
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(10.5, 7.0),
         constrained_layout=True,
     )
@@ -1275,6 +1316,7 @@ def plot_optical_efficiency(p: SX700Parameters, calculated=None, optics=None):
         )
 
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(10.5, 7.0),
         constrained_layout=True,
     )
@@ -1314,6 +1356,7 @@ def plot_total_efficiency(p: SX700Parameters, calculated=None, optics=None):
         )
 
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(10.5, 7.0),
         constrained_layout=True,
     )
@@ -1340,6 +1383,7 @@ def draw_side_view(energy_eV, c, p: SX700Parameters):
     Rückwärtskompatibler Einzelplot der Seitenansicht.
     """
     fig, ax = plt.subplots(
+        FigureClass=Figure,
         figsize=(12, 7.5),
         constrained_layout=True,
     )
@@ -1437,7 +1481,7 @@ class ToolTip:
         tip.withdraw()
         wrap = max(160, min(390, bounds[2]-bounds[0]-48))
         tk.Label(tip, text=self.text, justify="left", wraplength=wrap, padx=12, pady=10,
-                 background="#15283e", foreground="white", font="TkDefaultFont").pack()
+                 background=paint.FIELD, foreground=paint.INK, font="TkDefaultFont").pack()
         tip.update_idletasks()
         x, y = _tooltip_position(px, py, tip.winfo_reqwidth(), tip.winfo_reqheight(), bounds)
         # The explicit '+' also handles absolute coordinates on a monitor to
@@ -1467,7 +1511,7 @@ class ScrollPage(ttk.Frame if ttk is not None else object):
     """A form page whose wheel handling never captures plot navigation."""
     def __init__(self, parent, *, compact=False):
         super().__init__(parent, style="Mono.Card.TFrame")
-        self.canvas = tk.Canvas(self, background="#ffffff", borderwidth=0, highlightthickness=0)
+        self.canvas = tk.Canvas(self, background=paint.PANEL, borderwidth=0, highlightthickness=0)
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.bar.pack(side="right", fill="y")
@@ -1475,8 +1519,13 @@ class ScrollPage(ttk.Frame if ttk is not None else object):
         padding = (12,6,9,10) if compact else (14,14,10,20)
         self.body = ttk.Frame(self.canvas, padding=padding, style="Mono.Card.TFrame")
         self.window_id = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
-        self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.window_id, width=e.width))
+        def fit(event):
+            w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+            if event.widget is self.canvas:
+                self.canvas.itemconfigure(self.window_id, width=w)
+            self.canvas.configure(scrollregion=(0, 0, w, max(h, self.body.winfo_height())))
+        self.body.bind("<Configure>", fit)
+        self.canvas.bind("<Configure>", fit)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(event, self.on_wheel, add="+")
 
@@ -1519,8 +1568,8 @@ def _map_color_data(values, scale, geometry=False, *, cmap=None):
     """Return a display copy and normalization, never floor zeros to epsilon."""
     values = np.array(values, dtype=float, copy=True)
     vmax = 100.0 if geometry else _actual_percent_max(values)
-    cmap = (plt.get_cmap("turbo") if cmap is None else cmap).copy()
-    cmap.set_bad("#d6dce3")
+    cmap = (map_cmap() if cmap is None else cmap).copy()
+    cmap.set_bad(paint.EDGE)
     if scale == "log":
         positive = values[np.isfinite(values) & (values > 0)]
         display = np.ma.masked_where(~np.isfinite(values) | (values <= 0), values)
@@ -1595,7 +1644,7 @@ def _apply_single_map_scales(ax, mesh, colorbar, values, energies, c_values, sca
     if note:
         ax.text(0.99, 0.02, note, transform=ax.transAxes, ha="right", va="bottom",
                 fontsize=9, zorder=12,
-                bbox=dict(facecolor="white", edgecolor="0.65", alpha=0.93, boxstyle="round,pad=0.3"))
+                bbox=dict(facecolor=paint.PANEL, edgecolor="0.65", alpha=0.93, boxstyle="round,pad=0.3"))
     _add_white_grid(ax)
     return note
 
@@ -1617,72 +1666,72 @@ class LiveSideViewArtists:
         self._layout_key = None
         self._layout_busy = False
         ha = self.header_ax
-        self.mirror, = ax.plot([], [], color="#2375b8", linewidth=4.3, zorder=4, label="Premirror")
-        self.grating, = ax.plot([], [], color="#ee8b22", linewidth=4.3, zorder=4, label="Grating")
+        self.mirror, = ax.plot([], [], color=paint.BLUE, linewidth=4.3, zorder=4, label="Premirror")
+        self.grating, = ax.plot([], [], color=paint.ORANGE, linewidth=4.3, zorder=4, label="Grating")
         self.edges = LineCollection([], colors="#a0aab5", linewidths=5.0, zorder=5)
         ax.add_collection(self.edges)
-        self.pass_band = PolyCollection([], facecolors="#149967", alpha=.23, edgecolors="none", zorder=1)
-        self.lost_band = PolyCollection([], facecolors="#d04444", alpha=.17, edgecolors="none", zorder=1)
+        self.pass_band = PolyCollection([], facecolors=paint.GREEN, alpha=.23, edgecolors="none", zorder=1)
+        self.lost_band = PolyCollection([], facecolors=paint.RED, alpha=.17, edgecolors="none", zorder=1)
         ax.add_collection(self.pass_band)
         ax.add_collection(self.lost_band)
-        self.pass_rays = LineCollection([], colors="#16875d", linewidths=.85, zorder=3)
-        self.lost_rays = LineCollection([], colors="#cb4349", linewidths=.9, linestyles="dashed", zorder=3)
+        self.pass_rays = LineCollection([], colors=paint.GREEN, linewidths=.85, zorder=3)
+        self.lost_rays = LineCollection([], colors=paint.RED, linewidths=.9, linestyles="dashed", zorder=3)
         ax.add_collection(self.pass_rays)
         ax.add_collection(self.lost_rays)
-        self.stops = ax.scatter([], [], marker="x", s=35, color="#c73640", zorder=7)
-        self.hits = ax.scatter([], [], s=12, color="#16875d", zorder=6)
+        self.stops = ax.scatter([], [], marker="x", s=35, color=paint.RED, zorder=7)
+        self.hits = ax.scatter([], [], s=12, color=paint.GREEN, zorder=6)
         self.axes_points = ax.scatter([0., 0.], [0., 0.], marker="+", s=95,
-                                      color=["#00a6bf", "#eb831c"], zorder=6)
+                                      color=[paint.CYAN, paint.ORANGE], zorder=6)
         self.gap, = ax.plot([], [], linestyle="--", marker="o", markersize=4,
-                            color="#c73640", linewidth=1.7, zorder=7)
+                            color=paint.RED, linewidth=1.7, zorder=7)
         self.gap_label = ax.annotate("", xy=(0, 0), xytext=(15, -23), textcoords="offset points",
                                     fontsize=9, zorder=9, annotation_clip=True,
-                                    arrowprops=dict(arrowstyle="-", color="#64748b", linewidth=.7),
-                                    bbox=dict(boxstyle="round,pad=.3", facecolor="white",
-                                              edgecolor="#c9d2dd", alpha=.97))
+                                    arrowprops=dict(arrowstyle="-", color=paint.MUTED, linewidth=.7),
+                                    bbox=dict(boxstyle="round,pad=.3", facecolor=paint.PANEL,
+                                              edgecolor=paint.EDGE, alpha=.97))
         self.beam_dimensions = {}
-        for key, color in (("input", "#26658b"), ("output", "#16875d")):
+        for key, color in (("input", paint.BLUE), ("output", paint.GREEN)):
             line, = ax.plot([], [], color=color, linewidth=1.25, marker="_",
                             markersize=9, markeredgewidth=1.5, zorder=8)
             label = ax.annotate("", xy=(0, 0), xytext=(0, 24), textcoords="offset points",
                                 ha="center", va="bottom", fontsize=9, color=color,
                                 zorder=10, annotation_clip=True,
                                 arrowprops=dict(arrowstyle="-", color=color, linewidth=.8),
-                                bbox=dict(boxstyle="round,pad=.35", facecolor="white",
-                                          edgecolor="#bccbd5", alpha=.97))
+                                bbox=dict(boxstyle="round,pad=.35", facecolor=paint.PANEL,
+                                          edgecolor=paint.EDGE, alpha=.97))
             self.beam_dimensions[key] = (line, label)
         self.delta_h_label = ax.annotate(
             "", xy=(0, 0), xytext=(0, -24), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color="#16875d",
+            ha="center", va="top", fontsize=9, color=paint.GREEN,
             zorder=10, annotation_clip=True,
-            arrowprops=dict(arrowstyle="-", color="#16875d", linewidth=.8),
-            bbox=dict(boxstyle="round,pad=.35", facecolor="white",
-                      edgecolor="#bccbd5", alpha=.97),
+            arrowprops=dict(arrowstyle="-", color=paint.GREEN, linewidth=.8),
+            bbox=dict(boxstyle="round,pad=.35", facecolor=paint.PANEL,
+                      edgecolor=paint.EDGE, alpha=.97),
         )
         # No Axes title outside the figure: explicit, top-anchored header text.
         ha.set_title("")
         self.title = ha.text(0, 1, "Live side view | Geometry preview", transform=ha.transAxes,
-                             va="top", ha="left", fontsize=11, weight="bold", color="#263c53")
+                             va="top", ha="left", fontsize=11, weight="bold", color=paint.INK)
         self.info = ha.text(.008, .8, "", transform=ha.transAxes, va="top", ha="left",
-                            fontsize=9, color="#263c53", zorder=10,
-                            bbox=dict(boxstyle="round,pad=.45", facecolor="#f7fafc",
-                                      edgecolor="#d7e0e9", alpha=.97))
+                            fontsize=9, color=paint.INK, zorder=10,
+                            bbox=dict(boxstyle="round,pad=.45", facecolor=paint.PANEL,
+                                      edgecolor=paint.GRID, alpha=.97))
         self.alert = ha.text(.992, .8, "", transform=ha.transAxes, va="top", ha="right",
-                             fontsize=9, weight="bold", color="#a51e2c", zorder=11,
-                             bbox=dict(boxstyle="round,pad=.45", facecolor="#fff0f0",
+                             fontsize=9, weight="bold", color=paint.RED, zorder=11,
+                             bbox=dict(boxstyle="round,pad=.45", facecolor=paint.ERROR,
                                        edgecolor="#df727a", alpha=.98))
         self.empty = ax.text(.5, .48, "", transform=ax.transAxes, ha="center", va="center",
-                             fontsize=12, color="#a51e2c", wrap=True)
+                             fontsize=12, color=paint.RED, wrap=True)
         self.footnote = ax.text(.015, .018,
                                 "Geometry only | uniform beam | active apertures | 2D surfaces; no holders",
-                                transform=ax.transAxes, fontsize=9, color="#65788a", zorder=9,
-                                bbox=dict(facecolor="white", edgecolor="none", alpha=.9, pad=3))
+                                transform=ax.transAxes, fontsize=9, color=paint.MUTED, zorder=9,
+                                bbox=dict(facecolor=paint.PANEL, edgecolor="none", alpha=.9, pad=3))
         handles = [self.mirror, self.grating,
-                   Line2D([], [], color="#16875d", label="Accepted ray / beam"),
-                   Line2D([], [], color="#cb4349", linestyle="--", label="Lost ray"),
+                   Line2D([], [], color=paint.GREEN, label="Accepted ray / beam"),
+                   Line2D([], [], color=paint.RED, linestyle="--", label="Lost ray"),
                    Line2D([], [], color="#a0aab5", linewidth=4, label="Inactive edge margin"),
-                   Line2D([], [], color="#00a6bf", marker="+", linestyle="None", label="Grating axis"),
-                   Line2D([], [], color="#eb831c", marker="+", linestyle="None", label="Mirror axis")]
+                   Line2D([], [], color=paint.CYAN, marker="+", linestyle="None", label="Grating axis"),
+                   Line2D([], [], color=paint.ORANGE, marker="+", linestyle="None", label="Mirror axis")]
         self.legend_handles = handles
         self._legend_columns = 2
         self.legend = ax.legend(handles=handles, loc="lower right", fontsize=9, framealpha=.96, ncol=2)
@@ -1911,7 +1960,7 @@ class LiveSideViewArtists:
             value = s['input_height_mm'] if key == 'input' else s['output_kinematic_height_mm']
             name = 'h_in' if key == 'input' else 'h_out (kin.)' if is_kinematic else 'h_out'
             label.set_text(f"{name} = {value:.3f} mm")
-            color = '#26658b' if key == 'input' else '#ba850f' if is_kinematic else '#16875d'
+            color = paint.BLUE if key == 'input' else paint.AMBER if is_kinematic else paint.GREEN
             line.set_color(color)
             label.set_color(color)
             label.arrow_patch.set_edgecolor(color)
@@ -1958,7 +2007,7 @@ class LiveSideViewArtists:
             is_kinematic = bool(s["angle_warnings"])
             suffix = " (kin.)" if is_kinematic else ""
             self.delta_h_label.set_text(f"delta_h{suffix} = {delta_h_um:+.3f} µm")
-            color = "#ba850f" if is_kinematic else "#16875d"
+            color = paint.AMBER if is_kinematic else paint.GREEN
             self.delta_h_label.set_color(color)
             self.delta_h_label.arrow_patch.set_edgecolor(color)
 
@@ -2019,17 +2068,17 @@ class LiveSideViewArtists:
             self.lost_rays.set_segments(primitives['lost_paths'])
             self.stops.set_offsets(np.asarray(primitives['stops']).reshape(-1, 2))
             self.hits.set_offsets(np.asarray(primitives['hits']).reshape(-1, 2))
-            color = '#ba850f' if state['angle_warnings'] else '#16875d'
+            color = paint.AMBER if state['angle_warnings'] else paint.GREEN
             self.pass_rays.set_color(color)
             self.pass_band.set_facecolor(color)
             self.legend.get_lines()[2].set_color(color)
             self.axes_points.set_offsets([[0., 0.], [p.mirror_axis_dx_mm, p.mirror_grating_axis_dy_mm]])
             points = state['clearance_points']
             self.gap.set_data(points[:, 0], points[:, 1])
-            self.gap.set_color('#c73640' if state['collision'] else '#64748b')
+            self.gap.set_color(paint.RED if state['collision'] else paint.MUTED)
             self.gap_label.xy = tuple(np.mean(points, axis=0))
             self.gap_label.set_text(f"d = {state['clearance_mm']:.4f} mm")
-            self.gap_label.set_color('#a51e2c' if state['collision'] else '#43576a')
+            self.gap_label.set_color(paint.RED if state['collision'] else paint.MUTED)
             self._update_beam_dimensions()
             self.ax.format_coord = lambda x, y: (
                 f"x={x:.3f} mm, y={y:.3f} mm | E={state['energy_eV']:.3f} eV, c={state['c']:.5f} | "
@@ -2048,7 +2097,6 @@ class PlotPane(ttk.Frame if ttk is not None else object):
     def __init__(self, parent, hover_callback=None, *, design_palette=False):
         super().__init__(parent, style="Mono.Card.TFrame")
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
         from beamline_core.ui_controls import WorkbenchPlotToolbar
 
         self.figure = Figure(figsize=(11.2, 7.6), dpi=100, constrained_layout=True)
@@ -2056,7 +2104,7 @@ class PlotPane(ttk.Frame if ttk is not None else object):
         self.toolbar_frame = ttk.Frame(self, style="Mono.Card.TFrame")
         self.design_palette = design_palette
         self.toolbar_frame.pack(side="top" if design_palette else "bottom", fill="x")
-        self.toolbar = WorkbenchPlotToolbar(self.canvas, self.toolbar_frame, design_controls=design_palette)
+        self.toolbar = WorkbenchPlotToolbar(self.canvas, self.toolbar_frame, design_controls=design_palette, palette=not design_palette)
         self.toolbar.pack(side="left", fill="x", expand=True)
         self.canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
         self.axes_map = {}
@@ -2098,6 +2146,8 @@ class PlotPane(ttk.Frame if ttk is not None else object):
             axis.tick_params(labelsize=9*scale)
             colorbar.ax.yaxis.label.set_fontsize(8*scale)
             colorbar.ax.tick_params(labelsize=9*scale)
+            if self.scales['y'] == 'linear':
+                axis.yaxis.set_major_locator(MaxNLocator(nbins=max(3, min(10, int(4*height)-5))))
 
     def placeholder(self):
         self.live_sideview = None
@@ -2106,9 +2156,9 @@ class PlotPane(ttk.Frame if ttk is not None else object):
         self.figure.clear()
         self.figure.set_layout_engine(None)
         self.figure.text(.5, .58, "Your PGM operating range", ha="center", va="center",
-                         fontsize=23, weight="bold", color="#223b55")
+                         fontsize=23, weight="bold", color=paint.INK)
         self.figure.text(.5, .46, "Set the scan and mechanical parameters, then start the calculation.", ha="center",
-                         va="center", fontsize=12, color="#607489")
+                         va="center", fontsize=12, color=paint.MUTED)
         self.canvas.draw_idle()
 
     def _hover(self, event, callback):
@@ -2249,16 +2299,15 @@ class PlotPane(ttk.Frame if ttk is not None else object):
                 {"blackout_angle_cut": True, "show_critical_distance": True}),
         }
         data, title, bar, options = settings[index]
-        if self.design_palette:
-            from matplotlib.colors import LinearSegmentedColormap
-            options['cmap'] = LinearSegmentedColormap.from_list(
-                'Workbench efficiency', ['#180e32', '#384397', '#0787bb', '#31c8a9', '#f2ed7c'])
-        mesh, _cbar = _plot_map_on_axis(self.figure, ax, e, c, data, geom, p, title, bar, **options)
+        mesh, _cbar = _plot_map_on_axis(self.figure, ax, e, c, data, geom, p, title, bar,
+                                        external_legend=self.design_palette, **options)
         if self.design_palette:
             ax.set_title('')
+            ax.set_title(_map_limits_caption(result), loc='left', fontsize=9,
+                         pad=24 if ax.get_legend() else 8, color=paint.INK)
             ax.set_xlabel('Photon energy [eV]')
-            ax.spines[:].set_color('#a3b2bf')
-            _cbar.outline.set_edgecolor('#a3b2bf')
+            ax.spines[:].set_color(paint.EDGE)
+            _cbar.outline.set_edgecolor(paint.EDGE)
         if not self.compact:
             ax.set_ylabel("c")
             self.scale_note = _apply_single_map_scales(
@@ -2291,7 +2340,6 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
     def __init__(self, parent, inputs_callback, changed_callback, hover_callback):
         super().__init__(parent, style="Mono.Card.TFrame")
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
         from beamline_core.ui_controls import WorkbenchPlotToolbar
         self.inputs_callback = inputs_callback
         self.changed_callback = changed_callback
@@ -2370,7 +2418,7 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
         shell=ttk.Frame(self,style="Mono.Card.TFrame")
         shell.pack(fill="x")
         self._control_scrollbar=ttk.Scrollbar(shell,orient="vertical")
-        self._control_canvas=tk.Canvas(shell,height=145,highlightthickness=0,background="white",
+        self._control_canvas=tk.Canvas(shell,height=145,highlightthickness=0,background=paint.PANEL,
                                        yscrollcommand=self._control_scrollbar.set)
         self._control_canvas.pack(side="left",fill="x",expand=True)
         self._control_scrollbar.configure(command=self._control_canvas.yview)
@@ -2632,7 +2680,7 @@ class OpticalConstantsPane(ttk.Frame if ttk is not None else object):
             # the right cycle once to keep the two default colours distinct.
             line_options = {}
             if ax is right:
-                cycle = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
+                cycle = paint.SERIES
                 if len(cycle) > 1:
                     line_options["color"] = cycle[1]
             line,=ax.plot(data["energy_eV"],series,linestyle=style,linewidth=1.5,
@@ -2711,7 +2759,6 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
     def __init__(self, parent, changed_callback, hover_callback):
         super().__init__(parent, style="Mono.Card.TFrame")
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
         from beamline_core.ui_controls import WorkbenchPlotToolbar
         self.changed_callback = changed_callback
         self.hover_callback = hover_callback
@@ -3106,13 +3153,24 @@ class CrossSectionPane(ttk.Frame if ttk is not None else object):
             tip.hide()
 
 
+_MECHANICAL_KEYS = (
+    {row[0] for row in PARAMETER_GROUPS['PGM']} - RML_GEOMETRY_KEYS
+    - {'beam_height_mm', GEOMETRY_DERIVED_EDGE}
+) | set(GEOMETRY_AUTO_FIELDS.values())
+
+
+def _validated_mechanics(raw):
+    """Validate the mechanical group independently of any unfinished scan edits."""
+    values, _ = validate_configuration({key: raw[key] for key in _MECHANICAL_KEYS})
+    return {key: values[key] for key in _MECHANICAL_KEYS}
+
+
 class SX700App:
     """Desktop controller; all Tk/Matplotlib interactions stay on the GUI thread."""
-    BG = "#eef2f6"
-    NAVY = "#13263d"
-    BLUE = "#1767b0"
-    INK = "#24394f"
-    MUTED = "#65788a"
+    BG = paint.BASE
+    NAVY = paint.HEADER
+    INK = paint.INK
+    MUTED = paint.MUTED
 
     def __init__(self, root, output_directory=None, *, energy_map=None, beam_profile_request=None,
                  worker_script=None, aperture_inputs=None, workbench=None):
@@ -3121,6 +3179,8 @@ class SX700App:
         self.embedded = workbench is not None
         self._rml_ready = False
         self._active_rml_sha = None
+        self._mechanics_key = None
+        self._mechanics_job = None
         self.energy_map = energy_map
         self.beam_profile_request = beam_profile_request
         self._incident_aperture_inputs = aperture_inputs
@@ -3225,57 +3285,47 @@ class SX700App:
             self._timer_job = self.root.after(250, self._tick)
 
     def _make_styles(self):
+        self.BG, self.NAVY, self.INK, self.MUTED = paint.BASE, paint.HEADER, paint.INK, paint.MUTED
         style = ttk.Style(self.root)
         if not self.embedded:
-            style.theme_use("clam")
+            from beamline_core.ui_controls import use_workbench_theme
+            use_workbench_theme(style, self.root)
         font = self.workbench.font if self.embedded else ("Segoe UI" if sys.platform == "win32" else "DejaVu Sans")
         self.ui_font = font
         if self.embedded:
             style.layout('Design.Plot.TNotebook.Tab', [])
-            style.configure('Design.Plot.TNotebook', background='white', borderwidth=0, tabmargins=0)
+            style.configure('Design.Plot.TNotebook', background=paint.PANEL, borderwidth=0, tabmargins=0)
         if not self.embedded:
             from beamline_core.ui_controls import configure_workbench_fonts
 
             configure_workbench_fonts(self.root, font)
-            style.configure(".", font="TkDefaultFont", foreground=self.INK, background=self.BG)
-        style.configure("Mono.Card.TFrame", background="white")
-        style.configure("Mono.Card.TLabel", background="white", foreground=self.INK)
-        style.configure("Mono.Muted.TLabel", background="white", foreground=self.MUTED, font="TkDefaultFont")
-        style.configure("Mono.Section.TLabel", background="white", foreground=self.BLUE, font=(font,10,"bold"))
+            paint.configure_controls(style, self.root)
+        style.configure("Mono.Card.TFrame", background=paint.PANEL)
+        style.configure("Mono.Card.TLabel", background=paint.PANEL, foreground=self.INK)
+        style.configure("Mono.Muted.TLabel", background=paint.PANEL, foreground=self.MUTED, font="TkDefaultFont")
+        style.configure("Mono.Section.TLabel", background=paint.PANEL, foreground=paint.AMBER, font=(font,10,"bold"))
         style.configure("Mono.TNotebook", background=self.BG, borderwidth=0)
-        style.configure("Mono.TNotebook.Tab", padding=(9,7), font="TkDefaultFont")
-        style.map("Mono.TNotebook.Tab", background=[("selected","white")], foreground=[("selected",self.BLUE)])
-        style.configure("Mono.TEntry", fieldbackground="white", padding=5, bordercolor="#d6dfe8")
+        style.configure("Mono.TNotebook.Tab", padding=(9,7))
+        style.configure("Mono.TEntry", padding=5)
         style.configure("Mono.TCombobox", padding=4)
-        if not self.embedded:
-            style.configure("Mono.TCombobox", fieldbackground="white")
-            style.map("Mono.TCombobox", fieldbackground=[("readonly","white"),("disabled","#f0f2f5")],
-                      foreground=[("disabled","#9aa6b2")])
-        style.map("Mono.TEntry", fieldbackground=[("disabled","#f0f2f5")], foreground=[("disabled","#9aa6b2")])
-        style.configure("Mono.TCheckbutton", background="white", padding=3)
-        style.configure("Mono.TButton", padding=(10,7), background="#f5f8fb", bordercolor="#d6dfe8")
-        style.map("Mono.TButton", background=[("active","#e6eef7"),("disabled","#eef2f6")])
+        style.configure("Mono.TCheckbutton", padding=3)
+        style.configure("Mono.TButton", padding=(10,7))
         style.configure("Mono.Auto.Toolbutton", padding=(5,3))
-        style.map("Mono.Auto.Toolbutton", background=[("selected", "#dceaf8"), ("disabled", "#eef2f6")],
-                  foreground=[("disabled", "#97a4b0"), ("selected", self.BLUE)])
         style.configure("Mono.Preview.TEntry", padding=(5,2))
         style.configure("Mono.Preview.TButton", padding=(8,4))
         style.configure("Mono.Compact.Preview.TEntry", padding=(4,1))
         style.configure("Mono.Compact.Preview.TButton", padding=(6,2))
-        style.configure("Mono.Help.TButton", padding=(2,1), font=(font,10,"bold"), foreground=self.BLUE)
-        style.configure("Mono.Calc.TButton", background=self.BLUE, foreground="white", padding=(14,11),
-                        font=(font,11,"bold"), borderwidth=0)
-        style.map("Mono.Calc.TButton", background=[("disabled","#92aac1"),("active","#13578f")],
-                  foreground=[("disabled","white")])
-        style.configure("Mono.Stop.TButton", foreground="#a12c32", padding=(13,11))
-        style.configure("Mono.Thin.Horizontal.TProgressbar", troughcolor="#e3eaf1", background=self.BLUE,
+        style.configure("Mono.Help.TButton", padding=(2,1), font=(font,10,"bold"), foreground=paint.AMBER)
+        style.configure("Mono.Calc.TButton", padding=(14,11))
+        style.configure("Mono.Stop.TButton", foreground=paint.RED, padding=(13,11))
+        style.configure("Mono.Thin.Horizontal.TProgressbar", troughcolor=paint.FIELD, background=paint.AMBER,
                         borderwidth=0, thickness=7)
-        style.configure("Mono.Treeview", font="TkDefaultFont", fieldbackground="white", background="white")
+        style.configure("Mono.Treeview", font="TkDefaultFont", fieldbackground=paint.PANEL, background=paint.PANEL)
         if not self.embedded:
             import tkinter.font as tkfont
             spacing = tkfont.nametofont('TkDefaultFont', root=self.root).metrics('linespace')
             style.configure("Mono.Treeview", rowheight=spacing+round(self.root.winfo_fpixels('5p')))
-        style.configure("Mono.Treeview.Heading", font=(font,10,"bold"), background="#e8eef5", padding=7)
+        style.configure("Mono.Treeview.Heading", font=(font,10,"bold"), background=paint.FIELD, padding=7)
 
     def _use_pane_styles(self,parent):
         styled = {'TNotebook','TEntry','TCombobox','TButton','TCheckbutton','Treeview'}
@@ -3285,34 +3335,37 @@ class SX700App:
                 widget.configure(style='Mono.'+name)
             self._use_pane_styles(widget)
 
-    def _build_workbench_layout(self):
+    def _optic_styles(self):
         style = ttk.Style(self.root)
         style.layout('OpticPath.TRadiobutton', style.layout('Toolbutton'))
-        style.configure('OpticPath.TRadiobutton', background='white', foreground='#24362d',
-                        borderwidth=1, bordercolor='#d9e3d8', lightcolor='#d9e3d8',
-                        darkcolor='#d9e3d8', padding=(8,7), anchor='center',
+        style.configure('OpticPath.TRadiobutton', background=paint.PANEL, foreground=paint.INK,
+                        borderwidth=1, bordercolor=paint.GRID, lightcolor=paint.GRID,
+                        darkcolor=paint.GRID, padding=(8,7), anchor='center',
                         font=(self.ui_font,10,'bold'))
         style.map('OpticPath.TRadiobutton',
-                  background=[('selected','#dfebdf'),('active','#edf3ec')],
-                  foreground=[('disabled','#809485'),('selected','#21563b')],
-                  bordercolor=[('focus','#246243'),('selected','#8aac95')])
+                  background=[('selected',paint.SELECTED),('active',paint.HOVER)],
+                  foreground=[('disabled',paint.DISABLED),('selected',paint.AMBER)],
+                  bordercolor=[('focus',paint.AMBER),('selected',paint.AMBER)])
         style.configure('OpticPath.TLabel', background=self.workbench.BG)
         style.configure('OpticPath.Caption.TLabel', background=self.workbench.BG,
-                        foreground='#4c6154', font="TkDefaultFont")
+                        foreground=paint.MUTED, font="TkDefaultFont")
         style.configure('Inspector.Compact.TButton', anchor='w', font="TkDefaultFont",
                         padding=(5,4))
+
+    def _build_workbench_layout(self):
+        self._optic_styles()
         workspace = ttk.Frame(self.root, style='Design.Surface.TFrame', padding=(14,9,14,7))
         workspace.pack(fill='both', expand=True)
         heading = ttk.Frame(workspace, style='Design.Surface.TFrame')
         heading.pack(fill='x')
         ttk.Label(heading, text='MonoDesign', style='OpticPath.TLabel',
-                  font=(self.ui_font,17,'bold')).pack(side='left')
+                  font=(self.ui_font,14,'bold')).pack(side='left')
         self.design_plot_caption = tk.StringVar(value='PGM · Geometrical limits and optical efficiency')
         ttk.Label(workspace, textvariable=self.design_plot_caption,
                   style='OpticPath.Caption.TLabel').pack(fill='x')
         self.design_plot_actions = tk.Frame(workspace, background=self.workbench.BG)
         self.design_plot_actions.pack(fill='x', pady=(8,8))
-        connector = tk.Frame(self.design_plot_actions, background='#adc5b1', height=1)
+        connector = tk.Frame(self.design_plot_actions, background=paint.GRID, height=1)
         connector.place(relx=.02, rely=.5, relwidth=.96)
 
         self.main_paned = ttk.Panedwindow(workspace, orient='horizontal', style='Design.TPanedwindow')
@@ -3322,13 +3375,13 @@ class SX700App:
         self.main_paned.add(self.inspector, weight=0)
         self.main_paned.add(self.right, weight=1)
         self.main_paned.bind('<Map>', lambda _event: self.root.after_idle(self._size_workbench_form), add='+')
-        self._build_optics_inspector()
+        self._build_optics_inspector(workspace)
         self.param_view = tk.StringVar(value='')
-        self.param_body = ttk.Frame(self.inspector, style='Card.TFrame')
-        self.pages = {name: ScrollPage(self.param_body, compact=True)
+        self.param_body = ttk.Frame(self.inspector_scroll.body, style='Card.TFrame')
+        self.pages = {name: ttk.Frame(self.param_body, style='Mono.Card.TFrame', padding=(9,4,9,7))
                       for name in ('Scan settings','PGM','Profile')}
-        scan = self.pages['Scan settings'].body
-        pgm = self.pages['PGM'].body
+        scan = self.pages['Scan settings']
+        pgm = self.pages['PGM']
         self.optics_hint = tk.StringVar()
         ttk.Label(scan, text='Grid detail', style='Mono.Muted.TLabel').pack(anchor='w')
         self.design_grid_detail = tk.StringVar(value=self.workbench.scan_grid_detail.get())
@@ -3338,14 +3391,14 @@ class SX700App:
         self.grid_detail_editor.bind('<<ComboboxSelected>>',self._grid_detail_changed)
         ToolTip(self.grid_detail_editor,'Quick, Standard and Fine set the shared Energy Maps grid steps. '
                 'Precise calculates both optical components at every MonoDesign grid point. '
-                'Edit the shared E/c range through the Energy Maps link.')
+                'The energy and c fields above are shared with Energy Maps.')
         ttk.Label(scan, text='Incident beam', style='Mono.Muted.TLabel').pack(anchor='w', pady=(6,0))
         self.beam_selector = ttk.Combobox(scan,textvariable=self.beam_profile_source,state='readonly',
             values=('RML profile','Beam height'))
         self.beam_selector.pack(fill='x',pady=(4,5))
         self.beam_selector.bind('<<ComboboxSelected>>',self._change_profile_source)
-        ToolTip(self.beam_selector,'RML profile uses a saved beam before the premirror at the matching '
-            'reference point and AU1 opening. The configured beam height is used when no matching profile is available.')
+        ToolTip(self.beam_selector,'Dipole: trace the energy range up to M2 or reuse matching profiles. '
+            'Undulator: use a saved reference profile or the configured height. Beam height selects a uniform beam.')
         self.beam_input = ttk.Frame(scan,style='Card.TFrame')
         self.beam_input.pack(fill='x')
         self._create_editor(self.beam_input,PARAMETER_SPECS['beam_height_mm'])
@@ -3353,9 +3406,7 @@ class SX700App:
         if self._incident_aperture_inputs:
             self._build_incident_aperture_inputs(self.beam_input)
             self._workbench_form_note(scan, textvariable=self.au1_design_caption)
-        self.grid_caption = tk.StringVar()
-        self._workbench_form_note(scan, textvariable=self.grid_caption)
-        self.grid_settings_link = ttk.Button(scan,text='Grid settings…',style='Action.TButton',
+        self.grid_settings_link = ttk.Button(scan,text='Open Energy maps…',style='Action.TButton',
                                              command=self.workbench._open_mono_design_grid_settings)
         self.grid_settings_link.pack(anchor='w', pady=(5,0))
         ToolTip(self.grid_settings_link, 'Edit the shared energy and c range in Energy Maps.')
@@ -3365,9 +3416,13 @@ class SX700App:
         self._workbench_form_note(pgm,textvariable=self.rml_caption)
         self._workbench_form_note(pgm,text='Coating optics use the Workbench’s bundled CXRO (Henke) data.')
         ttk.Label(pgm,text='Mechanical dimensions',style='Section.TLabel').pack(anchor='w',pady=(10,0))
-        self._workbench_form_note(pgm,text='Dimensions start from the RML where available. Other fields use editable '
-                                  'model defaults. Changes apply only to MonoDesign and its Side view. '
-                                  'All raytracing uses the RML.')
+        self._workbench_form_note(pgm,text='Valid edits are saved locally for this RML. '
+                                  'They affect MonoDesign and its Side view. Ray tracing uses the RML.')
+        self.mechanics_status = tk.StringVar()
+        self._workbench_form_note(pgm, textvariable=self.mechanics_status)
+        self.mechanics_reset = ttk.Button(pgm, text='Reset mechanical settings', style='Action.TButton',
+                                          command=self._reset_mechanics)
+        self.mechanics_reset.pack(anchor='w', pady=(3,5))
         for spec in PARAMETER_GROUPS['PGM']:
             key = spec[0]
             if key in RML_GEOMETRY_KEYS or key == 'beam_height_mm':
@@ -3395,25 +3450,43 @@ class SX700App:
             self.main_paned.sashpos(0, inspector_width)
             self._form_sized = True
 
-    def _build_optics_inspector(self):
-        actions = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,4,9,7))
-        actions.pack(side='bottom', fill='x')
+    def _build_optics_inspector(self, workspace):
+        # Keep the active beam definition and run actions visible with inputs hidden.
+        actions = ttk.Frame(workspace, style='Card.TFrame', padding=(9,6))
+        actions.pack(before=self.main_paned, side='bottom', fill='x', pady=(6,0))
+        actions.columnconfigure(0, weight=1)
+        self.beam_notice = ttk.Label(actions, style='Card.TLabel', padding=(8,4),
+                                     justify='left', anchor='w', wraplength=420)
+        self.beam_notice.grid(row=0, column=0, sticky='ew')
+        self.beam_notice.bind('<Configure>', lambda event:
+                              self.beam_notice.configure(wraplength=max(80,event.width-16)))
+        self.trace_profile_button = ttk.Button(actions, text='Trace RML profile',
+            command=lambda:self.start_calculation(trace_incident=True))
+        ToolTip(self.trace_profile_button, 'Trace the undulator reference point or reuse its matching '
+                'saved profile before M2. This also calculates the design.')
         self.calc_button = ttk.Button(actions, text='Run Design', style='Run.TButton',
                                       command=self.start_calculation)
-        self.calc_button.pack(fill='x')
+        self.calc_button.grid(row=0, column=2, padx=(8,0), sticky='ns')
         self.cancel_button = ttk.Button(actions, text='Stop', style='Stop.TButton',
                                         command=self.cancel_calculation, state='disabled')
-        header = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,7,9,3))
+        # Scroll the readout and setup buttons together with the active form.
+        # A long readout can otherwise push the form out of a short window.
+        self.inspector_scroll = ScrollPage(self.inspector, compact=True)
+        self.inspector_scroll.pack(fill='both', expand=True)
+        content = self.inspector_scroll.body
+        content.configure(padding=0)
+        header = ttk.Frame(content, style='Card.TFrame', padding=(9,7,9,3))
         header.pack(fill='x')
         ttk.Label(header, text='Inspector', style='Section.TLabel').pack(anchor='w')
         self.inspector_title = tk.StringVar(value='Combined')
         ttk.Label(header, textvariable=self.inspector_title, style='Mono.Card.TLabel',
-                  font=(self.ui_font,13,'bold')).pack(fill='x', pady=(3,0))
+                  font=(self.ui_font,12,'bold')).pack(fill='x', pady=(3,0))
         self.inspector_readout = tk.StringVar()
         self._workbench_form_note(header,textvariable=self.inspector_readout)
         self.inspect_beam_button = ttk.Button(header, text='View incident beam',
             command=lambda: self.output_tabs.select(self.incident_frame))
-        settings = ttk.Frame(self.inspector, style='Card.TFrame', padding=(9,4,9,5))
+        self._build_shared_grid(content)
+        settings = ttk.Frame(content, style='Card.TFrame', padding=(9,4,9,5))
         settings.pack(fill='x')
         self.setup_page_buttons = {}
         for key, title in (('Scan settings','Scan settings'), ('PGM','Mechanical settings'),
@@ -3422,6 +3495,30 @@ class SX700App:
                                 command=lambda page=key: self._toggle_design_setup(page))
             button.pack(fill='x', pady=(0,3))
             self.setup_page_buttons[key] = (title,button)
+
+    def _build_shared_grid(self, content):
+        # Both views edit the same Tk variables, including uncommitted c ranges.
+        box = ttk.Frame(content, style='Card.TFrame', padding=(9,4,9,4))
+        box.pack(fill='x')
+        ttk.Label(box, text='Scan grid · shared with Energy maps', style='Section.TLabel',
+                  wraplength=220).pack(fill='x')
+        fields = ttk.Frame(box, style='Card.TFrame')
+        fields.pack(fill='x', pady=(4, 3))
+        self.grid_entries = {}
+        for col, label in enumerate(('Start', 'Stop', 'Step'), 1):
+            fields.columnconfigure(col, weight=1, uniform='scan')
+            ttk.Label(fields, text=label, style='Mono.Muted.TLabel').grid(row=0, column=col)
+        energy = ('energy_min_ev', 'energy_max_ev', 'energy_step_ev')
+        rows = (('E [eV]', energy, [self.workbench.variables[k] for k in energy]),
+                ('c', ('c_start', 'c_stop', 'c_step'), self.workbench._c_range_inputs))
+        for row, (title, keys, variables) in enumerate(rows, 1):
+            ttk.Label(fields, text=title, style='Mono.Card.TLabel').grid(row=row, column=0, sticky='w')
+            for col, (key, variable) in enumerate(zip(keys, variables), 1):
+                entry = ttk.Entry(fields, width=4, textvariable=variable, style='Mono.Compact.Preview.TEntry')
+                entry.grid(row=row, column=col, sticky='ew', padx=(4,0), pady=2)
+                self.grid_entries[key] = entry
+        self.grid_caption = tk.StringVar()
+        self.grid_readout = self._workbench_form_note(box, textvariable=self.grid_caption)
 
     def _toggle_design_setup(self, page):
         self.param_view.set('' if self.param_view.get() == page else page)
@@ -3440,6 +3537,13 @@ class SX700App:
             self.param_body.pack(fill='both',expand=True)
         for name, (title,button) in self.setup_page_buttons.items():
             button.configure(text=('▾  ' if name == current else '▸  ') + title)
+        self.inspector_scroll.after_idle(self._reveal_setup)
+
+    def _reveal_setup(self):
+        area = self.inspector_scroll
+        current = self.param_view.get()
+        top = self.setup_page_buttons[current][1].master.winfo_y() if current else 0
+        area.canvas.yview_moveto(top / max(1, area.body.winfo_reqheight()))
 
     def _sync_optics_inspector(self, index):
         titles = {0:'Side view', 1:'Geometry & losses', 2:'Premirror M2', 3:'Grating', 5:'Combined'}
@@ -3456,8 +3560,7 @@ class SX700App:
             return (variable.get().strip() if variable else '') or '—'
 
         if index == 1:
-            profile = (result['summary'].get('incident_profile') or {}) if result else {}
-            beam = ('Saved RML profile' if profile else f"Uniform beam · {display('beam_height_mm')} mm") if result else self.beam_profile_source.get()
+            beam = (self._result_beam_text(result) if result else 'No design calculated')
             readout = beam + '\nGeometrical transmission'
             self.inspect_beam_button.pack(fill='x', pady=(5,0))
         else:
@@ -3486,8 +3589,8 @@ class SX700App:
         header.pack(fill="x")
         header.pack_propagate(False)
         tk.Label(header, text="SX700", font=(self.ui_font,23,"bold"), bg=self.NAVY, fg="white").pack(side="left",padx=(23,13))
-        tk.Label(header, text="PGM WORKBENCH", font=(self.ui_font,12), bg=self.NAVY, fg="#a8bfd5").pack(side="left")
-        tk.Label(header, text="0.170  /  Geometry + Optics + RCWA", font=(self.ui_font,10), bg=self.NAVY, fg="#c3d3e3").pack(side="right",padx=24)
+        tk.Label(header, text="PGM WORKBENCH", font=(self.ui_font,12), bg=self.NAVY, fg=paint.MUTED).pack(side="left")
+        tk.Label(header, text="0.170  /  Geometry + Optics + RCWA", font=(self.ui_font,10), bg=self.NAVY, fg=paint.MUTED).pack(side="right",padx=24)
         paned = ttk.Panedwindow(self.root, orient="horizontal")
         self.main_paned = paned
         paned.pack(fill="both",expand=True,padx=12,pady=(12,8))
@@ -3627,28 +3730,32 @@ class SX700App:
             profile = (self.result['summary'].get('incident_profile') or {}) if self.result else {}
             if (self._effective_aperture and profile.get('rml_sha256') == self._active_rml_sha
                     and self._opening_values(profile.get('aperture')) != self._opening_values(self._effective_aperture)):
-                text += '\nRun Design looks for a saved profile at this opening. Otherwise it uses the beam height.'
+                text += ('\nRun Design updates the broadband profile for this opening.' if self._dipole_rml()
+                         else '\nRun Design looks for a saved profile at this opening. Otherwise it uses the beam height.')
         self._incident_aperture_caption.set(text)
 
     def _create_touchdiff_field(self, parent):
         row = ttk.Frame(parent,style="Mono.Card.TFrame")
         row.pack(fill="x",pady=4)
-        row.columnconfigure(1,weight=1,minsize=76)
-        ttk.Label(row,text="Clearance angle" if self.embedded else "Touchdiff",
-                  style="Mono.Card.TLabel",width=19,anchor="w").grid(row=0,column=0,sticky="w",padx=(0,5))
+        row.columnconfigure(1,weight=1,minsize=0 if self.embedded else 76)
+        ttk.Label(row,text="Touchdiff · median" if self.embedded else "Touchdiff",
+                  style="Mono.Card.TLabel",width=0 if self.embedded else 19,anchor="w").grid(
+                      row=0,column=0,columnspan=2 if self.embedded else 1,sticky="w",padx=(0,5))
         self.touchdiff_entry = ttk.Entry(row,textvariable=self.touchdiff_text,width=14,justify="right",
-                                         state="disabled",takefocus=False)
-        self.touchdiff_entry.grid(row=0,column=1,sticky="ew")
-        ttk.Label(row,text="deg",style="Mono.Muted.TLabel",width=6).grid(row=0,column=2,sticky="w",padx=(6,0))
+                                         state="readonly",takefocus=False)
+        value_row = int(self.embedded)
+        self.touchdiff_entry.grid(row=value_row,column=0 if self.embedded else 1,
+                                  columnspan=2 if self.embedded else 1,sticky="ew")
+        ttk.Label(row,text="deg",style="Mono.Muted.TLabel",width=0 if self.embedded else 6).grid(row=value_row,column=2,sticky="w",padx=(6,0))
         button = ttk.Button(row,text="?",width=2,style="Mono.Help.TButton")
-        button.grid(row=0,column=3,sticky="e",padx=(4,0))
+        button.grid(row=0,column=2 if self.embedded else 3,sticky="e",padx=(4,0))
         self._touch_help_base = ("TOUCHDIFF [deg]\n\nRead-only geometry diagnostic: abs(Theta - abs(beta)). "
             "Theta and beta are normal angles; signed beta is negative. This is the acute angle between "
             "the mirror and grating surfaces at d = Critical clearance, NOT the current Side view angle. "
             "The boundary is generally a curve, not a single universal angle. Shown: median of exact "
             "clearance crossings sampled across the current Energy/c scan. No RCWA or material files. "
             "Updates automatically after geometry, scan bounds or clearance edits. Output-grid density "
-            "does not affect it. -- means no boundary in the scan or an incomplete input. "
+            "does not affect it. n/a means no unique crossing. -- means incomplete input. "
             "Collision warnings always use the exact distance, not this representative angle.")
         self.touchdiff_tip = ToolTip(button,self._touch_help_base)
         button.configure(command=self.touchdiff_tip.show)
@@ -3662,12 +3769,27 @@ class SX700App:
             self.root.after_cancel(self._touch_job)
         self._touch_job = self.root.after(80,self._update_touchdiff)
 
+    def _preview_defaults(self, raw):
+        # The dipole controls have no single-energy profile editor. A partial
+        # entry left over from an undulator must not block a broadband run.
+        if self.embedded and self._dipole_rml() and self.beam_profile_source.get() == 'RML profile':
+            for key, lower in (('example_energy_eV',0.), ('example_c',1.), ('beam_height_mm',0.)):
+                if key in raw:
+                    try:
+                        value = _parse_parameter(key, raw[key])
+                        if math.isfinite(value) and (value > lower or key == 'beam_height_mm' and value == 0.):
+                            continue
+                    except (ValueError, TypeError):
+                        pass
+                    raw[key] = DEFAULT_PARAMETERS[key]
+
     def _live_geometry_inputs(self, keys):
         raw = {key:self.variables[key].get() for key in keys if key in self.variables}
         if self.embedded:
             if self._grid_parameters is None:
                 raise ValueError(self.grid_caption.get())
             raw.update({key:self._grid_parameters[key] for key in keys if key not in raw})
+        self._preview_defaults(raw)
         return raw
 
     def _update_touchdiff(self):
@@ -3684,7 +3806,7 @@ class SX700App:
             p = SX700Parameters(**values)
             detail = calculate_touch_diff_details(p)
             value = detail["value_deg"]
-            self.touchdiff_text.set(f"{value:.3f}" if np.isfinite(value) else "--")
+            self.touchdiff_text.set(f"{value:.3f}" if np.isfinite(value) else "n/a")
             self.touchdiff_details = detail
             self._touch_key = signature
             extra = (f"\n\nCurrent range along boundary: {detail['min_deg']:.4f} to {detail['max_deg']:.4f} deg; "
@@ -3789,8 +3911,9 @@ class SX700App:
     def _build_optic_plot_header(self):
         main = ttk.Frame(self.right, style='Mono.Card.TFrame', padding=(12,5,8,7))
         main.pack(fill='x')
+        heading, main = self.workbench._toolbar_groups(main)
         self.design_map_title = tk.StringVar(value='Mirror x grating x geometry')
-        ttk.Label(main, textvariable=self.design_map_title, style='Mono.Card.TLabel',
+        ttk.Label(heading, textvariable=self.design_map_title, style='Mono.Card.TLabel',
                   font=(self.ui_font,11,'bold')).pack(side='left')
         self.inspector_toggle, _ = self.workbench._build_input_toggle(
             self.main_paned, self.inspector, main)
@@ -3813,8 +3936,10 @@ class SX700App:
         self.export_button = ttk.Button(main, text='Export data…', command=self.export_data, state='disabled')
         self.workbench._result_cache_button(main, 'monodesign').pack(side='right', padx=(6,0))
         self.design_result_caption = tk.StringVar(value='Run Design to calculate the E/c maps.')
-        result = ttk.Label(self.right, textvariable=self.design_result_caption, style='Mono.Muted.TLabel',
-                           padding=(14,4,12,6))
+        result = ttk.Label(self.right, textvariable=self.design_result_caption, style='Card.TLabel',
+                           padding=(14,4,12,6), anchor='w')
+        result.bind('<Configure>', lambda event:result.configure(wraplength=max(80,event.width-26)))
+        self.design_result_label = result
         result.pack(side='bottom', fill='x')
         self.design_result_tooltip = ToolTip(result, self.design_result_caption.get())
 
@@ -3898,14 +4023,14 @@ class SX700App:
             self.metrics_frame.pack(fill="x")
             for index,(key,label) in enumerate((("mirror_reflectivity","MIRROR MAX"),("grating_efficiency","GRATING MAX"),
                                                ("total_efficiency","TOTAL MAX"),("nodes","RCWA NODES"))):
-                card=tk.Frame(self.metrics_frame,bg="#f3f6fa",padx=14,pady=9)
+                card=tk.Frame(self.metrics_frame,bg=paint.FIELD,padx=14,pady=9)
                 self.metric_cards.append(card)
                 card.grid(row=0,column=index,sticky="nsew",padx=4)
                 self.metrics_frame.columnconfigure(index,weight=1)
-                tk.Label(card,text=label,bg="#f3f6fa",fg=self.MUTED,font=(self.ui_font,10,"bold")).pack(anchor="w")
+                tk.Label(card,text=label,bg=paint.FIELD,fg=self.MUTED,font=(self.ui_font,10,"bold")).pack(anchor="w")
                 value=tk.StringVar(value="--")
                 self.metric_values[key]=value
-                value_label=tk.Label(card,textvariable=value,bg="#f3f6fa",fg=self.INK,font=(self.ui_font,19,"bold"))
+                value_label=tk.Label(card,textvariable=value,bg=paint.FIELD,fg=self.INK,font=(self.ui_font,19,"bold"))
                 value_label.pack(anchor="w",pady=(3,0))
                 self.metric_value_labels.append(value_label)
         self.run_caption=tk.StringVar(value="Run a design to map the reachable energy and c range.")
@@ -3986,6 +4111,8 @@ class SX700App:
             ToolTip(editor, "Display only: changes the selected map without recalculating. "
                     + ("Power keeps gamma=0.5. Log excludes zero values and marks them grey; the hover readout still shows the original percentage."
                        if key == "z" else "Linear and logarithmic axes use exactly the same calculated coordinates and values."))
+        self.map_palette = map_control(scales_row)
+        self.map_palette.pack(side='left', padx=(0,8))
         self.scale_reset_button = ttk.Button(scales_row, text="Reset scales", command=self._reset_single_scales)
         self.scale_reset_button.pack(side="left")
         self.scale_note_text = tk.StringVar(value="Display only. Each map remembers its own scales; no new calculation.")
@@ -4003,24 +4130,18 @@ class SX700App:
                 self.output_tabs, self._material_inputs, self._sync_plot_save_state, self.hover_text.set)
             self.output_tabs.add(self.optical_constants, text="Optical constants")
         if self.embedded:
-            from matplotlib.figure import Figure
-
             from beamline_core.ui_scaling import WorkbenchFigureCanvasTkAgg
 
             self.incident_frame = ttk.Frame(self.output_tabs,style='Mono.Card.TFrame')
             self.output_tabs.add(self.incident_frame,text='Incident beam')
-            profile_page = self.pages['Profile'].body
+            profile_page = self.pages['Profile']
             for key in ('example_energy_eV','example_c'):
                 self._create_editor(profile_page,PARAMETER_SPECS[key])
-            self.trace_profile_button = ttk.Button(profile_page,
-                text='Trace RML profile',style='Run.TButton',
-                command=lambda:self.start_calculation(trace_incident=True))
-            self.trace_profile_button.pack(fill='x',pady=(5,0))
-            ToolTip(self.trace_profile_button,'Trace the incident beam at this reference point and update the design.')
             self._workbench_form_note(profile_page,
-                text='The reference profile determines geometric clipping across the map.')
+                text='Trace RML profile calculates the design using this reference point for clipping across the map.')
             self.incident_figure = Figure(figsize=(7,4.2),layout='constrained')
             self.incident_figure.get_layout_engine().set(rect=(.02,.01,.92,.98))
+            map_control(self.incident_frame).pack(anchor='w', padx=8, pady=3)
             self.incident_canvas = WorkbenchFigureCanvasTkAgg(self.incident_figure,master=self.incident_frame)
             widget = self.incident_canvas.get_tk_widget()
             widget.pack(fill='both',expand=True)
@@ -4038,7 +4159,7 @@ class SX700App:
         details_body.pack(fill='both',expand=True)
         details_scroll = ttk.Scrollbar(details_body,orient='vertical')
         details_scroll.pack(side='right',fill='y')
-        self.details_text=tk.Text(details_body,wrap="word",font=("Consolas",10),bg="white",fg=self.INK,
+        self.details_text=tk.Text(details_body,wrap="word",font=("Consolas",10),bg=paint.PANEL,fg=self.INK,
                                   relief="flat",padx=8,pady=8,state="disabled")
         self.details_text.configure(yscrollcommand=details_scroll.set)
         details_scroll.configure(command=self.details_text.yview)
@@ -4053,8 +4174,8 @@ class SX700App:
             self.output_tabs.add(log_frame,text="Calculation log")
             log_bar=ttk.Scrollbar(log_frame,orient="vertical")
             log_bar.pack(side="right",fill="y")
-            self.log=tk.Text(log_frame,wrap="word",font=("Consolas",10),bg="#17283b",fg="#d9e5f0",
-                             insertbackground="white",relief="flat",padx=14,pady=12,state="disabled",
+            self.log=tk.Text(log_frame,wrap="word",font=("Consolas",10),bg=paint.BASE,fg=paint.INK,
+                             insertbackground=paint.PANEL,relief="flat",padx=14,pady=12,state="disabled",
                              yscrollcommand=log_bar.set)
             self.log.pack(fill="both",expand=True)
             log_bar.configure(command=self.log.yview)
@@ -4120,7 +4241,7 @@ class SX700App:
         ToolTip(self.side_fit_button,"Fit the current physical optics and incident beam. Subsequent motion preserves this view while Lock view is checked.")
         ToolTip(self.side_range_button,"Fit the full energy and c range of the live preview. Pan and zoom are also available in the Matplotlib toolbar.")
         self.side_status=tk.Label(self.side_controls,text="Geometry preview is available before Calc.",anchor="w",justify="left",
-                                   bg="#f1f6fb",fg="#365571",padx=8,pady=5,font="TkDefaultFont",wraplength=850)
+                                   bg=paint.INFO,fg=paint.BLUE,padx=8,pady=5,font="TkDefaultFont",wraplength=850)
         self.side_status.grid(row=4,column=0,columnspan=7,sticky="ew")
         self.side_controls.bind("<Configure>",lambda event:self.side_status.configure(wraplength=max(300,event.width-32)),add="+")
 
@@ -4162,7 +4283,7 @@ class SX700App:
             if not math.isfinite(value) or not low<=value<=high:
                 raise ValueError(f"{key}: enter a value from {low:g} to {high:g}.")
         except (ValueError,KeyError) as exc:
-            self.side_status.configure(text=str(exc) or "Enter a valid number.",bg="#fff0f0",fg="#a51e2c")
+            self.side_status.configure(text=str(exc) or "Enter a valid number.",bg=paint.ERROR,fg=paint.RED)
             if self._side_current.get(key) is not None:
                 self.side_entry_text[key].set(self._side_number(self._side_current[key]))
             return "break"
@@ -4228,16 +4349,24 @@ class SX700App:
                 saved = self.result['summary'].get('incident_profile') if self.result else None
                 if (saved and saved.get('rml_sha256') == self._active_rml_sha
                         and self._opening_values(saved.get('aperture')) == self._opening_values(self._effective_aperture)
-                        and saved['energy_eV'] == values['example_energy_eV'] and saved['c'] == values['example_c']
+                        and (saved.get('bands') or (not self._dipole_rml()
+                             and saved['energy_eV'] == values['example_energy_eV'] and saved['c'] == values['example_c']))
                         and self.result['parameters']['groove_density_l_mm'] == values['groove_density_l_mm']):
                     profile = saved
+                if profile and profile.get('bands'):
+                    energy = self._side_current['energy']
+                    if energy is None or 'example_energy_eV' in changes:
+                        energy = values['example_energy_eV']
+                    energy = np.clip(energy, SIDEVIEW_MIN_ENERGY_EV, max(SIDEVIEW_MIN_ENERGY_EV, p.energy_max_eV))
+                    if not profile['edges_eV'][0] <= energy <= profile['edges_eV'][-1]:
+                        profile = None
                 if profile:
                     values['beam_height_mm'] = 2.*max(abs(profile['y_mm'][0]),abs(profile['y_mm'][-1]))
         except (ValueError,tk.TclError,TypeError) as exc:
             self._side_valid=False
             self._side_state=None
             message="Preview paused: "+str(exc)
-            self.side_status.configure(text=message,bg="#fff0f0",fg="#a51e2c")
+            self.side_status.configure(text=message,bg=paint.ERROR,fg=paint.RED)
             for widget in (*self.side_sliders.values(),*self.side_entries.values()):widget.configure(state="disabled")
             if visible:
                 self.side_plot.show_live_error(message)
@@ -4297,21 +4426,21 @@ class SX700App:
         self._side_fit_mode=None;self._side_dirty=False
         if not state["physical"]:
             status=state["message"]
-            bg,fg="#fff0f0","#a51e2c"
+            bg,fg=paint.ERROR,paint.RED
         elif state["collision"]:
             status=(f"collision warning!   d = {state['clearance_mm']:.4f} mm < crit_distance = {p.crit_distance:.4f} mm. "
                     "Mechanically inadmissible; displayed Geometry % does not include a clearance cut.")
             if state["angle_warnings"]:status+="  ANGLE LIMIT: "+"; ".join(state["angle_warnings"])
-            bg,fg="#fff0f0","#a51e2c"
+            bg,fg=paint.ERROR,paint.RED
         elif state["angle_warnings"]:
             status="ANGLE LIMIT: "+"; ".join(state["angle_warnings"])+". Geometry throughput = 0%."
-            bg,fg="#fff5e4","#8a5309"
+            bg,fg=paint.SELECTED,paint.AMBER
         else:
             status=(f"Live geometry: {state['throughput_percent']:.2f}% pass / {state['loss_percent']:.2f}% loss. "
                     f"Clearance {state['clearance_mm']:.4f} mm >= {p.crit_distance:g} mm. "
                     f"h_in {state['input_height_mm']:.3f} / h_out {state['output_height_mm']:.3f} mm. "
                     "Preview only; Calc uses PGM inputs.")
-            bg,fg=("#edf7f1","#216249") if state['throughput_percent']>=100-1e-8 else ("#fff5e4","#8a5309")
+            bg,fg=(paint.SUCCESS,paint.GREEN) if state['throughput_percent']>=100-1e-8 else (paint.SELECTED,paint.AMBER)
         notice = 'Uniform beam preview until a matching incident profile is loaded.' if rml_beam and not profile else self._side_notice
         if notice:status+="  "+notice
         self._side_status_text = status
@@ -4437,14 +4566,77 @@ class SX700App:
         editor=self.editors[key]
         state="readonly" if isinstance(editor,ttk.Combobox) and key != "rcwa_processes" else "normal"
         editor.configure(state=state if enabled and not self._controls_busy() else "disabled")
-        self.field_labels[key].configure(foreground=self.INK if enabled else "#97a4b0")
+        self.field_labels[key].configure(foreground=self.INK if enabled else paint.DISABLED)
 
     def _controls_busy(self):
         return self.busy or (self.embedded and (self.workbench.busy or self.workbench._cooling_running))
 
-    def sync_rml(self, parameters, caption, optics_unavailable=(), rml_sha=None):
+    def _mechanics_file(self):
+        digest = sha256(self._mechanics_key.encode('utf-8')).hexdigest()
+        return self.workbench._settings_file.with_name('monodesign_mechanics') / (digest + '.json')
+
+    def _read_mechanics(self):
+        defaults = self._mechanics_defaults
+        self.mechanics_status.set('Using RML and model defaults.')
+        if not self._mechanics_key:
+            return defaults
+        try:
+            data = json.loads(self._mechanics_file().read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or data.get('rml') != self._mechanics_key:
+                raise ValueError('Wrong RML')
+            edits = data.get('overrides')
+            if not isinstance(edits, dict) or not edits.keys() <= _MECHANICAL_KEYS:
+                raise ValueError('Unknown mechanical settings')
+            if edits:
+                settings = _validated_mechanics({**defaults, **edits})
+                self.mechanics_status.set('Loaded mechanical settings for this RML.')
+                return settings
+        except FileNotFoundError:
+            pass
+        except (ValueError, TypeError, OverflowError, OSError):
+            self.mechanics_status.set('Cannot load saved mechanics. Using RML and model defaults.')
+        return defaults
+
+    def _flush_mechanics(self):
+        if self._mechanics_job is None:
+            return
+        self.root.after_cancel(self._mechanics_job)
+        self._mechanics_job = None
+        try:
+            values = _validated_mechanics({k: self.variables[k].get() for k in _MECHANICAL_KEYS})
+            # Only manual overrides should follow subsequent edits of the original RML.
+            edits = {k: v for k, v in values.items() if v != self._mechanics_defaults[k]
+                     and not (k in GEOMETRY_AUTO_FIELDS and values[GEOMETRY_AUTO_FIELDS[k]])}
+            _atomic_json(self._mechanics_file(), dict(rml=self._mechanics_key, overrides=edits))
+            self.mechanics_status.set('Saved for this RML.' if edits else 'Using RML and model defaults.')
+        except (ValueError, TypeError, OverflowError) as error:
+            self.mechanics_status.set(f'Not saved. {error}')
+        except OSError as error:
+            self.mechanics_status.set(f'Cannot save mechanical settings. {error}')
+
+    def _set_mechanics(self, values):
+        previous = self._suspend
+        self._suspend = True
+        try:
+            for key, value in values.items():
+                self.variables[key].set(value if isinstance(value, bool) else str(value))
+        finally:
+            self._suspend = previous
+        self._side_pending_inputs.update(_MECHANICAL_KEYS)
+
+    def _reset_mechanics(self):
+        if not self._rml_ready or self._controls_busy():
+            return
+        self._set_mechanics(self._mechanics_defaults)
+        self._parameter_changed('mirror_length_mm')
+        self._flush_mechanics()
+
+    def sync_rml(self, parameters, caption, optics_unavailable=(), rml_sha=None, mechanics_key=None):
         self._rml_ready = parameters is not None
-        new_rml = rml_sha != self._active_rml_sha
+        new_rml = rml_sha != self._active_rml_sha or mechanics_key != self._mechanics_key
+        if new_rml:
+            self._flush_mechanics()
+            self._mechanics_key = mechanics_key
         self._active_rml_sha = rml_sha
         self._optics_unavailable = tuple(optics_unavailable)
         self.rml_caption.set(caption)
@@ -4452,16 +4644,66 @@ class SX700App:
             self._suspend = True
             try:
                 if new_rml:
-                    for key in ('optic_dx_mm','beam_offset_mm'):
-                        self.variables[key].set(self._display_value(key,DEFAULT_PARAMETERS[key]))
+                    self._mechanics_defaults = {k:parameters.get(k, DEFAULT_PARAMETERS[k])
+                                                for k in _MECHANICAL_KEYS}
+                    self._set_mechanics(self._read_mechanics())
                 for key,value in parameters.items():
-                    if new_rml or key in RML_GEOMETRY_KEYS:
+                    if key in RML_GEOMETRY_KEYS:
                         self.variables[key].set(self._display_value(key,value))
             finally:
                 self._suspend = False
         self._sync_geometry_fields()
         self._schedule_touchdiff()
         self._schedule_sideview()
+        if self.embedded:
+            if self.result:
+                self._update_design_caption()
+            elif parameters:
+                self.design_plot_caption.set(f"PGM · {parameters['groove_density_l_mm']:g} lines/mm · "
+                                             f"Order {parameters['diffraction_order']:+d}")
+
+    def _update_design_caption(self):
+        values = self.result['parameters']
+        prefix = 'PGM' if self._matching_design_result() is not None else 'Previous result · different optics'
+        self.design_plot_caption.set(
+            f"{prefix} · {values['groove_density_l_mm']:g} lines/mm · Order {values['diffraction_order']:+d}")
+
+    @staticmethod
+    def _result_beam_text(result):
+        profile = result['summary'].get('incident_profile')
+        if profile and profile.get('bands'):
+            edges = profile['edges_eV']
+            return (f"Dipole · {edges[0]:g}–{edges[-1]:g} eV · {len(profile['bands'])} bands · "
+                    f"min. {min(row['effective_rays'] for row in profile['bands']):,.0f} effective rays/band")
+        if profile:
+            return f"RML profile · {profile['energy_eV']:g} eV · c = {profile['c']:g}"
+        return f"Uniform beam · {result['parameters']['beam_height_mm']:g} mm"
+
+    def _dipole_rml(self):
+        if not self.embedded:
+            return False
+        document = self.workbench._scan_rml_document() or {}
+        return document.get('source',{}).get('type','').strip().lower() == 'dipole'
+
+    def _sync_beam_notice(self, show_profile):
+        height = self.variables['beam_height_mm'].get().strip() or '—'
+        if show_profile and self._dipole_rml():
+            self.trace_profile_button.grid_remove()
+            self.beam_notice.configure(text='Dipole · Run Design traces the scan range up to M2 or reuses '
+                'the saved broadband trace. Each energy uses its own vertical profile.',
+                foreground=paint.BLUE, background=paint.SELECTED)
+        elif show_profile:
+            energy = self.variables['example_energy_eV'].get().strip() or '—'
+            c = self.variables['example_c'].get().strip() or '—'
+            text = (f'Run Design uses a saved profile. If none matches, it uses a uniform {height} mm beam.\n'
+                    f'Trace RML profile runs the design with the profile at {energy} eV, c = {c}.')
+            self.beam_notice.configure(text=text, foreground=paint.AMBER, background=paint.SELECTED)
+            if not self.trace_profile_button.winfo_manager():
+                self.trace_profile_button.grid(row=0, column=1, padx=(8,0), sticky='ns')
+        else:
+            self.trace_profile_button.grid_remove()
+            self.beam_notice.configure(text=f'Run Design uses a uniform {height} mm beam.',
+                                       foreground=paint.GREEN, background=paint.SUCCESS)
 
     def _sync_states(self):
         active = parameter_activity({key: var.get() for key,var in self.variables.items()})
@@ -4469,10 +4711,18 @@ class SX700App:
         if self.embedded:
             self._sync_incident_aperture_widgets()
             show_profile = self.beam_profile_source.get() == 'RML profile'
+            self._sync_beam_notice(show_profile)
             profile_button = self.setup_page_buttons['Profile'][1]
-            if show_profile and not profile_button.winfo_manager():
+            broadband = show_profile and self._dipole_rml()
+            height_row = self.rows['beam_height_mm']
+            if broadband:
+                height_row.pack_forget()
+            elif not height_row.winfo_manager():
+                children = self.beam_input.pack_slaves()
+                height_row.pack(fill='x', pady=3, **({'before':children[0]} if children else {}))
+            if show_profile and not broadband and not profile_button.winfo_manager():
                 profile_button.pack(fill='x', pady=(0,3))
-            elif not show_profile:
+            elif not show_profile or broadband:
                 profile_button.pack_forget()
                 if self.param_view.get() == 'Profile':
                     self._toggle_design_setup('Profile')
@@ -4481,7 +4731,10 @@ class SX700App:
                 shared_detail = self.workbench.scan_grid_detail.get()
                 if self.design_grid_detail.get() != shared_detail:
                     self.design_grid_detail.set(shared_detail)
+            for entry in self.grid_entries.values():
+                entry.configure(state='disabled' if busy else 'normal')
             self.grid_detail_editor.configure(state=controls_state)
+            self.mechanics_reset.configure(state='normal' if self._rml_ready and not busy else 'disabled')
             self.beam_selector.configure(state=controls_state)
             error = '\n'.join(self._optics_unavailable) if self._rml_ready else None
             grid_error = self._update_workbench_grid()
@@ -4492,9 +4745,9 @@ class SX700App:
                 self.optics_note.pack_forget()
             if busy and self.busy:
                 if not self.cancel_button.winfo_manager():
-                    self.cancel_button.pack(fill='x', pady=(4,0))
+                    self.cancel_button.grid(row=0, column=3, padx=(8,0), sticky='ns')
             else:
-                self.cancel_button.pack_forget()
+                self.cancel_button.grid_remove()
             self.calc_button.configure(state='normal' if self._rml_ready and not busy and not error and not grid_error else 'disabled')
             self.trace_profile_button.configure(state=self.calc_button.cget('state'))
             has_design = not busy and self._matching_design_result(refinable=True)
@@ -4518,6 +4771,11 @@ class SX700App:
     def _parameter_changed(self,key):
         if self._suspend:
             return
+        if self._mechanics_key and key in _MECHANICAL_KEYS:
+            if self._mechanics_job is not None:
+                self.root.after_cancel(self._mechanics_job)
+            self.mechanics_status.set('Editing mechanical settings…')
+            self._mechanics_job = self.root.after(500, self._flush_mechanics)
         if key.startswith("mirror_simple_material") and self.variables[key].get().strip().lower() in ("none", ""):
             index=key[-1]
             self._suspend=True
@@ -4587,6 +4845,7 @@ class SX700App:
     def collect_parameters(self, overrides=None):
         raw={key:var.get() for key,var in self.variables.items()}
         raw.update(overrides or {})
+        self._preview_defaults(raw)
         if self.embedded:
             order = _parse_parameter('diffraction_order',raw['diffraction_order'])
             raw['rcwa_harmonics'] = max(DEFAULT_PARAMETERS['rcwa_harmonics'],abs(order)+1)
@@ -4594,6 +4853,9 @@ class SX700App:
 
     def apply_parameters(self,values):
         parameters,notes=validate_configuration(values)
+        self._flush_mechanics()
+        if self.embedded:
+            self.mechanics_status.set('Result settings shown. Saved mechanics unchanged until edited.')
         self.last_geometry_migration_notes = [n for n in notes if n.startswith("GEOMETRY MIGRATION:")]
         self._suspend=True
         try:
@@ -4779,6 +5041,11 @@ class SX700App:
         except ValueError as error:
             parameters = None
             caption = str(error)
+        if parameters is not None and self.result is not None:
+            if not (np.array_equal(energies, self.result['energies']) and
+                    np.array_equal(cs, self.result['c_values'])):
+                caption += '\nDisplayed grid differs. Run Design to update.'
+        self.grid_readout.configure(foreground=paint.RED if parameters is None else paint.MUTED)
         self.grid_caption.set(caption)
         if parameters != self._grid_parameters:
             self._grid_parameters = parameters
@@ -4886,7 +5153,8 @@ class SX700App:
             context = self.workbench._mono_design_inputs() if self.embedded else None
             if context is not None:
                 self.sync_rml(context['parameters'],context['caption'],context['models']['unavailable'].values(),
-                              context['rml']['rml_sha256'])
+                              context['rml']['rml_sha256'], context['mechanics_key'])
+                self._flush_mechanics()
             source = 'PGM design' if self.embedded else self.optics_source.get()
             profile_request = None
             energy_map = None
@@ -4949,7 +5217,7 @@ class SX700App:
                         rml=context['rml'] if context is not None else None,workbench_config=config,scan_grid=scan_grid,
                         refinement=refinement,grid_detail=grid_detail,incident_from=incident_from,
                         seed_bragg_resolved=seed_bragg_resolved,rebuild_refinement=rebuild_refinement,
-                        trace_incident=trace_incident))
+                        trace_incident=trace_incident, fresh_incident=fresh))
         except Exception as exc:
             self.show_error("Cannot start calculation",exc)
             return
@@ -4975,7 +5243,7 @@ class SX700App:
             self.progress.configure(mode="indeterminate")
             self.progress.start(14)
             self.log.configure(state="normal");self.log.delete("1.0","end");self.log.configure(state="disabled")
-        env=os.environ.copy()
+        env=worker_environment()
         env.update({"MPLBACKEND":"Agg","PYTHONIOENCODING":"utf-8","PYTHONUNBUFFERED":"1"})
         env['BEAMLINE_MONODESIGN_CACHE'] = str((run_dir if fresh_cache else run_dir.parent)/'cache')
         # Apply only to this numerical driver and its children, not the GUI.
@@ -5235,6 +5503,8 @@ class SX700App:
         self._map_check_result = None
         self._map_check_targets = ()
         self.result=result
+        if self.embedded:
+            self._update_workbench_grid()
         summary=result["summary"]
         values=result["parameters"]
         for key,var in self.metric_values.items():
@@ -5290,10 +5560,14 @@ class SX700App:
             self.single_panel_names = self.panel_names[1:2] if geometry_only else self._design_panel_names()
             for name, button in self.design_plot_buttons.items():
                 button.configure(state='normal' if name in self.single_panel_names else 'disabled')
-            self.design_plot_caption.set(
-                f"PGM · {values['groove_density_l_mm']:g} lines/mm · Order {values['diffraction_order']:+d}")
+            self._update_design_caption()
+            has_profile = bool(summary.get('incident_profile'))
+            self.design_result_label.configure(
+                foreground=paint.GREEN if has_profile else paint.AMBER,
+                background=paint.SUCCESS if has_profile else paint.SELECTED)
             self.design_result_caption.set(
-                f"{grid['level'] if grid else source} result loaded · {len(result['energies'])} × {len(result['c_values'])} grid")
+                f"Beam used · {self._result_beam_text(result)}   |   "
+                f"{grid['level'] if grid else source} · {len(result['energies'])} × {len(result['c_values'])} grid")
             self._schedule_sideview('beam_height_mm')
         self._single_dirty=True
         if self.output_tabs.select()==str(self.single_frame):self._draw_single()
@@ -5379,7 +5653,7 @@ class SX700App:
             image,axis = figure.subplots(1,2)
             x,y = np.asarray(spatial['x_edges_mm']),np.asarray(spatial['y_edges_mm'])
             area = np.diff(y)[:,None]*np.diff(x)[None,:]
-            mesh = image.pcolormesh(x,y,np.asarray(spatial['photon_fraction'])/area,cmap='viridis',
+            mesh = image.pcolormesh(x,y,np.asarray(spatial['photon_fraction'])/area,cmap=map_cmap(),
                                    shading='flat',norm=PowerNorm(.5))
             image.set(xlabel='Horizontal [mm]',ylabel='Vertical [mm]',title='Transverse profile')
             image.xaxis.set_major_locator(MaxNLocator(nbins=5,prune='both'))
@@ -5388,20 +5662,30 @@ class SX700App:
             axis = figure.add_subplot()
         if profile:
             edges = np.asarray(profile['y_mm'])
-            axis.stairs(np.diff(profile['cdf'])/np.diff(edges),edges,color='#1767b0')
-            setting = f"{profile['energy_eV']:g} eV · c={profile['c']:g}"
+            if profile.get('bands'):
+                rows = profile['bands']
+                setting = self._result_beam_text(result).replace(' · min.', '\nmin.')
+                image.set_title('Integrated over scan range')
+                for row in (rows[0],rows[len(rows)//2],rows[-1]):
+                    axis.stairs(np.diff(row['cdf'])/np.diff(edges),edges,
+                                label=f"{row['energy_eV']:.5g} eV")
+                axis.legend(loc='lower center', fontsize=8)
+                axis.set_title('Vertical profiles by energy')
+            else:
+                axis.stairs(np.diff(profile['cdf'])/np.diff(edges),edges,color=paint.BLUE)
+                setting = f"{profile['energy_eV']:g} eV · c={profile['c']:g}"
+                axis.set_title(f"Vertical profile · RMS {profile['rms_y_mm']:.3g} mm")
             opening = profile.get('aperture')
             if opening:
                 setting += f" · AU1 {opening['width_mm']:g} × {opening['height_mm']:g} mm"
             figure.suptitle(f"Before {profile['premirror']} · {setting}",fontsize=10)
-            axis.set_title(f"Vertical profile · RMS {profile['rms_y_mm']:.3g} mm")
         elif result:
             height = float(result['parameters']['beam_height_mm'])
             if height>0.:
-                axis.stairs([1./height],[-height/2.,height/2.],color='#1767b0')
+                axis.stairs([1./height],[-height/2.,height/2.],color=paint.BLUE)
                 axis.set_title(f'Uniform beam · height {height:g} mm')
             else:
-                axis.axvline(0.,color='#1767b0')
+                axis.axvline(0.,color=paint.BLUE)
                 axis.set_title('Zero-height central ray')
             note = next((note for note in result['summary'].get('notes',())
                          if note.startswith(('No saved RML profile','No matching saved incident beam'))),None)
@@ -5566,11 +5850,12 @@ class SX700App:
         self._single_dirty = False
         self._sync_plot_save_state()
 
-    def open_result(self):
-        if self.embedded:
-            folder = self.workbench._choose_mono_design_result()
-        else:
-            folder = filedialog.askdirectory(parent=self.root,title="Open a completed PGM Workbench run directory")
+    def open_result(self, folder=None):
+        if folder is None:
+            if self.embedded:
+                folder = self.workbench._choose_mono_design_result()
+            else:
+                folder = filedialog.askdirectory(parent=self.root,title="Open a completed PGM Workbench run directory")
         if not folder:return
         try:
             result=read_result(folder)
@@ -5632,7 +5917,7 @@ class SX700App:
         if not path:
             return
         try:
-            figure.savefig(path,dpi=200,bbox_inches=None if is_preview else "tight",facecolor="white")
+            figure.savefig(path,dpi=200,bbox_inches=None if is_preview else "tight",facecolor=paint.PANEL)
             self._export_notification("Figure exported")
         except Exception as exc:
             self.show_error("Cannot save plot",exc)
@@ -5647,8 +5932,17 @@ class SX700App:
                 bounds = np.asarray(profile['y_mm'] if profile else [-height/2.,height/2.])
                 fraction = np.diff(profile['cdf']) if profile else np.ones(1)
                 try:
-                    np.savetxt(path,np.column_stack((bounds[:-1],bounds[1:],fraction)),delimiter='\t',
-                               header='y low [mm]\ty high [mm]\tphoton fraction',comments='')
+                    if profile and profile.get('bands'):
+                        with open(path,'w',encoding='utf-8') as stream:
+                            stream.write('E low [eV]\tE high [eV]\tE mean [eV]\ty low [mm]\ty high [mm]\t'
+                                         'photon fraction within band\tband flux [ph/s]\teffective rays\n')
+                            for row,lo,hi in zip(profile['bands'],profile['edges_eV'],profile['edges_eV'][1:]):
+                                data = np.broadcast_arrays(lo,hi,row['energy_eV'],bounds[:-1],bounds[1:],
+                                    np.diff(row['cdf']),row['flux_ph_s'],row['effective_rays'])
+                                np.savetxt(stream,np.column_stack(data),delimiter='\t')
+                    else:
+                        np.savetxt(path,np.column_stack((bounds[:-1],bounds[1:],fraction)),delimiter='\t',
+                                   header='y low [mm]\ty high [mm]\tphoton fraction',comments='')
                     self._export_notification('Incident beam profile exported')
                 except OSError as error:
                     self.show_error('Cannot export incident beam profile',error)
@@ -5726,6 +6020,7 @@ class SX700App:
                     self.process.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     _terminate_calculation_tree(self.process)
+        self._flush_mechanics()
         self._closing=True
         if self._map_check_temp is not None:
             self._map_check_temp.cleanup()

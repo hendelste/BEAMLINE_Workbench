@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from beamline_core import paths
-from beamline_core.runtime import workbench_command, WORKBENCH_ENTRY
+from beamline_core.runtime import worker_environment, workbench_command, WORKBENCH_ENTRY
 from beamline_workbench.api import default_config, load_config, save_config, inspect_rml
 
 
@@ -58,6 +58,24 @@ class PackagingTests(unittest.TestCase):
         with patch.object(sys, 'frozen', True, create=True):
             self.assertEqual(workbench_command(WORKBENCH_ENTRY, '--worker', 'request.json'),
                              [sys.executable, '--worker', 'request.json'])
+
+    def test_checkout_worker_can_import_from_run_directory(self):
+        source = Path(__file__).resolve().parents[1] / 'src'
+        entry = source / 'beamline_workbench' / '__main__.py'
+        with tempfile.TemporaryDirectory(prefix='MonoDesign run ') as directory, \
+                patch('beamline_core.runtime.WORKBENCH_ENTRY', entry), \
+                patch.dict(os.environ, PYTHONPATH=directory):
+            env = worker_environment(OMP_NUM_THREADS='1')
+            self.assertEqual(os.environ['PYTHONPATH'], directory)
+            self.assertEqual(env['PYTHONPATH'].split(os.pathsep), [str(source), directory])
+            self.assertEqual(env['OMP_NUM_THREADS'], '1')
+            # Dependencies remain available, but a different installed Workbench must not win.
+            child = subprocess.run([sys.executable, '-c',
+                                    'import beamline_workbench, beamline_core.runtime; print(beamline_workbench.__file__)'],
+                                   cwd=directory, env=env, check=True, text=True, stdout=subprocess.PIPE)
+            self.assertEqual(Path(child.stdout.strip()).resolve(), source/'beamline_workbench'/'__init__.py')
+            with patch.object(sys, 'frozen', True, create=True):
+                self.assertEqual(worker_environment()['PYTHONPATH'], directory)
 
     def test_imports_do_not_load_desktop_or_create_user_data(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,9 +1,10 @@
 """Read-only views for archived calculations."""
+from beamline_core import theme as paint
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from matplotlib.figure import Figure
+from beamline_core.plot_theme import Figure, map_control
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from .file_dialogs import ask_open_file, ask_save_file
@@ -20,9 +21,9 @@ def _window(app, parent, title, width, height):
     _size_reading_window(win, parent, width, height)
     win.minsize(min(760, _dialog_px(win, 740)), min(470, _dialog_px(win, 440)))
     win.bind('<Escape>', lambda _: win.destroy())
-    head = tk.Frame(win, background='#115747', padx=14, pady=7)
+    head = tk.Frame(win, background=paint.HEADER, padx=14, pady=7)
     head.pack(fill='x')
-    tk.Label(head, text=title, font=(app.font, 11, 'bold'), fg='white', bg='#115747').pack(side='left')
+    tk.Label(head, text=title, font=(app.font, 11, 'bold'), fg=paint.AMBER, bg=paint.HEADER).pack(side='left')
     footer = ttk.Frame(win, padding=(10, 5), style='Card.TFrame')
     footer.pack(side='bottom', fill='x')
     ttk.Button(footer, text='Close', command=win.destroy, style='Compact.TButton').pack(side='left')
@@ -99,7 +100,8 @@ def _footprint_window(app, parent, runs, pairs, captions, index):
     canvas.get_tk_widget().pack(fill='both', expand=True)
     save = ttk.Button(footer, text='Export figure…', command=lambda: _export(win, fig, 'footprints_AB'))
     save.pack(side='right')
-    hint = 'Scroll to zoom all three views. Hover for values. Blue = less in B, red = more in B.'
+    map_control(footer).pack(side='left', padx=4)
+    hint = 'Scroll to zoom. Hover for values. B − A is positive where B has higher density.'
     current, axes = None, ()
 
     def help_text():
@@ -127,7 +129,7 @@ def _footprint_window(app, parent, runs, pairs, captions, index):
             axes = draw_maps(fig, data, station.get(), stage.get(), captions, equal=equal.get(), log=log.get())
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             fig.clear()
-            fig.text(.5, .5, str(exc), ha='center', color='#834414', wrap=True)
+            fig.text(.5, .5, str(exc), ha='center', color=paint.AMBER, wrap=True)
             detail.configure(text='Select another station or a stage saved in both files.')
         else:
             current = data
@@ -257,7 +259,7 @@ def _flow_window(app, parent, flow, caption, *, pairs=None, result=None, runs=No
     detail = ttk.Label(body, text=hint, style='Card.TLabel')
     detail.pack(side='bottom', fill='x', pady=(3, 0))
     detail.bind('<Configure>', lambda event: detail.configure(wraplength=max(100, event.width-6)))
-    view = tk.Canvas(body, background='white', highlightthickness=0, borderwidth=0)
+    view = tk.Canvas(body, background=paint.PANEL, highlightthickness=0, borderwidth=0)
     for axis, side in (('y', 'right'), ('x', 'bottom')):
         sb = ttk.Scrollbar(body, orient='vertical' if axis == 'y' else 'horizontal',
                            command=getattr(view, axis+'view'))
@@ -328,7 +330,7 @@ def _flow_window(app, parent, flow, caption, *, pairs=None, result=None, runs=No
     _present(win, parent)
 
 
-TEAL, BLUE = '#08796b', '#455cc1'
+TEAL, BLUE = paint.CYAN, paint.BLUE
 
 
 def _fmt(value, spec='.6g'):
@@ -339,11 +341,11 @@ def _plot(fig, runs, mode, metric, spec, indices, rows, relative=False):
     import numpy as np
     fig.clear()
     ax = fig.add_axes([.09, .24, .89, .67])
-    ax.set_facecolor('#f6f9fc')
-    ax.tick_params(labelsize=9, colors='#354958')
+    ax.set_facecolor(paint.PANEL)
+    ax.tick_params(labelsize=9, colors=paint.MUTED)
     for side in ('right','top'):
         ax.spines[side].set_visible(False)
-    ax.grid(axis='y', color='#d7e2e8', linewidth=.7)
+    ax.grid(axis='y', color=paint.GRID, linewidth=.7)
     ax.set_axisbelow(True)
     curves = mode == 'Energy curves'
     if relative:
@@ -364,7 +366,7 @@ def _plot(fig, runs, mode, metric, spec, indices, rows, relative=False):
             for j, idx in enumerate(np.split(np.arange(len(x)), np.flatnonzero(h[1:] != h[:-1])+1)):
                 ax.plot(x[idx], y[idx], color=colour, lw=1.8, ls='--' if i else '-',
                         label=label if j==0 else None)
-            for mask, fill in ((exact, colour), (~exact, 'white')):
+            for mask, fill in ((exact, colour), (~exact, paint.BASE)):
                 ax.scatter(x[mask], y[mask], s=12 if len(x)>40 else 24,
                            facecolors=fill, edgecolors=colour, marker='s' if i else 'o')
         else:
@@ -378,7 +380,7 @@ def _plot(fig, runs, mode, metric, spec, indices, rows, relative=False):
     ax.set_ylabel('Change [%]' if relative else spec[1], fontsize=9)
     if not relative:
         ax.legend(loc='upper right', ncol=2, fontsize=9, framealpha=.85)
-    ax.set_title(spec[0]+('   ·   B relative to A' if relative else ''), fontsize=10, color='#183954', weight='bold')
+    ax.set_title(spec[0]+('   ·   B relative to A' if relative else ''), fontsize=10, color=paint.INK, weight='bold')
 
 
 class SavedComparison:
@@ -397,16 +399,16 @@ class SavedComparison:
             bar.columnconfigure(i*2+1, weight=1, uniform='slots')
             ttk.Button(bar, text='Open '+'AB'[i]+'…', style='Action.TButton',
                        command=lambda j=i:self.pick(j)).grid(row=0, column=i*2, padx=(0,5))
-            label = tk.Label(bar, fg=colour, bg='#eef4f7', width=1, anchor='w', padx=6,
+            label = tk.Label(bar, fg=colour, bg=paint.FIELD, width=1, anchor='w', padx=6,
                              font=(app.font, 10, 'bold'), text='Choose a saved NPZ file')
             label.grid(row=0, column=i*2+1, sticky='nsew', padx=(0,6))
             self.names.append(label)
         self.swap = ttk.Button(bar, text='Swap A / B', command=self.reverse, style='Compact.TButton')
         self.swap.grid(row=0, column=4)
-        self.status = tk.Label(body, anchor='w', justify='left', padx=7, pady=4, bg='#e8f4ef', fg='#145843')
+        self.status = tk.Label(body, anchor='w', justify='left', padx=7, pady=4, bg=paint.SUCCESS, fg=paint.GREEN)
         self.status.pack(fill='x', pady=(5,4))
         self.status.bind('<Configure>', lambda e: self.status.configure(wraplength=max(100,e.width-20)))
-        self.options = tk.Frame(body, bg='white', height=1)
+        self.options = tk.Frame(body, bg=paint.PANEL, height=1)
         self.controls = []
         self.options.bind('<Configure>', self.layout_controls)
         self.layout_mode = tk.StringVar(self.win, value='Auto')
@@ -446,8 +448,8 @@ class SavedComparison:
                                command=getattr(self.tree, axis+'view'))
             self.tree.configure(**{axis+'scrollcommand':sb.set})
             sb.grid(row=pos[0], column=pos[1], sticky='ew' if axis=='x' else 'ns')
-        self.tree.tag_configure('alt', background='#f0f6f7')
-        self.tree.tag_configure('warn', background='#fff1d9')
+        self.tree.tag_configure('alt', background=paint.FIELD)
+        self.tree.tag_configure('warn', background=paint.SELECTED)
         self.note = ttk.Label(body, style='Muted.TLabel', justify='left')
         self.note.pack(side='bottom', fill='x', pady=(3,0), before=self.grid)
         self.note.bind('<Configure>', lambda e:self.note.configure(wraplength=max(100,e.width-10)))
@@ -507,8 +509,8 @@ class SavedComparison:
         self.reset(keep=True)
 
     def message(self, text, warn=False):
-        self.status.configure(text=text, fg='#834414' if warn else '#145843',
-                              bg='#fff2dd' if warn else '#e8f4ef')
+        self.status.configure(text=text, fg=paint.AMBER if warn else paint.GREEN,
+                              bg=paint.SELECTED if warn else paint.SUCCESS)
 
     def clear(self):
         self.tree.delete(*self.tree.get_children())

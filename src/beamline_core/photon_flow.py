@@ -1,9 +1,11 @@
 """Conservative ribbons for the photon streams already stored in a trace point."""
+from beamline_core import theme as paint
 from dataclasses import dataclass
 import math
 
-COLOURS = {'Beam': '#138574', 'Blocked': '#d58a32', 'Absorbed': '#ca5268',
-           'Other': '#7963bd', 'Before': '#458ac5', 'Unresolved': '#8291a3'}
+COLOURS = {'Beam': paint.CYAN, 'Blocked': paint.AMBER, 'Absorbed': paint.RED,
+           'Other': paint.PURPLE, 'Before': paint.PINK, 'Unresolved': '#8291a3'}
+_OTHER_NOTE = 'Other = remaining local loss, including unselected grating orders.'
 
 
 @dataclass(frozen=True)
@@ -107,30 +109,40 @@ def compare_stations(left, right):
 def _stream(ax, visible, x, scale, colour, spread):
     from matplotlib.path import Path
     from matplotlib.patches import PathPatch, Rectangle
-    def ribbon(y, x0, x1, width, colour):
+    def ribbon(a, b, x0, x1, width, colour):
         if width <= 0:
             return
-        a, b = y-1+.045, y-.045
-        points = [(x0,a), (x0,a+.47), (x1,b-.47), (x1,b), (x1+width,b),
-                  (x1+width,b-.47), (x0+width,a+.47), (x0+width,a), (x0,a)]
+        mid = (a+b)/2
+        points = [(x0,a), (x0,mid), (x1,mid), (x1,b), (x1+width,b),
+                  (x1+width,mid), (x0+width,mid), (x0+width,a), (x0,a)]
         path = Path(points, [1,4,4,4,2,4,4,4,79])
         ax.add_patch(PathPatch(path, facecolor=colour, lw=0, alpha=.76))
+
+    def branch(a, b, pos, parts):
+        for j, (category, rate) in enumerate(parts):
+            w = rate*scale
+            end = pos+spread+.005*j
+            ribbon(a, b, pos, end, w, COLOURS[category])
+            ax.add_patch(Rectangle((end, b), w, .055, color=COLOURS[category], lw=0))
+            pos += w
 
     for i, station in enumerate(visible):
         y = i+.19
         width = station.delivered * scale
         if i:
-            ribbon(y, x, x, width, colour)
-            pos = x+width
-            for j, (category, rate) in enumerate(station.losses):
-                w = rate*scale
-                end = pos+spread+.005*j
-                ribbon(y, pos, end, w, COLOURS[category])
-                ax.add_patch(Rectangle((end, y-.045), w, .09, color=COLOURS[category], lw=0))
-                pos += w
+            # Keep the entire incident beam up to this station. Only losses
+            # between recorded planes may peel off before the station bar.
+            local = [(k,v) for k,v in station.losses if k in ('Blocked','Absorbed','Other')]
+            path = [(k,v) for k,v in station.losses if k in ('Before','Unresolved')]
+            incident = width + sum(v for _,v in local)*scale
+            ribbon(y-1+.045, y-.045, x, x, incident, colour)
+            if path:
+                ribbon(y-1+.045, y-.60, x+incident, x+incident, sum(v for _,v in path)*scale, colour)
+                branch(y-.60, y-.24, x+incident, path)
+            branch(y-.045, y+.28, x+width, local)
         ax.add_patch(Rectangle((x, y-.045), width, .09, color=colour, lw=0))
         # Tick marks identify true sub-pixel beams without inflating the ribbon.
-        ax.plot([x-.008, x-.002], [y, y], color="#103c3b", lw=1.2)
+        ax.plot([x-.008, x-.002], [y, y], color=paint.INK, lw=1.2)
 
 
 def draw_sankey(figure, data, caption, start=0):
@@ -144,8 +156,8 @@ def draw_sankey(figure, data, caption, start=0):
     ax = figure.add_axes([.018, .02, .964, .96])
     ax.set_axis_off()
     ax.set_xlim(0, 1)
-    ax.set_ylim(len(visible)+.27, -2.05)
-    ink, muted = '#103c3b', '#4d6176'
+    ax.set_ylim(len(visible)+.66, -2.05)
+    ink, muted = paint.INK, paint.MUTED
     def text(x, y, value, size=10, colour=ink, bold=False, align='left'):
         ax.text(x, y, value, fontsize=size, weight='bold' if bold else 'normal',
                 va='center', ha=align, color=colour, parse_math=False)
@@ -166,9 +178,9 @@ def draw_sankey(figure, data, caption, start=0):
         text(.715, y, f'{station.delivered:.4g}', 10, ink, True, 'right')
         text(.834, y, f'{station.delivered/data[0].delivered:.3%}', 9.5, muted, False, 'right')
         total = sum(v for _, v in station.losses)
-        text(.99, y, f'{total:.3g}' if i else '—', 9.5, '#99461c' if total and i else muted, False, 'right')
-    text(.008, len(visible)-.07, f'Width reference   {reference:.4g} ph/s    ·    Loss includes the preceding path.'
-         '    ·    Unresolved = no stored breakdown.', 9, muted)
+        text(.99, y, f'{total:.3g}' if i else '—', 9.5, paint.AMBER if total and i else muted, False, 'right')
+    text(.008, len(visible)-.07, f'Width reference   {reference:.4g} ph/s    ·    Loss includes the preceding path.', 9, muted)
+    text(.008, len(visible)+.34, _OTHER_NOTE+'    ·    Unresolved = no stored breakdown.', 9, muted)
     return ax
 
 
@@ -186,8 +198,8 @@ def draw_comparison(figure, pairs, captions, start=0):
     ax.set_axis_off()
     ax.set_xlim(0, 1)
     n = len(rows)
-    ax.set_ylim(n+.64, -2.72)
-    ink, muted, teal, blue = '#13324b', '#4b6276', '#08796b', '#455cc1'
+    ax.set_ylim(n+1.07, -2.72)
+    ink, muted, teal, blue = paint.INK, paint.MUTED, paint.CYAN, paint.BLUE
 
     def label(x, y, value, colour=ink, bold=False, align='left', size=9.5):
         ax.text(x, y, value, fontsize=size, weight='bold' if bold else 'normal',
@@ -210,7 +222,7 @@ def draw_comparison(figure, pairs, captions, start=0):
     for i, row in enumerate(rows):
         y = i+.19
         highlight = row.local_pp is not None and abs(row.local_pp) == largest and largest >= .005
-        bg = '#fff2d6' if highlight else ('#f2f6fa' if i%2 == 0 else '#ffffff')
+        bg = paint.SELECTED if highlight else (paint.FIELD if i%2 == 0 else paint.PANEL)
         ax.add_patch(Rectangle((0, y-.49), 1, .98, color=bg, lw=0, zorder=-1))
         name = row.a.name
         label(.006, y, name if len(name)<=21 else name[:20]+'…', ink, highlight or i in (0,n-1), size=9)
@@ -219,7 +231,7 @@ def draw_comparison(figure, pairs, captions, start=0):
             label(x, y, f'{stage.delivered:.4g}', colour, True, 'right')
         for x, value in ((.8,row.flux_percent), (.897,row.path_pp), (.995,row.local_pp)):
             changed = value is not None and abs(value) >= .005
-            colour = ('#087359' if value > 0 else '#aa3e22') if changed else muted
+            colour = (paint.GREEN if value > 0 else paint.RED) if changed else muted
             value_text = (f'{value:+.2f}' if abs(value)<10000 else f'{value:+.2g}') if changed else (
                 '—' if value is None else '0.00')
             label(x, y, value_text, colour, changed and x==.995, 'right')
@@ -230,6 +242,6 @@ def draw_comparison(figure, pairs, captions, start=0):
     note = 'Gold marks the largest visible |Δ local|.' if largest >= .005 else 'No local change resolved at 0.01 pp.'
     if all(r.local_pp is None for r in rows):
         note = 'No common local transmission data.'
-    label(.006, n+.38, note+'    ·    — unavailable or undefined    ·    Grey = unresolved loss between recorded planes.',
-          muted, size=9)
+    label(.006, n+.38, note+'    ·    — unavailable or undefined', muted, size=9)
+    label(.006, n+.79, _OTHER_NOTE+'    ·    Grey = unresolved loss between recorded planes.', muted, size=9)
     return ax

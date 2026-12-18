@@ -30,6 +30,19 @@ def fit_figure_annotations(figure, renderer):
 
     bounds = figure.bbox
     gutter = renderer.points_to_pixels(3)
+    for ax in figure.axes:
+        label = ax.xaxis.label
+        details = getattr(label, '_workbench_footprint_details', None)
+        if details:
+            lines = []
+            for item in details:
+                candidate = '   ·   '.join([lines[-1], item]) if lines else item
+                width = renderer.get_text_width_height_descent(candidate, label.get_fontproperties(), False)[0]
+                if not lines or width > .78*bounds.width:
+                    lines.append(item)
+                else:
+                    lines[-1] = candidate
+            label.set_text('Local X [mm]\n'+'\n'.join(lines))
     for label in figure.texts:
         if not label.get_visible() or not label.get_text().strip() or label.get_wrap():
             continue

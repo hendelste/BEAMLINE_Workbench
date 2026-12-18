@@ -1,4 +1,5 @@
 """Read the recorded photon streams of a single internal trace, without importing a tracer."""
+from beamline_core import theme as paint
 from dataclasses import dataclass, fields
 import csv
 import math
@@ -154,7 +155,7 @@ def show_balance(app, anchor):
             target = _value(metrics.get('beamline_flux'))
             if source and target is not None:
                 note(f'{engine}   ·   {point.get("energy")} eV   ·   H{point.get("harmonic")}', bold=True)
-                note(f'Source   {source:.4g} ph/s     →     {point.get("target", "Target")}   '
+                note(f'Launched   {source:.4g} ph/s     →     {point.get("target", "Target")}   '
                      f'{target:.4g} ph/s   ({target/source:.3%})')
         note('This result has no per-element photon streams.', bold=True)
         note('Open a saved Internal trace point with element footprints.\n'
@@ -201,16 +202,16 @@ def show_balance(app, anchor):
         note('Legacy trace. The Sankey shows changes between recorded planes. Loss mechanisms are unavailable.')
     if mode == 'fast':
         note('Fast optics can omit absorption and other orders. Choose Accurate for a detailed loss breakdown.')
-    band = tk.Frame(body, bg='#e8f4ef', padx=12, pady=8)
+    band = tk.Frame(body, bg=paint.SUCCESS, padx=12, pady=8)
     band.pack(fill='x', pady=8)
     source = start.outgoing_ph_s if start.index == 0 else None
     for i, (title, value) in enumerate((
-            ('Source  [ph/s]', _fmt(source, '.4g')),
+            ('Launched  [ph/s]', _fmt(source, '.4g')),
             ('At target  [ph/s]', _fmt(end.incoming_ph_s, '.4g')),
             ('Overall transmission', _fmt(end.cumulative_percent, '.4g') + ' %'))):
         band.columnconfigure(i, weight=1, uniform='balance')
-        tk.Label(band, text=title, bg='#e8f4ef', fg='#345955', anchor='w').grid(row=0, column=i, sticky='ew')
-        tk.Label(band, text=value, bg='#e8f4ef', fg='#095545', font=(app.font, 14, 'bold'),
+        tk.Label(band, text=title, bg=paint.SUCCESS, fg=paint.INK, anchor='w').grid(row=0, column=i, sticky='ew')
+        tk.Label(band, text=value, bg=paint.SUCCESS, fg=paint.INK, font=(app.font, 14, 'bold'),
                  anchor='w').grid(row=1, column=i, sticky='ew')
 
     note('Photon rates in ph/s    ·    Select a row for loss details or double-click to open its footprint.')
@@ -238,14 +239,14 @@ def show_balance(app, anchor):
         w = _dialog_px(win, width)
         tree.column(key, width=w, minwidth=w, anchor='w' if key == 'Element' else 'e')
         tree.heading(key, text=key)
-    tree.tag_configure('alt', background='#eef5f5')
+    tree.tag_configure('alt', background=paint.FIELD)
     for i, r in enumerate(rows):
         values = (r.incoming_ph_s, r.outgoing_ph_s, r.loss, r.blocked_ph_s, r.absorbed_ph_s,
                   r.other_ph_s, r.before_ph_s, r.local_percent, r.cumulative_percent)
         tree.insert('', 'end', iid=str(i), tags=('alt',) if i % 2 else (),
                     values=(f'{r.index+1}  {r.element}', *(_fmt(v) for v in values)))
     detail = note('', bold=True)
-    bar = tk.Canvas(body, height=_dialog_px(win, 12), width=1, highlightthickness=0, bg='#ecf1f5')
+    bar = tk.Canvas(body, height=_dialog_px(win, 12), width=1, highlightthickness=0, bg=paint.FIELD)
     bar.pack(fill='x', pady=(4, 2))
     legend = note('')
     actions = ttk.Frame(body, style='Card.TFrame')
@@ -275,8 +276,8 @@ def show_balance(app, anchor):
         detail.configure(text=f'{row.element}   ·   {row.stage.capitalize()} FWHM  X × {row.vertical_axis}'
                          f'   {_fmt(row.fwhm_x_um, ".6g")} × {_fmt(row.fwhm_vertical_um, ".6g")} µm{power}')
         bar.delete('all')
-        parts = [('Outgoing', row.outgoing_ph_s, '#137964'), ('Blocked', row.blocked_ph_s, '#ba6a22'),
-                 ('Absorbed', row.absorbed_ph_s, '#b44861'), ('Other', row.other_ph_s, '#6751aa')]
+        parts = [('Outgoing', row.outgoing_ph_s, paint.CYAN), ('Blocked', row.blocked_ph_s, paint.AMBER),
+                 ('Absorbed', row.absorbed_ph_s, paint.RED), ('Other', row.other_ph_s, paint.PURPLE)]
         text = []
         if row.incoming_ph_s and row.outgoing_ph_s is not None:
             x = 0

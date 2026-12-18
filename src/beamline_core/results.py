@@ -20,6 +20,20 @@ RESULT_FIELDS=('source_flux','transmission_percent','beamline_flux','resolving_p
                'spot_ver_um','axuv_current_A','gaasp_current_A','auplate_current_A')
 DERIVED_MAP_FIELDS=('grating_efficiency_percent','premirror_reflectivity_percent')
 SAVED_FIELD_NAMES=(*RESULT_FIELDS,*DERIVED_MAP_FIELDS)
+_CENTRAL_CONE_SOURCE_PROFILE_MODEL = 'internal-central-cone-selection-v1'
+
+
+def central_cone_profile(bundle):
+    """Return only an explicitly identified reference on the saved energy axis."""
+    profile = bundle.get('metadata', {}).get('source_profile') or {}
+    if profile.get('model') != _CENTRAL_CONE_SOURCE_PROFILE_MODEL:
+        return None
+    data = np.asarray(profile.get('selected_flux'), dtype=float)
+    if data.ndim == 1 and data.shape == np.shape(bundle.get('energies')):
+        return data
+    return None
+
+
 _BRAGG_SETTING_FIELDS=('theta_deg','alpha_deg','beta_deg','half_power_overlap',
                        'mirror_relative_response','grating_relative_response','throughput_unpolarized')
 _BRAGG_LOAD_FIELDS=('absorbed_W','footprint_x_mm','footprint_y_mm','footprint_width_mm',

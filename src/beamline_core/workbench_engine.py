@@ -10,6 +10,7 @@ The core modules contain the file formats and settings. The RML supplies the bea
 grating line density and exit-slit height can be overridden for a scan.
 """
 from __future__ import annotations
+from beamline_core import theme as paint
 from dataclasses import asdict, dataclass, replace
 from collections import deque
 from functools import lru_cache
@@ -127,6 +128,7 @@ from beamline_core.rml import (
     saved_thermal_openings,
 )
 from beamline_core.results import (
+    central_cone_profile, _CENTRAL_CONE_SOURCE_PROFILE_MODEL,
     _safe_stem,
     RESULT_FIELDS,
     DERIVED_MAP_FIELDS,
@@ -1467,12 +1469,6 @@ def trace_one(
         ray.setparam_numeric_if_needed(
             info.source, "photonEnergyAtNthHarmonic", f"{job.energy_eV:.12g}"
         )
-        if job.source_flux is None or not math.isfinite(job.source_flux):
-            source_flux = ray.getparam_float(
-                info.source, "photonsPerSecAtHarmonicsPerMilleBW"
-            )
-        else:
-            source_flux = float(job.source_flux)
     else:
         ray.setparam_numeric_if_needed(info.source, "photonEnergy", f"{job.energy_eV:.12g}")
 
@@ -1487,8 +1483,11 @@ def trace_one(
     trace_command_id = getattr(ray,'_completed_trace_command_id',f'{None if ray.process is None else ray.process.pid}:C{ray._command_sequence}')
     results_started = time.perf_counter()
     target_pairs = parse_result_pairs(ray.results(info.target))
-    if kind != "undulator":
-        source_pairs = parse_result_pairs(ray.results(info.source))
+    source_pairs = parse_result_pairs(ray.results(info.source))
+    if kind == "undulator":
+        # Use the photons actually launched, just like Side view and Compare.
+        source_flux = result_value(source_pairs, info.source, "flux")
+    else:
         source_flux = result_value(
             source_pairs, info.source, "photonFlux", required=False
         )
@@ -4925,13 +4924,16 @@ def _require_comparison_gap(document, config):
                          'On-axis resonance. RayUI cannot reproduce a detuned undulator at fixed photon energy.')
 
 
+_NATIVE_SOURCE_BAND = dict(energySpreadType=0, energySpreadUnit=1, energySpread=.1)
+
+
 def _verify_comparison_source(ray, source, document, energy, harmonic, current_mA=None):
     if harmonic is None:
         return
     parameters = source_radiation_parameters(document, current_mA=current_mA)
     expected = _sr_tune(parameters, energy, harmonic)
     checks = {'undulatorHarmonic': harmonic, 'deflectionParameterK': expected['k'],
-              'energySpreadType': 0, 'energySpreadUnit': 1, 'energySpread': .1}
+              **_NATIVE_SOURCE_BAND}
     if expected['current_A'] is None:
         raise ValueError('A known ring current is required to compare undulator sources.')
     checks['ringCurrent'] = expected['current_A'] * 1000.
@@ -5104,9 +5106,6 @@ def _file_fingerprint(path):
 def _pgm_cache_overrides(path):
     if _RUN_PGM_CACHE_SETTINGS is not None:
         return _RUN_PGM_CACHE_SETTINGS
-    if not any(_CONFIG.get(key) is not None for key in
-               ('grating_line_density_l_mm','exit_slit_height_mm','front_width_mm','front_height_mm')):
-        return []
     return _native_scan_controls(inspect_rml(path),_CONFIG)['cache_overrides']
 
 
@@ -5341,8 +5340,8 @@ def _profile_mode():
     return 'exact'
 
 
-def _source_profile_jobs(info, requested_energies=None):
-    """Query exact source spectra and choose the strongest harmonic per energy."""
+def _source_profile_jobs(info, requested_energies=None, *, document=None):
+    """Query native fluxes. Workbench scans rank them using the LW reference."""
     global _SOURCE_PROFILE_METADATA
     started = time.monotonic()
     mode = _profile_mode()
@@ -5579,7 +5578,7 @@ def _source_profile_jobs(info, requested_energies=None):
                 'was started. Narrow the energy range, increase the energy step, or raise Maximum exact flux comparisons.'
             )
         _notify('message', message=(
-            f'Exact harmonic selection: {exact_comparisons:,} available harmonic/energy comparisons '
+            f'Source preparation: {exact_comparisons:,} reachable harmonic/energy pairs '
             f'(limit {maximum_comparisons:,}); {missing_comparisons:,} need a new source-only RAY query.'
         ))
         futures = [pool.submit(initial,h) for h in harmonics]
@@ -5587,8 +5586,11 @@ def _source_profile_jobs(info, requested_energies=None):
             h, valid, samples = future.result()
             valid_by_harmonic[h] = valid
             source_samples[h] = samples
+        ranking = source_samples
+        if document is not None:
+            ranking = _native_cone_references(document, harmonics, source_samples, energies)
         map_jobs, candidates = select_highest_flux_jobs(
-            energies, harmonics, source_samples, UNDULATOR_FLUX_RANGE_DECADES
+            energies, sorted(harmonics, reverse=True), ranking, UNDULATOR_FLUX_RANGE_DECADES
         )
         for h in harmonics:
             _notify('message', message=f'Source spectrum H{h:02d}: {len(source_samples[h])} exact samples.')
@@ -5618,11 +5620,20 @@ def _source_profile_jobs(info, requested_energies=None):
             fallback_load_rays=(info.number_rays_rml if light_path[0] is not None and Path(light_path[0])==info.path else 1),
             numeric_parameter_io=completed_numeric_io,
             preparation_seconds=time.monotonic()-started,
-            description='Every configured and available harmonic is queried at every map and requested SURVEY midpoint energy; each energy uses the exact maximum-flux harmonic. Cached source-only values remain exact.')
+            description='Native source flux is queried for each available harmonic.')
+        if document is not None:
+            selected = {job.energy_eV:job.source_flux for job in map_jobs}
+            _SOURCE_PROFILE_METADATA.update(
+                model=_CENTRAL_CONE_SOURCE_PROFILE_MODEL, mode='central-cone',
+                selected_flux=[selected.get(e) for e in energies],
+                description=_CONE_SELECTION)
+            # Ray weights and transmission must retain the native normalization.
+            map_jobs = [replace(job, source_flux=source_samples[job.harmonic][job.energy_eV])
+                        for job in map_jobs]
         # Keep source-only overlap samples for the plot. The optical map still
         # uses exactly one highest-flux harmonic at each requested energy.
         _SOURCE_PROFILE_METADATA['harmonic_overlap_curves'] = harmonic_overlap_curve_data(
-            map_jobs, source_samples, int(_CONFIG.get('harmonic_overlap_points_per_side',
+            map_jobs, ranking, int(_CONFIG.get('harmonic_overlap_points_per_side',
                                                        HARMONIC_OVERLAP_POINTS_PER_SIDE)))
         _notify('message', message=f'Source spectrum ready after {time.monotonic()-started:.2f} s: {query_count[0]} new flux queries, {cache_hits[0]} cache hits.')
         return map_jobs,candidates
@@ -5654,9 +5665,11 @@ def prepare_source_jobs(info, include_refinement_energies=False):
         map_energies=energy_grid()
         profile_energies=(np.unique(np.concatenate((map_energies,(map_energies[:-1]+map_energies[1:])/2.0)))
                           if include_refinement_energies and len(map_energies)>1 else map_energies)
-        profile_jobs,_=_source_profile_jobs(info,profile_energies)
+        profile_jobs,_=_source_profile_jobs(info,profile_energies,document=inspect_rml(info.path))
         map_energy_keys={round(float(energy),9) for energy in map_energies}
         map_jobs=[job for job in profile_jobs if round(float(job.energy_eV),9) in map_energy_keys]
+        references = dict(zip(profile_energies, _SOURCE_PROFILE_METADATA['selected_flux']))
+        _SOURCE_PROFILE_METADATA['selected_flux'] = [references[job.energy_eV] for job in map_jobs]
         midpoint_jobs=[job for job in profile_jobs if round(float(job.energy_eV),9) not in map_energy_keys]
         # Optical calculations follow only the strongest available harmonic.
         # The source-flux plot gets its secondary overlap from the exact
@@ -6017,14 +6030,18 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
             _notify('message',message=(f'Adaptive rays enabled: the {work_plan["source_ray_budget"]:,}-ray product above is an initial pilot estimate, not a total. '
                 f'Each point can use up to {cfg["adaptive_max_passes"]} packets of at most {cfg["adaptive_max_rays"]:,} rays; '
                 'the last complete packet supplies results. Shared RAM limits may cap growth.'))
+        source_info = (dict(source_band='0.1% full width',source_selection=_CONE_SELECTION,
+                            source_flux_model='RayUI native RML source') if kind=='undulator' else {})
+        flux_units = 'ph/s (RayUI, 0.1% full bandwidth)' if kind=='undulator' else raw['summary']['flux_units']
         if preview_callback is not None:
             preview_metadata=dict(application=SCRIPT_VERSION,config=cfg,beamline=raw,
+                **source_info,
                 mode=cfg['mode'],optics_mode=cfg['optics_mode'],source_kind=kind,number_rays=nrays,
                 reflectivity_settings=reflection_settings,source_profile=dict(_SOURCE_PROFILE_METADATA),
                 trace_load=trace_load,work_plan=work_plan,effective_controls=controls,
                 reference_c=None if is_dcm else grating.reference_cff,rml_reference_c=rml_reference_c,
                 monochromator_type='DCM' if is_dcm else 'PGM',scan_axis='energy' if is_dcm else 'energy_c',
-                flux_units=raw['summary']['flux_units'])
+                flux_units=flux_units)
             preview=_LivePreviewPublisher(preview_callback,map_jobs,c_values,all_points,preview_metadata)
             _RUN_PREVIEW_CALLBACK=preview
         if exact_only:
@@ -6089,6 +6106,13 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
         full_uncertainty=np.full(full_shape,np.nan); full_uncertainty[:,indices]=uncertainty
         harmonic=np.zeros(len(full_energies),dtype=int)
         for index,job in zip(indices,map_jobs): harmonic[index]=-1 if job.harmonic is None else int(job.harmonic)
+        if kind == 'undulator':
+            # Preview columns contain reachable jobs only. The saved grid also
+            # includes out-of-range energies, which must stay blank.
+            full_reference = [None] * len(full_energies)
+            for index, flux in zip(indices,_SOURCE_PROFILE_METADATA['selected_flux']):
+                full_reference[index] = flux
+            _SOURCE_PROFILE_METADATA['selected_flux'] = full_reference
         wanted={point_key(p) for p in all_points}
         # Reusable caches can contain older scans' other c rows. Keep those
         # cached points, but show/export only points belonging to this scan.
@@ -6097,6 +6121,7 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
         exact_values=[dict(cff=value.point.cff,role=roles.get(key,'cached'),**asdict(value.result))
                       for key,value in values.items() if key in wanted]
         metadata=dict(application=SCRIPT_VERSION,config=cfg,beamline=raw,mode=cfg['mode'],optics_mode=cfg['optics_mode'],
+                      **source_info,
                       source_kind=kind,number_rays=nrays,reflectivity_settings=reflection_settings,
                       source_profile=dict(_SOURCE_PROFILE_METADATA),trace_load=trace_load,work_plan=work_plan,
                       effective_controls=controls,
@@ -6109,7 +6134,7 @@ def run_scan(config,event_callback=None,cancel_file=None,preview_callback=None):
                       exact_cells=int(full_exact.sum()),total_cells=int(full_allowed.sum()),
                       survey_interpolated=bool(np.any(full_allowed&~full_exact)),
                       uncertainty_description='Sampling indicator from model disagreement and support distance; not a calibrated error bound.',
-                      flux_units=raw['summary']['flux_units'],
+                      flux_units=flux_units,
                       scan_stages=dict(steps=_native_scan_stages(cfg['mode'],is_dcm),skipped=[]))
         result=dict(energies=full_energies,c_values=c_values,fields=full_fields,exact_mask=full_exact,
                     validation_mask=full_validation,allowed_mask=full_allowed,uncertainty=full_uncertainty,
@@ -8467,28 +8492,29 @@ def ray_weight_statistics(ray: RayBackgroundClient, info: BeamlineInfo,
 # ============================================================================
 # Embedded scientific plots and numeric exports. No external script imports.
 # ============================================================================
-from matplotlib.figure import Figure
+from beamline_core.plot_theme import Figure, map_cmap
 from matplotlib.colors import Normalize, LogNorm, PowerNorm
 from matplotlib.cm import ScalarMappable
 from matplotlib.ticker import Locator as _CParameterLocatorBase
 
 PLOT_THEME = {
-    'ink': '#10233f', 'muted': '#64748b', 'grid': '#dbe5ef',
-    'canvas': '#f1f8f6', 'teal': '#00a99f', 'blue': '#4263eb',
-    'coral': '#ef6684', 'amber': '#d99321', 'purple': '#8b5cf6',
+    'ink': paint.INK, 'muted': paint.MUTED, 'grid': paint.GRID,
+    'canvas': paint.PANEL, 'teal': paint.CYAN, 'blue': paint.BLUE,
+    'coral': paint.RED, 'amber': paint.AMBER, 'purple': paint.PURPLE,
 }
 FIELD_SPECS = {
-    'source_flux': {'label': 'Source photon flux', 'unit': 'ph/s (0.1% BW)', 'color': '#4263eb'},
-    'transmission_percent': {'label': 'Beamline transmission', 'unit': '%', 'color': '#00a99f'},
-    'beamline_flux': {'label': 'Photon flux at sample', 'unit': 'ph/s', 'color': '#4263eb'},
-    'resolving_power': {'label': 'Resolving power E/ΔE', 'unit': '1', 'color': '#ef6684'},
-    'spot_hor_um': {'label': 'Horizontal spot size', 'unit': 'µm', 'color': '#8b5cf6'},
-    'spot_ver_um': {'label': 'Vertical spot size', 'unit': 'µm', 'color': '#d99321'},
-    'axuv_current_A': {'label': 'AXUV diode current', 'unit': 'A', 'color': '#00a99f'},
-    'gaasp_current_A': {'label': 'GaAsP diode current', 'unit': 'A', 'color': '#ef6684'},
-    'auplate_current_A': {'label': 'Gold plate current', 'unit': 'A', 'color': '#d99321'},
-    'grating_efficiency_percent': {'label': 'Selected-order grating efficiency (RCWA)', 'unit': '%', 'color': '#00a99f'},
-    'premirror_reflectivity_percent': {'label': 'Premirror reflectivity (s/p mean)', 'unit': '%', 'color': '#4263eb'},
+    'central_cone_flux': {'label': 'LW central-cone reference', 'unit': 'ph/s (0.1% BW)', 'color': paint.BLUE},
+    'source_flux': {'label': 'Trace source flux', 'unit': 'ph/s (0.1% BW)', 'color': paint.BLUE},
+    'transmission_percent': {'label': 'Beamline transmission', 'unit': '%', 'color': paint.CYAN},
+    'beamline_flux': {'label': 'Photon flux at sample', 'unit': 'ph/s', 'color': paint.BLUE},
+    'resolving_power': {'label': 'Resolving power E/ΔE', 'unit': '1', 'color': paint.RED},
+    'spot_hor_um': {'label': 'Horizontal spot size', 'unit': 'µm', 'color': paint.PURPLE},
+    'spot_ver_um': {'label': 'Vertical spot size', 'unit': 'µm', 'color': paint.AMBER},
+    'axuv_current_A': {'label': 'AXUV diode current', 'unit': 'A', 'color': paint.CYAN},
+    'gaasp_current_A': {'label': 'GaAsP diode current', 'unit': 'A', 'color': paint.RED},
+    'auplate_current_A': {'label': 'Gold plate current', 'unit': 'A', 'color': paint.AMBER},
+    'grating_efficiency_percent': {'label': 'Selected-order grating efficiency (RCWA)', 'unit': '%', 'color': paint.CYAN},
+    'premirror_reflectivity_percent': {'label': 'Premirror reflectivity (s/p mean)', 'unit': '%', 'color': paint.BLUE},
 }
 SCAN_OVERVIEW_FIELDS = ('source_flux', 'transmission_percent', 'beamline_flux',
                         'resolving_power', 'spot_hor_um', 'spot_ver_um')
@@ -8589,7 +8615,7 @@ def _performance_coordinate_formatter(axis,bundle,field,scale,values,pieces):
                 value=float(raw[row,column])
                 if math.isfinite(value) and (not log or value>0):
                     origin=('validation-exact' if validation[row,column] else 'exact RAY' if exact[row,column]
-                            else 'source profile' if field=='source_flux' else 'provisional SURVEY'
+                            else 'source profile' if field in ('source_flux','central_cone_flux') else 'provisional SURVEY'
                             if provisional else 'SURVEY estimate' if mode=='SURVEY' else 'stored value')
                     if field in DERIVED_MAP_FIELDS:
                         origin=('adaptive optic grid' if field in bundle.get('refined_c_fields',{}) else
@@ -8673,9 +8699,11 @@ def _field_matrix(bundle, field):
     matrix = np.full(shape, np.nan) if raw is None else np.asarray(raw, dtype=float).copy()
     if matrix.shape != shape:
         raise ValueError(f'Invalid result matrix for {field}: {matrix.shape}; expected {shape}.')
-    if _central_cone_source_field(bundle,field):
-        profile = bundle['metadata']['source_profile']['selected_flux']
-        matrix[:] = np.asarray(profile,dtype=float)
+    if field == 'central_cone_flux':
+        profile = central_cone_profile(bundle)
+        if profile is None:
+            raise ValueError('This result has no stored LW central-cone reference.')
+        matrix[:] = profile
     allowed = np.asarray(bundle.get('allowed_mask', np.ones(shape)), dtype=bool)
     if allowed.shape != shape:
         raise ValueError('The available-point mask does not match the scan grid.')
@@ -8711,6 +8739,9 @@ def cross_section(bundle, c_value):
     fields = {}
     for name in PLOT_ORDER:
         fields[name] = _field_matrix(bundle, name)[index]
+    reference = central_cone_profile(bundle)
+    if reference is not None:
+        fields['central_cone_flux'] = reference.copy()
     return {
         'energies': energies.copy(), 'c_value': float(c_values[index]), 'c_index': index,
         'fields': fields,
@@ -8741,17 +8772,20 @@ def _plot_metadata(bundle):
     return mode, optics, filename
 
 
-def _central_cone_source_field(bundle, field):
-    profile = bundle.get('metadata', {}).get('source_profile') or {}
-    return field == 'source_flux' and profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+def _overview_field(bundle, field):
+    if field == 'source_flux' and central_cone_profile(bundle) is not None:
+        return 'central_cone_flux'
+    return field
 
 
 def _source_selection_note(bundle):
     metadata = bundle.get('metadata', {})
     profile = metadata.get('source_profile') or {}
     if profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL:
-        return ('Harmonic selection: LW central-cone reference at on-axis resonance, per 0.1% BW. '
-                'The ray trace uses the selected Gap preset.')
+        return ('Harmonics use the on-axis LW central cone. Transmission uses the launched flux before AU1. '
+                'Both refer to 0.1% BW.')
+    if profile.get('mode') == 'exact-highest-flux-per-energy':
+        return 'Legacy RayUI scan. The nominal source flux per 0.1% BW may differ from the flux in the traced RML band.'
     if profile.get('model') == _INTERNAL_SOURCE_PROFILE_MODEL:
         return ('Source photon flux: integrated over the source emission angles in 0.1% BW. '
                 'This scan used that flux to select its harmonics.')
@@ -8904,7 +8938,7 @@ _SPOT_FIELDS = ('spot_hor_um','spot_ver_um')
 def _bragg_trace_metric_values(bundle,field):
     """Values drawn from the optical traces outside the regular map raster."""
     meta = bundle['metadata']
-    if not (meta.get('ml_survey_focus') or {}).get('bragg_offsets_c') or field=='source_flux':
+    if not (meta.get('ml_survey_focus') or {}).get('bragg_offsets_c') or field in ('source_flux','central_cone_flux'):
         return np.empty(0)
     check = meta.get('ml_rcwa_curve_check') or meta.get('ml_bragg_curve_check') or {}
     rows = (row for row in bundle.get('exact_values',())
@@ -9033,7 +9067,7 @@ def _style_numeric_ticks(ax, labelsize):
 
 def _style_axis(ax, field=None, *, compact=False):
     accent = FIELD_SPECS[field]['color'] if field in FIELD_SPECS else PLOT_THEME['ink']
-    ax.set_facecolor('white')
+    ax.set_facecolor(paint.PANEL)
     _style_numeric_ticks(ax, 7 if compact else 8)
     ax.xaxis.label.set_size(8 if compact else 9)
     ax.yaxis.label.set_size(8 if compact else 9)
@@ -9231,29 +9265,33 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
     energies = section['energies']
     harmonic = section['harmonic']
     y = section['fields'][field].copy()
-    source_profile = (bundle['metadata'].get('source_profile') or {}).get('selected_flux')
-    source_only = field=='source_flux' and np.shape(source_profile)==energies.shape
-    if source_only:
-        y = np.asarray(source_profile,dtype=float).copy()
+    source_only = field=='central_cone_flux'
+    # Older live previews can supply the trace source profile before the
+    # first raster row arrives. Never substitute a cone for a launched flux.
+    profile = bundle['metadata'].get('source_profile') or {}
+    if (field == 'source_flux' and bundle['metadata'].get('partial')
+            and profile.get('model') != _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+            and not np.isfinite(y).any() and np.shape(profile.get('selected_flux')) == energies.shape):
+        y = np.asarray(profile['selected_flux'],dtype=float).copy()
+        source_only = True
     log = str(scale).lower() == 'log'
     if log:
         y[y <= 0] = np.nan
     point = bundle['metadata'].get('experiment_point')
     on_bragg = _on_bragg_result(bundle)
-    show_point = point and (on_bragg or point['cff'] is None or
+    show_point = not source_only and point and (on_bragg or point['cff'] is None or
                             math.isclose(point['cff'],section['c_value'],rel_tol=1.e-9))
     mode = _plot_metadata(bundle)[0]
-    palette = ('#4263eb', '#00a99f', '#ef6684', '#a16ae8', '#d99321')
     for segment, h in _segments_by_harmonic(energies, harmonic):
         if not np.any(np.isfinite(y[segment])):
             continue
-        color = palette[(max(1, h or 1) // 2) % len(palette)]
+        color = paint.harmonic_color(h)
         label = f'H{h:02d}' if h and h > 0 else 'Dipole / RML'
         isolated = np.count_nonzero(np.isfinite(y[segment])) == 1
         (line,) = ax.plot(energies[segment], y[segment], color=color, linewidth=1.8,
                 linestyle='--' if mode == 'SURVEY' and not source_only else '-', label=label,
                 marker='o' if isolated and (source_only or show_trace_points) else None, markersize=4.0,
-                markerfacecolor='white' if mode == 'SURVEY' else color)
+                markerfacecolor=paint.PANEL if mode == 'SURVEY' else color)
         line._workbench_csv_series = ''
         line._workbench_csv_harmonic = h
         mask = section['exact_mask'][segment] & np.isfinite(y[segment])
@@ -9267,7 +9305,7 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
             # depend on whether an optical trace has reached this c row.
             (markers,) = ax.plot(energies[segment], y[segment], linestyle='none', marker='o',
                     markersize=2.2 if compact else 3.0,
-                    markerfacecolor='white' if mode == 'SURVEY' else color,
+                    markerfacecolor=paint.PANEL if mode == 'SURVEY' else color,
                     markeredgecolor=color, markeredgewidth=0.8,
                     label='_nolegend_', zorder=3)
             markers._workbench_csv_skip = True
@@ -9287,13 +9325,12 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
                 continue
             source_nodes[(h, round(e, 8))] = (e, flux)
         for (h, _), (e, flux) in sorted(source_nodes.items()):
-            color = palette[(max(1, h) // 2) % len(palette)]
+            color = paint.harmonic_color(h)
             ax.scatter([e], [flux], s=18 if not compact else 10,
-                       marker='o', facecolors='white' if mode == 'SURVEY' else color,
+                       marker='o', facecolors=paint.PANEL if mode == 'SURVEY' else color,
                        edgecolors=color, linewidths=0.9, zorder=4, label='_nolegend_')
-    profile = bundle['metadata'].get('source_profile') or {}
-    if (field == 'source_flux' and
-            (profile.get('model') in (_INTERNAL_SOURCE_PROFILE_MODEL, _CENTRAL_CONE_SOURCE_PROFILE_MODEL) or
+    if source_only or (field == 'source_flux' and profile.get('model') != _CENTRAL_CONE_SOURCE_PROFILE_MODEL and
+            (profile.get('model') == _INTERNAL_SOURCE_PROFILE_MODEL or
              bundle['metadata'].get('source_flux_model') != 'Internal detailed radiation packets')):
         # Show both source branches around each switch using the available
         # source-only samples. No secondary optics traces are required.
@@ -9308,15 +9345,15 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
                      & (overlap_energy > 0.0) & (overlap_flux > 0.0))
             if not np.any(valid):
                 continue
-            color = palette[(max(1, h) // 2) % len(palette)]
+            color = paint.harmonic_color(h)
             (overlap,) = ax.plot(overlap_energy[valid], overlap_flux[valid], color=color,
                     linewidth=1.25 if compact else 1.55, linestyle='--',
                     marker='o', markersize=2.5 if compact else 3.2,
-                    markerfacecolor='white', markeredgecolor=color,
+                    markerfacecolor=paint.PANEL, markeredgecolor=color,
                     markeredgewidth=0.8, alpha=0.9, label='_nolegend_', zorder=4)
             overlap._workbench_csv_series = f'H{h:02d} overlap'
             overlap._workbench_csv_harmonic = h
-    title = 'Central-cone source flux' if _central_cone_source_field(bundle,field) else FIELD_SPECS[field]['label']
+    title = FIELD_SPECS[field]['label']
     ax.set(title=title, xlabel='Photon energy [eV]', ylabel='E/ΔE' if field == 'resolving_power' else FIELD_SPECS[field]['unit'])
     quantity = 'Flux' if field == 'beamline_flux' else title
     unit = FIELD_SPECS[field]['unit']
@@ -9331,7 +9368,7 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
         ax.set_ylim(*limits)
     ax.grid(True, which='both', color=PLOT_THEME['grid'], alpha=0.8, linewidth=0.6)
     _set_energy_limits(ax, energies, pad_fraction=.025 if on_bragg else 0.)
-    if show_point and point.get('overlay',True) and not _central_cone_source_field(bundle,field):
+    if show_point and point.get('overlay',True):
         _mark_experiment_point(ax,point,field,compact=compact,log=log)
         if fixed_limits is not None:
             ax.set_ylim(*fixed_limits)
@@ -9590,7 +9627,7 @@ def _annotate_bragg_width(ax, bundle, compact):
         line = LineCollection(segments,colors='white',linewidths=.65 if compact else .9,
                               linestyles='--',zorder=8)
         line.set_path_effects([effects.Stroke(linewidth=1.5 if compact else 2.,
-                                             foreground='#26374b'),effects.Normal()])
+                                             foreground=paint.BASE),effects.Normal()])
         ax.add_collection(line)
     if widths:
         format_coord = ax.format_coord
@@ -9698,7 +9735,7 @@ def _refine_map_pieces_with_exact_support(bundle, field, pieces, energies, c_val
             or exact.shape != matrix.shape):
         return pieces
     if bundle['metadata'].get('ml_survey_focus',{}).get('bragg_offsets_c'):
-        if field=='source_flux':
+        if field in ('source_flux','central_cone_flux'):
             return pieces  # The source model is independent of c.
         return _narrow_bragg_map_pieces(bundle,field,pieces,energy,c_grid,scale)
     if not np.any(exact):
@@ -9856,7 +9893,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
         show_trace_points = False
     measured_bragg_band = bool(focus_metadata.get('exact_band_width_points', 0))
     aligned_bragg_band = bool(focus_metadata.get('bragg_offsets_c'))
-    narrow_bragg_band = aligned_bragg_band and field!='source_flux' and not direct_optics and not stored_reconstruction
+    narrow_bragg_band = aligned_bragg_band and field not in ('source_flux','central_cone_flux') and not direct_optics and not stored_reconstruction
     values = _field_matrix(bundle,field)
     _use_log = _metric_scale_name(scale)=='log'
     if _use_log:
@@ -9960,7 +9997,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
                 ridge_outline=LineCollection(ridge_segments,colors='#15233a',
                     linewidths=5.0 if compact else 7.0,capstyle='round',zorder=8)
                 ax.add_collection(ridge_outline)
-                ridge_line=LineCollection(ridge_segments,cmap='turbo',norm=norm,
+                ridge_line=LineCollection(ridge_segments,cmap=map_cmap(),norm=norm,
                     linewidths=3.0 if compact else 4.5,capstyle='round',zorder=9,
                     label='Highest exact traced transmission' if field=='transmission_percent' else '_nolegend_')
                 ridge_line.set_array(ridge_segment_values)
@@ -10076,7 +10113,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
                 outline = LineCollection(segments, colors='#15233a', linewidths=outline_width,
                                          capstyle='round', zorder=9)
                 ax.add_collection(outline)
-                guide_curve = LineCollection(segments, cmap='turbo', norm=norm,
+                guide_curve = LineCollection(segments, cmap=map_cmap(), norm=norm,
                                              linewidths=curve_width,
                                              capstyle='round', zorder=10,
                                              label='Exact measured RCWA peak trace · harmonic branches' if field == 'transmission_percent' else '_nolegend_')
@@ -10088,11 +10125,11 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
         switches = np.flatnonzero((selected[:-1]>0)&(selected[1:]>0)&(selected[:-1]!=selected[1:]))
         for j in switches:
             boundary = energies[j]/2.+energies[j+1]/2.
-            ax.axvline(boundary,color='#63778d',linestyle=':',linewidth=.9,zorder=11)
+            ax.axvline(boundary,color=paint.MUTED,linestyle=':',linewidth=.9,zorder=11)
             if not compact:
                 ax.text(boundary,.98,f'H{selected[j]} → H{selected[j+1]}',transform=ax.get_xaxis_transform(),
                         ha='center',va='top',fontsize=8,color=PLOT_THEME['ink'],zorder=12,
-                        bbox=dict(boxstyle='round,pad=.2',facecolor='white',edgecolor='none',alpha=.9))
+                        bbox=dict(boxstyle='round,pad=.2',facecolor=paint.PANEL,edgecolor='none',alpha=.9))
     if narrow_bragg_band and field=='transmission_percent':
         _annotate_bragg_width(ax,bundle,compact)
     if guide_curve is None and not (np.any(finite) or any(np.isfinite(piece[2]).any() for piece in display_pieces)):
@@ -10112,7 +10149,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             # retain separate values on either side. Disable edge antialiasing
             # to avoid a background-coloured hairline between those meshes.
             artist = ax.pcolormesh(fine_energy,fine_c,np.ma.masked_invalid(fine_values),
-                                  shading='nearest' if direct_optics or refined else 'gouraud',cmap='turbo',norm=norm,
+                                  shading='nearest' if direct_optics or refined else 'gouraud',cmap=map_cmap(),norm=norm,
                                   antialiased=False,edgecolors='none',rasterized=True)
             harmonic = piece_harmonic(fine_energy,fine_energy)
             if field in DERIVED_MAP_FIELDS:
@@ -10130,7 +10167,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             covered[row_slice, column_slice] |= complete_cells
         isolated = finite & ~covered
         if np.any(isolated):
-            markers = ax.scatter(ee[isolated], cc[isolated], c=values[isolated], cmap='turbo', norm=norm,
+            markers = ax.scatter(ee[isolated], cc[isolated], c=values[isolated], cmap=map_cmap(), norm=norm,
                                  s=9 if compact else 18, marker='s', linewidths=0)
             markers._workbench_csv_harmonic = harmonic_grid[isolated]
     else:
@@ -10150,12 +10187,12 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
                 if len(segments):
                     colour_values = (10**((np.log10(colours[:-1])+np.log10(colours[1:]))/2) if _use_log else
                                      colours[:-1]/2+colours[1:]/2)[contiguous]
-                    line = LineCollection(segments,cmap='turbo',norm=norm,
+                    line = LineCollection(segments,cmap=map_cmap(),norm=norm,
                                           linewidths=4 if compact else 6,capstyle='butt')
                     line.set_array(colour_values)
                     line._workbench_csv_harmonic = piece_harmonic(fine_energy,segments[:,:,0].mean(axis=1))
                     ax.add_collection(line)
-        artist = ax.scatter(ee[finite], cc[finite], c=values[finite], cmap='turbo', norm=norm,
+        artist = ax.scatter(ee[finite], cc[finite], c=values[finite], cmap=map_cmap(), norm=norm,
                             s=36 if compact else 56, marker='s')
         artist._workbench_csv_harmonic = harmonic_grid[finite]
     point = bundle['metadata'].get('experiment_point')
@@ -10164,14 +10201,14 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
     shape = values.shape
     exact = np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool) & finite
     if narrow_bragg_band and show_exact and show_trace_points and np.any(exact):
-        markers = ax.scatter(ee[exact],cc[exact],c=values[exact],cmap='turbo',norm=norm,
+        markers = ax.scatter(ee[exact],cc[exact],c=values[exact],cmap=map_cmap(),norm=norm,
                              s=5 if compact else 9,marker='s',linewidths=0.,zorder=4)
         markers._workbench_csv_label = 'Exact traces'
         markers._workbench_csv_harmonic = harmonic_grid[exact]
     point_label=(_map_point_label(bundle) if show_exact and show_trace_points and not measured_bragg_band else None)
     if point_label and np.any(exact):
         markers = ax.scatter(ee[exact], cc[exact], s=7 if compact else 12,
-                             facecolors='none', edgecolors='#10233f', linewidths=0.5,
+                             facecolors='none', edgecolors=paint.INK, linewidths=0.5,
                              label=point_label,zorder=4,clip_on=False)
         markers._workbench_csv_harmonic = harmonic_grid[exact]
     exact_positions = {
@@ -10198,7 +10235,7 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
     if offgrid_count and not measured_bragg_band:
         import matplotlib.patheffects as _path_effects
         markers = ax.scatter(offgrid_energy, offgrid_c, s=13 if compact else 22,
-                             facecolors='none', edgecolors='#10233f', linewidths=0.8,
+                             facecolors='none', edgecolors=paint.INK, linewidths=0.8,
                              label='Exact off-grid traces', zorder=6, clip_on=False)
         markers._workbench_csv_harmonic = offgrid_harmonic
         markers.set_path_effects([_path_effects.Stroke(linewidth=1.8 if compact else 2.2,
@@ -10214,18 +10251,18 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             c_value = float(point_3500.get('c', np.nan))
             intensity = float(point_3500['transmission_percent'])
             ax.scatter([e_value], [c_value], marker='*', s=100 if compact else 150,
-                       color='#fff200', edgecolors='#10233f', linewidths=0.9,
+                       color='#fff200', edgecolors=paint.BASE, linewidths=0.9,
                        zorder=13, label='_nolegend_')
             ax.annotate(f'{intensity:.3f}% at 3500 eV', (e_value, c_value),
                         xytext=(8, 12), textcoords='offset points', fontsize=7 if compact else 9,
-                        color='#10233f', bbox=dict(boxstyle='round,pad=0.25',
-                        facecolor='white', edgecolor='#10233f', alpha=0.96),
-                        arrowprops=dict(arrowstyle='-', color='#10233f', lw=0.8),
+                        color=paint.INK, bbox=dict(boxstyle='round,pad=0.25',
+                        facecolor=paint.PANEL, edgecolor=paint.INK, alpha=0.96),
+                        arrowprops=dict(arrowstyle='-', color=paint.INK, lw=0.8),
                         zorder=14, annotation_clip=False)
     if c_value is not None and not measured_bragg_band:
         selected = float(c_values[int(np.argmin(np.abs(c_values - float(c_value))))])
         # A fine white line with a dark halo remains readable on any map colour.
-        ax.axhline(selected, color='#10233f', linewidth=1.8, alpha=0.85)
+        ax.axhline(selected, color=paint.BASE, linewidth=1.8, alpha=0.85)
         ax.axhline(selected, color='white', linewidth=0.8, linestyle='--', label=f'c = {selected:g}')
     ax.grid(True, color='white', alpha=0.22, linewidth=0.45)
     if cax is None:
@@ -10251,9 +10288,9 @@ def dashboard_summary(bundle):
     exact = np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool)
     partial=bool(_partial_plot_note(bundle))
     cards = []
-    specs = (('beamline_flux', 'Peak sample flux', '#00a99f'),
-             ('transmission_percent', 'Peak transmission', '#4263eb'),
-             ('resolving_power', 'Peak resolving power', '#ef6684'))
+    specs = (('beamline_flux', 'Peak sample flux', paint.CYAN),
+             ('transmission_percent', 'Peak transmission', paint.BLUE),
+             ('resolving_power', 'Peak resolving power', paint.RED))
     for field, label, color in specs:
         data = _field_matrix(bundle, field)
         valid = np.isfinite(data)
@@ -10280,7 +10317,7 @@ def dashboard_summary(bundle):
     value = 100.0 * count / total if total else None
     cards.append(dict(label='Exact trace coverage so far' if partial else 'Exact trace coverage', value=value,
                       display=f'{value:.1f}' if value is not None else '—', unit='%',
-                      detail=f'{count:,} / {total:,} available map cells', color='#d99321'))
+                      detail=f'{count:,} / {total:,} available map cells', color=paint.AMBER))
     return cards
 
 
@@ -10288,8 +10325,8 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
                             x_scale='linear',y_scale='log',shared_spots=False,show_trace_points=True):
     """Six plots with independent energy, c and metric/colour scales.
 
-    ``y_scale`` controls the vertical axis of each panel, and ``scale`` controls
-    the map colors.
+    In mixed views ``y_scale`` controls c and the source curve. The value
+    scale controls map colours or all ordinates in an energy-only overview.
     """
     energies, c_values = _plot_grid(bundle)
     section = cross_section(bundle, c_values[0] if c_value is None else c_value)
@@ -10314,7 +10351,8 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
     energy_only = _energy_only_result(bundle)
     for index,(field, ax) in enumerate(zip(SCAN_OVERVIEW_FIELDS, axes.ravel())):
         curve = field=='source_flux' or energy_only
-        metric_scale = y_scale if curve else scale
+        field = _overview_field(bundle,field)
+        metric_scale = y_scale if curve and not energy_only else scale
         panel_scale,limits=_spot_display_range(bundle,field,metric_scale,shared_spots)
         if curve:
             cax=color_axes.get(divmod(index,2))
@@ -10444,11 +10482,11 @@ def _create_transmission_c_figure(bundle, section_key, samples, figure, scale, c
         ax.plot(c[segment],plotted[segment],'o-',color=FIELD_SPECS['transmission_percent']['color'],
                 linewidth=1.35,markersize=4.,label='Traced transmission')
     if peak>0.:
-        ax.axhline(.5*peak,color='#687b8f',linewidth=.85,linestyle=':',label='Half maximum')
-        ax.plot(peak_c,peak,marker='o',ms=5.5,color='#26374b',zorder=4,label='Peak')
+        ax.axhline(.5*peak,color=paint.MUTED,linewidth=.85,linestyle=':',label='Half maximum')
+        ax.plot(peak_c,peak,marker='o',ms=5.5,color=paint.INK,zorder=4,label='Peak')
     for edge,label in ((lower,'Lower half-maximum crossing'),(upper,'Upper half-maximum crossing')):
         if math.isfinite(edge):
-            ax.axvline(edge,color='#26374b',linewidth=1.1,linestyle='--',label=label)
+            ax.axvline(edge,color=paint.INK,linewidth=1.1,linestyle='--',label=label)
     _set_coordinate_scale(ax,local_c,c_scale,'x')
     _set_energy_limits(ax,local_c,pad_fraction=.04)
     ax.xaxis.set_major_locator(_CParameterLocator(local_c,7))
@@ -10490,7 +10528,7 @@ def _bragg_unavailable_note(bundle):
     return f'Unavailable energies left blank · {unavailable}' if unavailable else ''
 
 
-def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points):
+def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points, scale='linear'):
     if not _on_bragg_result(bundle):
         raise ValueError('This result has no On Bragg trajectory.')
     energies, _ = _plot_grid(bundle)
@@ -10498,7 +10536,7 @@ def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points):
     c_values = np.asarray(curve['c'], dtype=float)
     fig = _prepare_performance_figure(figure, (11.7, 8.4), False)
     ax = fig.add_subplot(111)
-    (line,) = ax.plot(energies, c_values, color='#16766e', linewidth=1.8,
+    (line,) = ax.plot(energies, c_values, color=paint.CYAN, linewidth=1.8,
                       marker='o' if show_trace_points or np.count_nonzero(np.isfinite(c_values)) == 1 else None,
                       markersize=3.0, label='Joint mirror and grating setting')
     harmonics = np.asarray(bundle['harmonic'])
@@ -10507,10 +10545,11 @@ def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points):
     count = int(outside.sum())
     if show_trace_points and count:
         (markers,) = ax.plot(energies[outside], c_values[outside], linestyle='none', marker='D', markersize=4.5,
-                             markerfacecolor='#f4bf57', markeredgecolor='#875410', markeredgewidth=.8,
+                             markerfacecolor='#f4bf57', markeredgecolor=paint.AMBER, markeredgewidth=.8,
                              zorder=5, label='Joint optimum outside the common half-power band')
         markers._workbench_csv_harmonic = harmonics[outside]
     _set_coordinate_scale(ax, energies, x_scale, 'x')
+    _set_numeric_scale(ax, c_values, scale)
     _set_energy_limits(ax, energies, pad_fraction=.025)
     ax.set(xlabel='Photon energy [eV]',ylabel='c = cos β / cos α')
     ax.set_gid('bragg_c')
@@ -10529,7 +10568,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
     """Create a performance map, energy-curve overview, single curve, or legacy 3D figure."""
     kind = str(kind).lower()
     if kind == 'bragg':
-        return _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points)
+        return _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points, scale)
     if kind == 'c_section':
         return _create_transmission_c_figure(bundle,c_section,c_samples,figure,scale,y_scale)
     if kind == 'dashboard':
@@ -10585,6 +10624,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
         fields = SCAN_OVERVIEW_FIELDS if live_overview else PLOT_ORDER
         if state is not None:fig.subplots_adjust(left=.08,right=.97,top=.80,bottom=.12,hspace=1.,wspace=.65)
         for ax, field in zip(axes.ravel(), fields):
+            field = _overview_field(bundle,field)
             panel_scale,limits=_spot_display_range(bundle,field,scale,shared_spots)
             _curve_panel(ax,bundle,section,field,panel_scale,live_scale_state=state,x_scale=x_scale,limits=limits,
                          show_trace_points=show_trace_points)
@@ -10622,8 +10662,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
             order = f" · order +{component_maps['grating_order']}" if grating else ''
             title = f"{FIELD_SPECS[metric]['label']}" + (f' · {optic}' if optic else '') + f'\n{name}{order}'
         else:
-            quantity = ('Central-cone source flux' if _central_cone_source_field(bundle,metric)
-                        else FIELD_SPECS[metric]['label'])
+            quantity = FIELD_SPECS[metric]['label']
             title=f"{quantity}\n{_figure_note(bundle)}"
         if state is not None:
             # The map's data rectangle is intentionally offset left to reserve
@@ -10673,7 +10712,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
         elif _stored_bragg_reconstruction(bundle,metric):
             map_note = ('Archived SURVEY reconstruction · exact traces and modeled cells · '
                         'harmonic switches shown at branch boundaries')
-        elif focus.get('base_energy_columns') and metric!='source_flux':
+        elif focus.get('base_energy_columns') and metric not in ('source_flux','central_cone_flux'):
             map_note = (f"ML SURVEY · {len(focus['base_energy_columns'])} traced base energy columns "
                         '· interpolation within each harmonic · locally traced Bragg flanks')
             if metric=='transmission_percent' and focus.get('wing_target_points'):
@@ -10683,11 +10722,11 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
             if math.isfinite(error):
                 map_note += (f"\nBase raster check · {validation['count']} independent traces "
                              f"· 90th-percentile difference ×{10.**error:.2g}")
-        elif focus.get('budget_limited') and metric!='source_flux':
+        elif focus.get('budget_limited') and metric not in ('source_flux','central_cone_flux'):
             map_note = 'Budgeted ML SURVEY · exact samples and interpolation between traced flanks · unsupported areas blank'
             if metric=='transmission_percent' and focus.get('wing_target_points'):
                 map_note += f" · Flank grid {focus['wing_exact_points']}/{focus['wing_target_points']} traced"
-        elif focus.get('bragg_offsets_c') and focus.get('exact_band_width_points') and metric!='source_flux':
+        elif focus.get('bragg_offsets_c') and focus.get('exact_band_width_points') and metric not in ('source_flux','central_cone_flux'):
             map_note = ('Map display · interpolated between traced Bragg flanks · wide gaps in c left blank'
                         + (' · Power (0.5) colour normalization' if _metric_scale_name(scale)=='power' else ''))
             if metric=='transmission_percent':
@@ -10711,21 +10750,26 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
     ee, cc = np.meshgrid(energies, c_values)
     power=_metric_scale_name(scale)=='power'
     z = np.log10(values) if use_log else _metric_power_forward(values,norm.vmin) if power else values
-    mappable = ScalarMappable(norm=norm, cmap='turbo')
+    mappable = ScalarMappable(norm=norm, cmap=map_cmap())
     harmonic = np.asarray(bundle.get('harmonic', np.zeros(len(energies))), dtype=int)
     for segment, _harmonic in _segments_by_harmonic(energies, harmonic):
         segment_z = z[:, segment]
         if not np.any(np.isfinite(segment_z)):
             continue
         if len(segment) > 1 and len(c_values) > 1:
-            colors = __import__('matplotlib').colormaps['turbo'](norm(np.ma.masked_invalid(values[:, segment])))
-            ax.plot_surface(ee[:, segment], cc[:, segment], np.ma.masked_invalid(segment_z), facecolors=colors,
-                            rcount=min(len(c_values), 100), ccount=min(len(segment), 200),
-                            linewidth=0, antialiased=True, shade=False)
+            surface = ax.plot_surface(ee[:, segment], cc[:, segment], np.ma.masked_invalid(segment_z),
+                                      cmap=map_cmap(), norm=norm, rcount=min(len(c_values), 100),
+                                      ccount=min(len(segment), 200), linewidth=0, antialiased=True, shade=False)
+            # Convert displayed heights back to the physical units of the colour bar.
+            heights = surface.get_array()
+            if use_log:
+                surface.set_array(10.**heights)
+            elif power:
+                surface.set_array(_metric_power_inverse(heights, norm.vmin))
         else:
             selected = np.isfinite(segment_z)
             ax.scatter(ee[:, segment][selected], cc[:, segment][selected], segment_z[selected],
-                       c=values[:, segment][selected], cmap='turbo', norm=norm)
+                       c=values[:, segment][selected], cmap=map_cmap(), norm=norm)
     exact = np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool) & np.isfinite(z)
     point_label=_map_point_label(bundle)
     if show_trace_points and point_label and np.any(exact):
@@ -10884,10 +10928,10 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
     finite=np.isfinite(displayed)
     if np.any(finite):
         if spec.get('categorical'):
-            cmap=ListedColormap(('#94a3b8','#ef6684','#eda72e','#00a99f','#4263eb'))
+            cmap=ListedColormap(('#94a3b8',paint.RED,'#eda72e',paint.CYAN,paint.BLUE))
             norm=BoundaryNorm(np.arange(-.5,5.5,1.),5)
         else:
-            cmap='viridis'
+            cmap=map_cmap()
             if state is not None:
                 key='statistics.'+metric
                 proxy=dict(bundle,fields={key:displayed})
@@ -10900,7 +10944,7 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
                 np.ma.masked_invalid(displayed),shading='flat',cmap=cmap,norm=norm,
                 antialiased=False,edgecolors='none',rasterized=True)
             artist._workbench_csv_harmonic = np.broadcast_to(harmonics,displayed.shape).ravel()
-            axis.scatter(ee[finite],cc[finite],s=9,facecolors='none',edgecolors='#10233f',linewidths=.5)
+            axis.scatter(ee[finite],cc[finite],s=9,facecolors='none',edgecolors=paint.INK,linewidths=.5)
         else:
             artist=axis.scatter(ee[finite],cc[finite],c=displayed[finite],s=40,marker='s',cmap=cmap,norm=norm)
             artist._workbench_csv_harmonic = np.broadcast_to(harmonics,displayed.shape)[finite]
@@ -12058,13 +12102,13 @@ def _layout_draw_guide(axis,layout,transverse,scope,*,metric_faces=None):
             vertices = _layout_metric_envelope(segment,transverse,scope,metric_faces)
             if vertices is None:
                 continue
-            band = _LayoutPolygon(vertices,closed=True,facecolor='#b4dce9',edgecolor='#2987b8',
+            band = _LayoutPolygon(vertices,closed=True,facecolor='#b4dce9',edgecolor=paint.BLUE,
                                   alpha=.75,linewidth=.7,zorder=1.4)
             band.set_gid('metric-beam-envelope-'+segment['from']+'-'+segment['to'])
             axis.add_patch(band)
         if any((patch.get_gid() or '').startswith('metric-beam-envelope-') for patch in axis.patches):
             axis.text(.01,.025,'RMS guide · true width',transform=axis.transAxes,ha='left',va='bottom',
-                      fontsize=6,color='#397b99',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+                      fontsize=6,color=paint.BLUE,bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
         return
     """A continuous-domain fan guide, with optical width changes preserved."""
     profiles=[]
@@ -12097,7 +12141,7 @@ def _layout_draw_guide(axis,layout,transverse,scope,*,metric_faces=None):
         height=profile['sigma_mm']*gain
         axis.fill_between(xx,yy-height,yy+height,color='#40b9d7',alpha=.18,zorder=1.3)
         for sign in (-1.,1.):
-            line,=axis.plot(xx,yy+sign*height,color='#2987b8',alpha=.70,linewidth=.8,zorder=1.4)
+            line,=axis.plot(xx,yy+sign*height,color=paint.BLUE,alpha=.70,linewidth=.8,zorder=1.4)
             line.set_gid('beam-guide-'+profile['state'])
     guide=layout.get('beam_guide',{})
     label=f'Fan width ×{gain:.3g}'
@@ -12106,8 +12150,8 @@ def _layout_draw_guide(axis,layout,transverse,scope,*,metric_faces=None):
         angle=p['angle_sigma_rad'][transverse]*1000.
         label=f'Dipole · σ = {angle:.3g} mrad at {p["energy_ev"]:g} eV · Width ×{gain:.3g}'
     axis.text(.01,.025,label,transform=axis.transAxes,
-              ha='left',va='bottom',fontsize=6,color='#397b99',
-              bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+              ha='left',va='bottom',fontsize=6,color=paint.BLUE,
+              bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
 
 
 def _layout_density_data(raw):
@@ -12202,12 +12246,11 @@ def _layout_prepare_traced_data(traced_data, *, show_faint_tails=False):
     positive_peaks = [peak for peak in positive_peaks if peak > 0.]
     if positive_peaks:
         from matplotlib.colors import LogNorm
-        from matplotlib import colormaps
         maximum = max(positive_peaks)
         # Keep a common absolute scale, including the weakest stored drift.
         minimum = min(maximum*1.e-5, min(positive_peaks)*.1)
         prepared['_density_norm'] = LogNorm(minimum,maximum)
-        cmap = colormaps['turbo']
+        cmap = map_cmap()
         transparent = (0.,0.,0.,0.)
         prepared['_density_cmap'] = cmap.with_extremes(
             bad=transparent, under=cmap(0.) if show_faint_tails else transparent)
@@ -12373,8 +12416,8 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
     compact_canvas=bool(getattr(axis.figure,'_beamline_compact_layout',False))
     if not profiles:
         axis.text(.5,.84,'No valid traced envelope in this range',ha='center',
-                  transform=axis.transAxes,fontsize=7,color='#a15c13',
-                  bbox=dict(fc='white',ec='none',alpha=.90,pad=2))
+                  transform=axis.transAxes,fontsize=7,color=paint.AMBER,
+                  bbox=dict(fc=paint.PANEL,ec='none',alpha=.90,pad=2))
         return
     maximum=max(float(np.max(profile['sigma_mm'])) for profile in profiles)
     span=axis.get_ylim()[1]-axis.get_ylim()[0]
@@ -12396,11 +12439,11 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         if surface is not None:
             band.set_clip_path(surface)
         for sign in (-1.,1.):
-            line,=axis.plot(xx,yy+sign*half,color='#217aa9',alpha=.25 if density_drawn else .85,linewidth=.65,zorder=1.5)
+            line,=axis.plot(xx,yy+sign*half,color=paint.BLUE,alpha=.25 if density_drawn else .85,linewidth=.65,zorder=1.5)
             line.set_gid(f'traced-rms-boundary-{index}')
             if surface is not None:
                 line.set_clip_path(surface)
-        line,=axis.plot(xx,yy,color='#f8fafc' if density_drawn else '#e15385',
+        line,=axis.plot(xx,yy,color='#f8fafc' if density_drawn else paint.PINK,
                        alpha=.4 if density_drawn else 1.,linewidth=.5 if density_drawn else 1.15,zorder=3.4)
         line.set_gid(f'traced-centroid-{index}')
         if surface is not None:
@@ -12411,7 +12454,7 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
         for waist in _layout_trace_waists(segment,transverse,scope):
             point=waist['point_mm']
             marker,=axis.plot([point[2]/1000.],[point[transverse]],marker='D',
-                             markersize=4.,color='#0d7f96',markeredgecolor='white',
+                             markersize=4.,color=paint.CYAN,markeredgecolor='white',
                              markeredgewidth=.45,linestyle='none',zorder=7)
             marker.set_gid(f'traced-waist-{index}')
             minima.append(dict(waist,segment=segment,waist=True))
@@ -12428,26 +12471,26 @@ def _layout_draw_traced(axis,traced_data,transverse,scope,show_legend=True,show_
     detail='\n'.join(_layout_textwrap.wrap(detail,width=wrap))
     if not compact_canvas:
         summary=axis.text(.01,.095,detail,transform=axis.transAxes,ha='left',va='bottom',
-                  fontsize=6,color='#3f5e77',bbox=dict(fc='white',ec='none',alpha=.88,pad=1))
+                  fontsize=6,color=paint.MUTED,bbox=dict(fc=paint.PANEL,ec='none',alpha=.88,pad=1))
         summary.set_gid('traced-profile-summary')
     band_label = 'Intensity' if coloured else '±2σ envelope'
     scale_label = f'width ×{gain:.3g}' if gain > 1. else 'physical width'
     width_label=axis.text(.01,.025, f'{band_label} · {scale_label}',
-              transform=axis.transAxes,ha='left',va='bottom',fontsize=6,color='#217aa9',
-              bbox=dict(fc='white',ec='none',alpha=.88,pad=1))
+              transform=axis.transAxes,ha='left',va='bottom',fontsize=6,color=paint.BLUE,
+              bbox=dict(fc=paint.PANEL,ec='none',alpha=.88,pad=1))
     width_label.set_gid('traced-width-gain')
     axis._layout_trace_width_label=width_label
     axis._layout_trace_width_gain=gain
     labels=('Reference','Centroid','±2σ') if compact_canvas else ('Reference axis','Traced centroid','±2 RMS width')
     handles=[_LayoutLine([],[],color='#78909f',linestyle='--',linewidth=.9,label=labels[0]),
-             _LayoutLine([],[],color='#e15385',linewidth=1.2,label=labels[1]),
+             _LayoutLine([],[],color=paint.PINK,linewidth=1.2,label=labels[1]),
              _LayoutLine([],[],color='#3297c5',linewidth=5,alpha=.40,label=labels[2])]
     if not show_reference:handles=handles[1:]
     columns=(3 if width_points>=130. else 2 if width_points>=95. else 1) if compact_canvas else (
              3 if width_points>=310. else 2 if width_points>=230. else 1)
     if show_legend and not coloured:
         axis.legend(handles=handles,loc='upper left',ncol=columns,fontsize=6.,framealpha=.90,
-                    edgecolor='#dbe5ef',handlelength=1.7,columnspacing=1.1,borderpad=.35)
+                    edgecolor=paint.GRID,handlelength=1.7,columnspacing=1.1,borderpad=.35)
 
 
 class _LayoutSlitSymbol(_LayoutLine):
@@ -12493,19 +12536,19 @@ def _layout_draw_optic_symbol(axis,component,transverse,color,*,outline_only=Fal
 
 def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,traced_data=None,*,
                             contact_optic=None,magnify_widths=False):
-    colors={'source':'#8b5cf6','mirror':'#4263eb','grating':'#a855b5','crystal':'#b86b18','foil':'#a68a64','slit':'#d99321','aperture':'#64748b','unknown':'#c02626'}
-    axis.set_title(title,loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
-    axis.set_facecolor('#fbfdff')
-    axis.grid(True,color='#dbe5ef',linewidth=.65)
-    for spine in axis.spines.values():spine.set_color('#bccbdd')
-    axis.tick_params(labelsize=7,colors='#52657c',pad=2)
+    colors={'source':paint.PURPLE,'mirror':paint.BLUE,'grating':paint.PINK,'crystal':paint.AMBER,'foil':'#a68a64','slit':paint.AMBER,'aperture':paint.MUTED,'unknown':paint.RED}
+    axis.set_title(title,loc='left',fontsize=10,fontweight='bold',color=paint.INK,pad=8)
+    axis.set_facecolor(paint.PANEL)
+    axis.grid(True,color=paint.GRID,linewidth=.65)
+    for spine in axis.spines.values():spine.set_color(paint.EDGE)
+    axis.tick_params(labelsize=7,colors=paint.MUTED,pad=2)
     show_reference=traced_data is None or any(s.get('basis')!='exported outgoing ray moments' for s in layout['segments'])
     ys=[]
     for segment in layout['segments']:
         xx,yy=_layout_projection([segment['start_mm'],segment['end_mm']],transverse)
         if show_reference:
-            axis.plot(xx,yy,color=('#78909f' if traced_data is not None else '#00a99f')
-                      if segment.get('transmitted',True) else '#bd5969',
+            axis.plot(xx,yy,color=('#78909f' if traced_data is not None else paint.CYAN)
+                      if segment.get('transmitted',True) else paint.RED,
                       linestyle='-' if traced_data is None and segment.get('transmitted',True) else '--',
                       linewidth=.9 if traced_data is not None else 1.65,zorder=3)
         # Include clipped beam values when setting the transverse scale.
@@ -12578,10 +12621,10 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
             corners = np.asarray([center+x+y, center+x-y, center-x+y, center-x-y])
             edges = corners[[np.argmin(corners[:,transverse]),np.argmax(corners[:,transverse])]]
             marks, = axis.plot(edges[:,2]/1000.,edges[:,transverse], marker='_', linestyle='none',
-                               color='#ad660c', markersize=8, markeredgewidth=1.6,zorder=6)
+                               color=paint.AMBER, markersize=8, markeredgewidth=1.6,zorder=6)
             marks.set_gid('projected-opening-edges')
-    axis.set_xlabel('World Z [m]',fontsize=8,color='#52657c',labelpad=3)
-    axis.set_ylabel('Vertical Y [mm]' if transverse==1 else 'Horizontal X [mm]',fontsize=8,color='#52657c',labelpad=3)
+    axis.set_xlabel('World Z [m]',fontsize=8,color=paint.MUTED,labelpad=3)
+    axis.set_ylabel('Vertical Y [mm]' if transverse==1 else 'Horizontal X [mm]',fontsize=8,color=paint.MUTED,labelpad=3)
     previous_x=None;row=0
     for c,hit in visible:
         x,y=hit[2]/1000,hit[transverse]
@@ -12591,13 +12634,13 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
         text=c['name'] if detail else str(c['index'])
         contact = c['name'] in metric_faces
         marker, = axis.plot([x],[y],marker='o',markersize=3.7 if contact else 3.3,
-                           color=colors[c['kind']],markerfacecolor='white' if contact else colors[c['kind']],zorder=6)
+                           color=colors[c['kind']],markerfacecolor=paint.PANEL if contact else colors[c['kind']],zorder=6)
         if contact:
             marker.set_gid('metric-reflection-point-'+c['name'])
         right_align=detail and x>scope[0]+(scope[1]-scope[0])*.55
         axis.annotate(text,xy=(x,y),xytext=(-4 if right_align else 4,12+row*11),textcoords='offset points',
-            fontsize=7 if not detail else 7.5,color='#10233f',ha='right' if right_align else 'left',va='bottom',
-            bbox=dict(boxstyle='round,pad=.12',fc='white',ec='none',alpha=.88),
+            fontsize=7 if not detail else 7.5,color=paint.INK,ha='right' if right_align else 'left',va='bottom',
+            bbox=dict(boxstyle='round,pad=.12',fc=paint.PANEL,ec='none',alpha=.88),
             arrowprops=dict(arrowstyle='-',color='#8fa1b6',lw=.6),zorder=9,annotation_clip=True)
     # Metric aspect distortion is deliberate and stated numerically. It is not
     # a geometric change: all plotted endpoints remain in physical coordinates.
@@ -12610,7 +12653,7 @@ def _layout_draw_projection(axis,layout,transverse,scope,title,detail=False,trac
         width_label.set_text(f'{width_label.get_text()} · transverse ×{amplification:.1f}')
     else:
         axis.text(.99,.025,f'Transverse scale ×{amplification:.1f}',transform=axis.transAxes,
-                  ha='right',va='bottom',fontsize=6.5,color='#64748b',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+                  ha='right',va='bottom',fontsize=6.5,color=paint.MUTED,bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
 
 
 def _layout_align_pgm_top_view(axis,layout,scope,faces):
@@ -12648,9 +12691,9 @@ def _layout_align_pgm_top_view(axis,layout,scope,faces):
     ymin,ymax = float(across_mm.min()),float(across_mm.max())
     span = max(ymax-ymin,.1)
     axis.set_ylim(ymin-.23*span,ymax+.33*span)
-    axis.set_title('Top view · PGM coordinates',loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
-    axis.set_xlabel(f'Along PGM from {reference["name"]} [m]',fontsize=8,color='#52657c')
-    axis.set_ylabel('Across PGM [mm]',fontsize=8,color='#52657c')
+    axis.set_title('Top view · PGM coordinates',loc='left',fontsize=10,fontweight='bold',color=paint.INK,pad=8)
+    axis.set_xlabel(f'Along PGM from {reference["name"]} [m]',fontsize=8,color=paint.MUTED)
+    axis.set_ylabel('Across PGM [mm]',fontsize=8,color=paint.MUTED)
     for annotation in axis.texts:
         if annotation.get_text().startswith('Transverse scale ×'):
             box=axis.get_position()
@@ -12699,73 +12742,73 @@ def _layout_draw_element_face(axis,optic,*,transmission=None):
     width,height = dimensions.get(width_key),dimensions.get(other_key)
     readout = 'Clear opening' if aperture else 'Active surface'
     axis.set_title(f'{optic["name"]} · {readout}',loc='left',
-                   fontsize=10,fontweight='bold',color='#10233f',pad=8)
+                   fontsize=10,fontweight='bold',color=paint.INK,pad=8)
     if width is None or height is None:
         axis.set_axis_off()
         axis.text(.5,.53,'Local dimensions unavailable',transform=axis.transAxes,
-                  ha='center',va='center',color='#52657c')
+                  ha='center',va='center',color=paint.MUTED)
         return
     outline_supported = optic.get('opening_supported' if aperture else 'outline_supported',True)
-    surface = _LayoutRectangle((-width/2.,-height/2.),width,height,facecolor='#e5eef5',
-                               edgecolor='#416888',linestyle='-' if outline_supported else '--')
+    surface = _LayoutRectangle((-width/2.,-height/2.),width,height,facecolor=paint.HOVER,
+                               edgecolor=paint.BLUE,linestyle='-' if outline_supported else '--')
     surface.set_gid('local-optic-extent')
     axis.add_patch(surface)
     hit = optic.get('local_hit_mm')
     yy = 2 if reflecting else 1
     if hit is not None:
-        marker, = axis.plot(hit[0],hit[yy],marker='o',ms=4,color='#008b82',zorder=4)
+        marker, = axis.plot(hit[0],hit[yy],marker='o',ms=4,color=paint.CYAN,zorder=4)
         marker.set_gid('local-optic-hit')
     axis.set_xlim(-max(width*.65,.05,abs(hit[0])*1.15 if hit else 0.),
                    max(width*.65,.05,abs(hit[0])*1.15 if hit else 0.))
     axis.set_ylim(-max(height*.65,.02,abs(hit[yy])*1.15 if hit else 0.),
                    max(height*.65,.02,abs(hit[yy])*1.15 if hit else 0.))
-    axis.set_xlabel('Local X [mm]',fontsize=8,color='#52657c',labelpad=3)
-    axis.set_ylabel('Local Z [mm]' if reflecting else 'Local Y [mm]',fontsize=8,color='#52657c',labelpad=3)
-    axis.tick_params(labelsize=7,colors='#52657c',pad=2)
-    axis.grid(True,color='#dbe5ef',lw=.6)
+    axis.set_xlabel('Local X [mm]',fontsize=8,color=paint.MUTED,labelpad=3)
+    axis.set_ylabel('Local Z [mm]' if reflecting else 'Local Y [mm]',fontsize=8,color=paint.MUTED,labelpad=3)
+    axis.tick_params(labelsize=7,colors=paint.MUTED,pad=2)
+    axis.grid(True,color=paint.GRID,lw=.6)
     label = f'{width:g} × {height:g} mm'
     if not outline_supported:
         label += ' · bounding extents'
     axis.text(.98,.04,label,transform=axis.transAxes,ha='right',va='bottom',
-              fontsize=6.5,color='#52657c',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+              fontsize=6.5,color=paint.MUTED,bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
     if transmission is not None:
         axis.text(.02,.97,f'{transmission:.1f}% of incident photon flux transmitted',
-                  transform=axis.transAxes,ha='left',va='top',fontsize=7,color='#173e54',
-                  bbox=dict(fc='white',ec='none',alpha=.9,pad=2))
+                  transform=axis.transAxes,ha='left',va='top',fontsize=7,color=paint.INK,
+                  bbox=dict(fc=paint.PANEL,ec='none',alpha=.9,pad=2))
 
 
 def _layout_draw_slit(axis,layout):
     name=layout['reference'].get('exit_slit_name')
     slit=next((c for c in layout['components'] if c['name']==name and c['kind']=='slit'),None)
-    axis.set_title('Exit slit · clear opening',loc='left',fontsize=10,fontweight='bold',color='#10233f',pad=8)
+    axis.set_title('Exit slit · clear opening',loc='left',fontsize=10,fontweight='bold',color=paint.INK,pad=8)
     if slit is None:
         mono_index=max((c.get('index',0) for c in layout['components']
                         if c['kind'] in ('grating','crystal')),default=0)
         available=any(c['kind']=='slit' and c.get('index',0)>mono_index for c in layout['components'])
         text='No exit slit selected' if available else 'No exit slit defined\n(optional)'
-        axis.axis('off');axis.text(.5,.5,text,ha='center',va='center',transform=axis.transAxes,color='#64748b');return
+        axis.axis('off');axis.text(.5,.5,text,ha='center',va='center',transform=axis.transAxes,color=paint.MUTED);return
     d=slit['dimensions'];width=d.get('opening_width_mm');height=d.get('opening_height_mm')
     if not slit.get('opening_supported',True):
-        axis.set_title('Exit slit · opening extents only',loc='left',fontsize=10,fontweight='bold',color='#a15c13',pad=8)
+        axis.set_title('Exit slit · opening extents only',loc='left',fontsize=10,fontweight='bold',color=paint.AMBER,pad=8)
     if width is None or height is None:
-        axis.axis('off');axis.text(.5,.5,'Opening dimensions unavailable',ha='center',va='center',transform=axis.transAxes,color='#64748b');return
+        axis.axis('off');axis.text(.5,.5,'Opening dimensions unavailable',ha='center',va='center',transform=axis.transAxes,color=paint.MUTED);return
     w=max(width,.1);h=max(height,.02)
     axis.set_xlim(-w*.6,w*.6);axis.set_ylim(-h*2,h*2)
-    axis.axhspan(height/2,h*2,color='#f2cd80',alpha=.85)
-    axis.axhspan(-h*2,-height/2,color='#f2cd80',alpha=.85)
-    axis.axvspan(-w*.6,-width/2,color='#f2cd80',alpha=.85)
-    axis.axvspan(width/2,w*.6,color='#f2cd80',alpha=.85)
-    axis.add_patch(_LayoutRectangle((-width/2,-height/2),width,height,facecolor='white',edgecolor='#ba8017',linewidth=1.3))
-    axis.axvline(0,color='#00a99f',lw=.8,alpha=.4);axis.axhline(0,color='#00a99f',lw=.8,alpha=.4)
-    axis.text(.04,.97,slit['name'],transform=axis.transAxes,va='top',fontsize=8,color='#10233f')
+    axis.axhspan(height/2,h*2,color=paint.SELECTED,alpha=.85)
+    axis.axhspan(-h*2,-height/2,color=paint.SELECTED,alpha=.85)
+    axis.axvspan(-w*.6,-width/2,color=paint.SELECTED,alpha=.85)
+    axis.axvspan(width/2,w*.6,color=paint.SELECTED,alpha=.85)
+    axis.add_patch(_LayoutRectangle((-width/2,-height/2),width,height,facecolor=paint.PANEL,edgecolor=paint.AMBER,linewidth=1.3))
+    axis.axvline(0,color=paint.CYAN,lw=.8,alpha=.4);axis.axhline(0,color=paint.CYAN,lw=.8,alpha=.4)
+    axis.text(.04,.97,slit['name'],transform=axis.transAxes,va='top',fontsize=8,color=paint.INK)
     label=f'{height:g} mm = {height*1000:g} µm' if height else 'Closed · nominal axis blocked'
-    axis.annotate('',xy=(w*.35,height/2),xytext=(w*.35,-height/2),arrowprops=dict(arrowstyle='<->',color='#10233f',lw=.9))
-    axis.text(.5,.03,label,transform=axis.transAxes,ha='center',fontsize=7,color='#10233f',bbox=dict(fc='white',ec='none',alpha=.85,pad=2))
-    axis.set_xlabel('Local horizontal X [mm]',fontsize=8,color='#52657c',labelpad=3)
-    axis.set_ylabel('Local vertical Y [mm]',fontsize=8,color='#52657c',labelpad=3)
-    axis.tick_params(labelsize=7,colors='#52657c',pad=2);axis.grid(True,color='#dbe5ef',lw=.6,alpha=.7)
-    for spine in axis.spines.values():spine.set_color('#bccbdd')
-    axis.text(.99,.88,'Separate X / Y scales',transform=axis.transAxes,ha='right',fontsize=6.5,color='#64748b')
+    axis.annotate('',xy=(w*.35,height/2),xytext=(w*.35,-height/2),arrowprops=dict(arrowstyle='<->',color=paint.INK,lw=.9))
+    axis.text(.5,.03,label,transform=axis.transAxes,ha='center',fontsize=7,color=paint.INK,bbox=dict(fc=paint.PANEL,ec='none',alpha=.85,pad=2))
+    axis.set_xlabel('Local horizontal X [mm]',fontsize=8,color=paint.MUTED,labelpad=3)
+    axis.set_ylabel('Local vertical Y [mm]',fontsize=8,color=paint.MUTED,labelpad=3)
+    axis.tick_params(labelsize=7,colors=paint.MUTED,pad=2);axis.grid(True,color=paint.GRID,lw=.6,alpha=.7)
+    for spine in axis.spines.values():spine.set_color(paint.EDGE)
+    axis.text(.99,.88,'Separate X / Y scales',transform=axis.transAxes,ha='right',fontsize=6.5,color=paint.MUTED)
 
 
 def _layout_component_key_lines(layout):
@@ -12794,7 +12837,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
                           detail_element=None,magnify_widths=False,show_faint_tails=False):
     """Side/top metric projections, PGM/DCM detail, and the exit-slit gap."""
     figure=Figure(figsize=(10.8,7.8),dpi=100) if figure is None else figure
-    figure.clear();figure.set_facecolor('#f4f8fc')
+    figure.clear();figure.set_facecolor(paint.PANEL)
     summary=layout.get('summary',{});reference=layout.get('reference',{})
     trace = (_layout_prepare_traced_data(traced_data, show_faint_tails=show_faint_tails)
              if traced_data is not None else None)
@@ -12812,7 +12855,7 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
     compact=bool(getattr(figure,'_beamline_compact_requested',False)) or height_px<540.
     figure._beamline_compact_layout=compact
     figure.suptitle(f'{summary.get("filename","Beamline")} · Side / top layout',
-                   fontsize=9.5 if compact else 10.5,fontweight='bold',color='#10233f',y=1.-(6. if compact else 8.)/height_px)
+                   fontsize=9.5 if compact else 10.5,fontweight='bold',color=paint.INK,y=1.-(6. if compact else 8.)/height_px)
     caption=reference.get('caption','RML reference geometry')
     if trace is not None:
         tracer='Internal' if trace.get('engine')=='internal' else 'RayUI'
@@ -12825,9 +12868,9 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
             except (KeyError,ValueError,TypeError,OverflowError):pass
         caption=' · '.join(details)
     figure.text(.37 if intensity else .5,1.-(30. if compact else 34.)/height_px,caption,ha='center',va='top',
-                fontsize=6.6 if compact else 7.7,color='#52657c')
+                fontsize=6.6 if compact else 7.7,color=paint.MUTED)
     if not layout.get('components') or layout.get('range_hints_m',{}).get('full') is None:
-        axis=figure.add_subplot(111);axis.axis('off');axis.text(.5,.5,'World positions and orientations are required for this view.\nNo beamline geometry is inferred from element names.',ha='center',va='center',transform=axis.transAxes,color='#64748b');return figure
+        axis=figure.add_subplot(111);axis.axis('off');axis.text(.5,.5,'World positions and orientations are required for this view.\nNo beamline geometry is inferred from element names.',ha='center',va='center',transform=axis.transAxes,color=paint.MUTED);return figure
     footer_font=6.3 if width_px<900 else 7.
     footer_width=max(55,int(width_px*.90/(footer_font*figure.dpi/72*.54)))
     notices=(trace.get('notes',[]) if trace is not None else [])+sorted(
@@ -12926,21 +12969,21 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
                 low=premirror['hit_mm'][1];high=grating['hit_mm'][1]
                 z=detail[1]-(detail[1]-detail[0])*.085
                 pgm.annotate('',xy=(z,high),xytext=(z,low),
-                    arrowprops=dict(arrowstyle='<->',color='#52657c',lw=.8))
+                    arrowprops=dict(arrowstyle='<->',color=paint.MUTED,lw=.8))
                 pgm.text(z-(detail[1]-detail[0])*.025,(low+high)/2,
                     f'ΔY {high-low:.4g} mm',ha='right',va='center',rotation=90,
-                    fontsize=7,color='#52657c',bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+                    fontsize=7,color=paint.MUTED,bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
         elif mono_type=='DCM' and len(crystal_pair)==2:
             low,high=[(c.get('hit_mm') or c['position_mm'])[detail_transverse] for c in crystal_pair]
             z=detail[1]-(detail[1]-detail[0])*.085
             pgm.annotate('',xy=(z,high),xytext=(z,low),
-                arrowprops=dict(arrowstyle='<->',color='#52657c',lw=.8))
+                arrowprops=dict(arrowstyle='<->',color=paint.MUTED,lw=.8))
             pgm.text(z-(detail[1]-detail[0])*.025,(low+high)/2,
                 f'Δ{"Y" if detail_transverse else "X"} {high-low:.4g} mm',
-                ha='right',va='center',rotation=90,fontsize=7,color='#52657c',
-                bbox=dict(fc='white',ec='none',alpha=.8,pad=1))
+                ha='right',va='center',rotation=90,fontsize=7,color=paint.MUTED,
+                bbox=dict(fc=paint.PANEL,ec='none',alpha=.8,pad=1))
     else:
-        pgm.axis('off');pgm.text(.5,.5,'No PGM / DCM identified in this RML',ha='center',va='center',transform=pgm.transAxes,color='#64748b')
+        pgm.axis('off');pgm.text(.5,.5,'No PGM / DCM identified in this RML',ha='center',va='center',transform=pgm.transAxes,color=paint.MUTED)
     if detail_element is None:
         _layout_draw_slit(slit,layout)
     else:
@@ -12949,12 +12992,12 @@ def build_sideview_figure(layout,figure=None,longitudinal_range=None,traced_data
         _layout_draw_element_face(slit,detail_element,transmission=transmission)
     if key is not None:
         key.axis('off')
-        key.text(0,1.05,'Component key · physical active dimensions · preceding beam distance Δs',fontsize=7.3 if width_px<900 else 8,color='#10233f',weight='bold',transform=key.transAxes)
+        key.text(0,1.05,'Component key · physical active dimensions · preceding beam distance Δs',fontsize=7.3 if width_px<900 else 8,color=paint.INK,weight='bold',transform=key.transAxes)
         rows=max(1,math.ceil(len(key_lines)/2))
         for index,line in enumerate(key_lines):
             column=index//rows;row=index%rows
-            key.text(column*.51, .86-row*.86/max(rows,1),line,fontsize=6.3 if width_px<900 else 7,color='#52657c',transform=key.transAxes)
-    figure.text(.075,.014,'\n'.join(footer_lines),fontsize=footer_font,color='#64748b',ha='left',va='bottom',linespacing=1.18)
+            key.text(column*.51, .86-row*.86/max(rows,1),line,fontsize=6.3 if width_px<900 else 7,color=paint.MUTED,transform=key.transAxes)
+    figure.text(.075,.014,'\n'.join(footer_lines),fontsize=footer_font,color=paint.MUTED,ha='left',va='bottom',linespacing=1.18)
     if intensity:
         from matplotlib.cm import ScalarMappable
         cax=figure.add_axes((.77,1.-25./height_px,.19,5./height_px))
@@ -13665,6 +13708,9 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                             ray.point_context=dict(energy_eV=energy,cff=cff)
                             phase_started=time.perf_counter()
                             ray.load(aliased)
+                            if Path(prepared)==original:
+                                for setting in controls['parameter_settings']:
+                                    ray.setparam_numeric_if_needed(aliases[setting['element']],setting['parameter'],setting['value'])
                             binary=ray.supports_raw_tables(source)
                             bytes_per_ray=160 if binary else 320*max(1,2*len(document['components'])-1)
                             if _trace_shutil.disk_usage(directory).free<rays*bytes_per_ray+64*1024**2:
@@ -13686,7 +13732,13 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                         if math.isfinite(flux) and flux>=0:candidates.append((flux,int(harmonic)))
                                 if not candidates:
                                     raise ValueError('Requested SideView energy lies outside the configured source harmonics.')
-                                source_flux,chosen_harmonic=max(candidates,key=lambda item:(item[0],-item[1]))
+                                samples={h:{energy:flux} for flux,h in candidates}
+                                ranking=_native_cone_references(document,cfg['harmonics'],samples,[energy])
+                                selected,_=select_highest_flux_jobs([energy],sorted(ranking,reverse=True),ranking)
+                                if not selected:
+                                    raise ValueError('No common reachable undulator harmonic at this energy.')
+                                chosen_harmonic=selected[0].harmonic
+                                source_flux=samples[chosen_harmonic][energy]
                                 ray.setparam_numeric_if_needed(source,'undulatorHarmonic',chosen_harmonic)
                                 ray.setparam_numeric_if_needed(source,'photonEnergyAtNthHarmonic',energy)
                                 ray.point_context['harmonic']=chosen_harmonic
@@ -13869,7 +13921,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
             seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
-                output_path=str(output_path),source_selection=('Maximum exact RAY source flux among configured harmonics at this energy'
+                output_path=str(output_path),source_selection=(_CONE_SELECTION
                     if chosen_harmonic is not None else 'RML source at the requested photon energy'),
                 geometry='RAY configured snapshot; SX700 raw origins independently registered from matching rays'))
         _notify('stage',stage='SideView complete',message=(
@@ -15593,11 +15645,11 @@ def _source_diagnostic_rml(path,current_mA=None,*,common_band=False):
     if count is None:count=ET.SubElement(objects[0],'param',{'id':'numberRays'})
     count.text='1'
     if common_band:
-        for key, value in [('energySpreadType', '0'), ('energySpreadUnit', '1'), ('energySpread', '0.1')]:
+        for key, value in _NATIVE_SOURCE_BAND.items():
             param = objects[0].find(f"./param[@id='{key}']")
             if param is None:
                 raise ValueError(f'Cannot set the shared source band. Missing {key}.')
-            param.text = value
+            param.text = str(value)
     if current_mA is not None:
         current=objects[0].find("./param[@id='ringCurrent']")
         if current is None:current=ET.SubElement(objects[0],'param',{'id':'ringCurrent','unit':'mA','enabled':'T'})
@@ -15680,7 +15732,7 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
         _notify('stage',stage='Source RAY setup',message='Load the RML source without beamline optics')
         if compare:
             _require_comparison_gap(document, cfg)
-        with _source_diagnostic_rml(original,current_mA,common_band=compare and kind=='undulator') as prepared,_traced_alias_input(prepared) as (aliased,aliases),\
+        with _source_diagnostic_rml(original,current_mA,common_band=kind=='undulator') as prepared,_traced_alias_input(prepared) as (aliased,aliases),\
              tempfile.TemporaryDirectory(prefix='beamline_source_') as td:
             td=Path(td);source=aliases[document['source']['name']]
             with RayBackgroundClient(RAY_BACKGROUND_EXE,worker_id='Source',role='Source footprint') as ray:
@@ -15725,13 +15777,15 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
                  (kind=='dipole' and distance<=source_parameters['radius_m']*source_parameters['fan_rad']/2.))
         metadata=dict(application=SCRIPT_VERSION,kind=kind,energy_ev=energy,requested_energy_ev=requested_energy,harmonic=harmonic,
             number_rays=rays,exported_rays=total,positive_rays=len(phase),source_flux=flux,
+            source_band='0.1% full width' if kind=='undulator' else 'RML source band',
             distance_m=distance,angular_view=angular,coordinate_unit='mrad' if angular else 'mm',
             current_mA=source_parameters.get('current_A')*1000. if source_parameters.get('current_A') is not None else None,
             energy_range_ev=limits,rml_document=document,native_document=native,
             rml_sha256=document['rml_sha256'],source_name=description['name'],source_type=description['type'],
             ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),
             seconds=time.perf_counter()-started,model='Native RAY source emission; geometric free projection in source-local coordinates.',
-            intensity_unit='ph/s/mm² (RAY source normalization and RML bandwidth)',
+            intensity_unit=('ph/s/mm² (RayUI, 0.1% BW)' if kind=='undulator' else
+                            'ph/s/mm² (RAY source normalization and RML bandwidth)'),
             phase_columns=['x0_mm','y0_mm','dx_dz','dy_dz','S0'])
         _notify('stage',stage='Source complete',message=f'Source ready: {len(phase):,} positive-S0 rays; distance changes need no RAY trace')
         return dict(phase=phase,metadata=metadata)
@@ -15842,13 +15896,13 @@ def create_source_phase_figure(result,distance_m=0.,scale='log',aspect='auto',an
     values=np.ma.masked_less_equal(footprint['density'],0.)
     from matplotlib.colors import LogNorm,Normalize
     peak=float(np.max(footprint['density']));norm=LogNorm(max(peak*1.e-5,1.e-300),max(peak,1.e-299)) if scale=='log' else Normalize(0.,peak or 1.)
-    image=ax.pcolormesh(footprint['x_edges_mm'],footprint['y_edges_mm'],values,norm=norm,cmap='turbo',shading='flat',rasterized=True)
+    image=ax.pcolormesh(footprint['x_edges_mm'],footprint['y_edges_mm'],values,norm=norm,cmap=map_cmap(),shading='flat',rasterized=True)
     coordinate_unit='mrad' if angular else 'mm'
     ax.set(xlabel=f'Source-local horizontal X [{coordinate_unit}]',ylabel=f'Source-local vertical Y [{coordinate_unit}]')
     ax.set_aspect(aspect,adjustable='box');ax.grid(False)
     xc=(footprint['x_edges_mm'][:-1]+footprint['x_edges_mm'][1:])/2
     yc=(footprint['y_edges_mm'][:-1]+footprint['y_edges_mm'][1:])/2
-    hor.plot(xc,footprint['x_profile'],color='#4263eb');ver.plot(footprint['y_profile'],yc,color='#00a99f')
+    hor.plot(xc,footprint['x_profile'],color=paint.BLUE);ver.plot(footprint['y_profile'],yc,color=paint.CYAN)
     hor.tick_params(labelbottom=False);ver.tick_params(labelleft=False)
     hor.set_ylabel('ph/s/mm',fontsize=8);ver.set_xlabel('ph/s/mm',fontsize=8)
     for axis in (ax,hor,ver):axis.tick_params(labelsize=8)
@@ -15899,8 +15953,8 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
         for ax,coords,detail_profile,ray_coords,ray_profile,title in (
                 (axes[0],x,detailed_x,ray_x,footprint['x_profile'],'Horizontal marginal'),
                 (axes[1],y,detailed_y,ray_y,footprint['y_profile'],'Vertical marginal')):
-            ax.plot(coords,detail_profile,color='#087c71',linewidth=1.7,label='Detailed radiation')
-            ax.plot(ray_coords,ray_profile,color='#c27612',linewidth=1.2,label='RayUI Gaussian · weighted histogram')
+            ax.plot(coords,detail_profile,color=paint.CYAN,linewidth=1.7,label='Detailed radiation')
+            ax.plot(ray_coords,ray_profile,color=paint.AMBER,linewidth=1.2,label='RayUI Gaussian · weighted histogram')
             ax.set(title=title,xlabel=f'{"X" if ax is axes[0] else "Y"} [{coordinate_unit}]',
                    ylabel=f'Photon flux per {coordinate_unit} [ph/s/{coordinate_unit}]')
             if scale=='log':ax.set_yscale('log')
@@ -15919,9 +15973,9 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
         x=np.asarray(detailed['x'],dtype=float);y=np.asarray(detailed['y'],dtype=float)
         # Zero bins use the low end of the shared colormap, never transparent white.
         dimage=axes[0].pcolormesh(x,y,np.maximum(np.asarray(detailed['density'],dtype=float),0.),
-            shading='auto',cmap='viridis',norm=norm,rasterized=True)
+            shading='auto',cmap=map_cmap(),norm=norm,rasterized=True)
         rimage=axes[1].pcolormesh(footprint['x_edges_mm'],footprint['y_edges_mm'],
-            np.maximum(np.asarray(footprint['density'],dtype=float),0.),shading='flat',cmap='viridis',norm=norm,rasterized=True)
+            np.maximum(np.asarray(footprint['density'],dtype=float),0.),shading='flat',cmap=map_cmap(),norm=norm,rasterized=True)
         detailed_flux=float(dmd.get('window_flux',_sr_integrate_map(detailed['density'],x,y)))
         titles=(f'Detailed radiation · {detailed_flux:.4g} ph/s',
                 f'RayUI Gaussian · {footprint["window_flux"]:.4g} ph/s · {rayui["metadata"].get("positive_rays",len(rayui["phase"])):,} rays')
@@ -15930,6 +15984,7 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
             ax.set_aspect(aspect)
             # Coordinates outside a source-specific mesh are zero-flux bins,
             # coloured exactly like zeros inside either map.
+            ax._workbench_zero_background = True
             ax.set_facecolor(dimage.cmap(dimage.norm(dimage.norm.vmin)))
             if scale=='log':ax.set_xscale('linear');ax.set_yscale('linear')
         _source_map_hover_formatter(axes[0],x,y,detailed['density'],coordinate_unit,dmd.get('density_unit','ph/s'))
@@ -15957,7 +16012,7 @@ def create_source_comparison_figure(result,distance_m=10.,view='2D comparison',s
 def _gap_tuning_figure(result):
     md = result['metadata']
     data = md.get('gap_tuning')
-    fig = Figure(figsize=(10., 6.), dpi=100, facecolor='white')
+    fig = Figure(figsize=(10., 6.), dpi=100, facecolor=paint.PANEL)
     if data and 'markers' not in data:
         selected = data['selected']
         data = harmonic_operating_point(md['parameters'], md['energy_ev'], md['harmonic'],
@@ -15976,16 +16031,16 @@ def _gap_tuning_figure(result):
     resonance = data['resonance_ev']
     x = np.asarray(data['energy_ev'])
     y = np.asarray(data['relative_intensity']) * 100.
-    ax.plot(x, y, color='#253f58', lw=2.4)
+    ax.plot(x, y, color=paint.INK, lw=2.4)
     if data['k'] == 0.:
         ax.text(.5, .47, 'Zero-field limit · no undulator emission', transform=ax.transAxes,
-                ha='center', color='#485f73', backgroundcolor='white')
-    colors = {PEAK:'#146957', BLUE_50:'#7747a6'}
+                ha='center', color=paint.MUTED, backgroundcolor=paint.PANEL)
+    colors = {PEAK:paint.GREEN, BLUE_50:paint.PURPLE}
     names = {PEAK:'Peak', BLUE_50:'50% · blue flank', REMOVED_BLUE_80:'Saved monochromator'}
     plotted = (PEAK, BLUE_50) if chosen in (PEAK, ON_AXIS, BLUE_50) else (PEAK, BLUE_50, chosen)
     for mode in plotted:
         position, fraction = markers[mode]
-        color = colors.get(mode, '#a35f19')
+        color = colors.get(mode, paint.AMBER)
         label = f'{names.get(mode, mode)}  ·  {position:.2f} eV  ({position - peak:+.2f} eV)'
         if mode == CUSTOM:
             label += f'  ·  {fraction:.0%}'
@@ -15996,13 +16051,13 @@ def _gap_tuning_figure(result):
     resonance_label = f'On-axis resonance  ·  {resonance:.2f} eV  ({resonance - peak:+.2f} eV)'
     if chosen == ON_AXIS and not data['limited']:
         resonance_label += '  ·  active'
-    ax.axvline(resonance, color='#566172', lw=2.2 if chosen == ON_AXIS else 1.6, ls=':', label=resonance_label)
+    ax.axvline(resonance, color=paint.MUTED, lw=2.2 if chosen == ON_AXIS else 1.6, ls=':', label=resonance_label)
     if data['limited']:
-        ax.axvline(mono, color='#a35f19', lw=2., label='Actual monochromator · K limit')
+        ax.axvline(mono, color=paint.AMBER, lw=2., label='Actual monochromator · K limit')
     exit_peak = data.get('exit_flux_peak')
     if exit_peak:
         exit_energy = exit_peak['energy_ev']
-        ax.axvline(exit_energy, color='#b64c39', lw=2., ls='-.',
+        ax.axvline(exit_energy, color=paint.RED, lw=2., ls='-.',
                    label=f'Exit-slit flux peak  ·  ≈{exit_energy:.1f} eV  ({exit_energy - peak:+.1f} eV)')
     half_width = markers[BLUE_50][0] - peak
     left = min(mono, resonance, exit_peak['energy_ev'] if exit_peak else peak, peak - 3.8 * half_width)
@@ -16010,7 +16065,7 @@ def _gap_tuning_figure(result):
     padding = .065 * (right - left)
     ax.set(xlabel='Photon energy [eV]', ylabel='On-axis intensity [% of peak]',
            xlim=(left - padding, right + padding), ylim=(0., 108.))
-    ax.grid(axis='y', color='#d7e1e9')
+    ax.grid(axis='y', color=paint.GRID)
     ax.legend(loc='upper center', bbox_to_anchor=(.5, -.21), ncols=2, frameon=False, fontsize=9)
     fig.suptitle(f'{md["source_name"]} · H{data["harmonic"]} · fixed K = {data["k"]:.5f}', fontsize=14)
     subtitle = f'Monochromator {mono:g} eV · {chosen}'
@@ -16021,10 +16076,10 @@ def _gap_tuning_figure(result):
             subtitle += f" · c = {exit_peak['c_factor']:g}"
         if exit_peak.get('gap_mm') is not None:
             subtitle += f" · exit slit {1000. * exit_peak['gap_mm']:g} µm"
-    ax.set_title(subtitle, fontsize=10, color='#485f73', loc='left')
+    ax.set_title(subtitle, fontsize=10, color=paint.MUTED, loc='left')
     if exit_peak and (opening := exit_peak.get('front_aperture')):
         fig.text(.12, .035, f"Entrance aperture {opening['width_mm']:g} × {opening['height_mm']:g} mm² · "
-                 "Exit flux model uses the 0.1% source band", color='#485f73', fontsize=9)
+                 "Exit flux model uses the 0.1% source band", color=paint.MUTED, fontsize=9)
     return fig
 
 
@@ -16041,7 +16096,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
     elif quantity=='Spectral power':z=result['density']*md['energy_ev']*_SR_E;unit=md['power_density_unit']+'/0.1% BW';name='Spectral power density'
     else:z=result['density'];unit=md['density_unit'];name='Photon density'
     from matplotlib.colors import Normalize,LogNorm
-    fig=Figure(figsize=(16.,8.) if include_table else (11.,7.),dpi=100,facecolor='white')
+    fig=Figure(figsize=(16.,8.) if include_table else (11.,7.),dpi=100,facecolor=paint.PANEL)
     right=.66 if include_table else .91
     grid=fig.add_gridspec(1,2 if view in ('2D / 3D','Central cuts') else 1,left=.065 if include_table else (.115 if view=='Accepted spectrum' else .09),
         right=right,top=.84,bottom=.17,wspace=.38)
@@ -16051,7 +16106,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         image=fig.add_subplot(grid[0,0]);surface=fig.add_subplot(grid[0,1],projection='3d');axes=[image,surface]
         maxval=float(np.max(z));positive=max(maxval,1.e-100)
         norm=LogNorm(positive*1.e-6,positive) if scale=='log' and maxval>0 else Normalize(0.,positive)
-        mesh=image.pcolormesh(x,y,z,norm=norm,cmap='viridis',shading='auto',rasterized=True)
+        mesh=image.pcolormesh(x,y,z,norm=norm,cmap=map_cmap(),shading='auto',rasterized=True)
         bar=fig.colorbar(mesh,ax=image,pad=.025,fraction=.045);bar.set_label(unit,fontsize=9);bar.ax.tick_params(labelsize=9)
         image.set(title='2D '+name.lower(),xlabel=f'x [{coord}]',ylabel=f'y [{coord}]');image.set_aspect(aspect);image.grid(False)
         stride_x=max(1,int(math.ceil((len(x)-1)/80.)));stride_y=max(1,int(math.ceil((len(y)-1)/80.)))
@@ -16059,19 +16114,19 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         iy=np.unique(np.r_[np.arange(0,len(y),stride_y),len(y)//2,len(y)-1])
         XX,YY=np.meshgrid(x[ix],y[iy]);ZZ=z[np.ix_(iy,ix)]
         exponent=int(math.floor(math.log10(maxval))) if maxval>0 else 0;exponent=exponent if exponent>=4 or exponent<=-3 else 0
-        from matplotlib import colormaps
-        surface.plot_surface(XX,YY,ZZ/(10.**exponent),facecolors=colormaps['viridis'](norm(ZZ)),shade=False,
+        faces = surface.plot_surface(XX,YY,ZZ/(10.**exponent),cmap=map_cmap(),norm=norm,shade=False,
             linewidth=0.,antialiased=True,rcount=len(iy),ccount=len(ix),rasterized=True)
+        faces.set_array(faces.get_array() * 10.**exponent)
         surface.set(title='3D '+name.lower(),xlabel=f'x [{coord}]',ylabel=f'y [{coord}]',zlabel=(f'10^{exponent} × ' if exponent else '')+unit)
         surface.view_init(elev=27,azim=-60);surface.zaxis.label.set_size(8);surface.zaxis.labelpad=12
     elif view=='Central cuts':
         hor=fig.add_subplot(grid[0,0]);ver=fig.add_subplot(grid[0,1]);axes=[hor,ver]
         for ax,coordinate,profile,label in ((hor,x,z[len(y)//2,:],'Horizontal central cut · y = 0'),(ver,y,z[:,len(x)//2],'Vertical central cut · x = 0')):
-            ax.plot(coordinate,profile,color='#187fbb',linewidth=1.5);f=_sr_profile_fwhm(coordinate,profile)
+            ax.plot(coordinate,profile,color=paint.BLUE,linewidth=1.5);f=_sr_profile_fwhm(coordinate,profile)
             if f:
-                ax.axhline(f['half'],color='#187fbb',linestyle='--',linewidth=1.)
-                ax.hlines(f['half'],f['left'],f['right'],color='#187fbb',linewidth=3.,label=f'Peak-lobe FWHM {f["width"]:.4g} {coord}')
-                ax.vlines((f['left'],f['right']),0.,f['half'],color='#187fbb',linestyle='--',linewidth=.9);ax.legend(fontsize=8)
+                ax.axhline(f['half'],color=paint.BLUE,linestyle='--',linewidth=1.)
+                ax.hlines(f['half'],f['left'],f['right'],color=paint.BLUE,linewidth=3.,label=f'Peak-lobe FWHM {f["width"]:.4g} {coord}')
+                ax.vlines((f['left'],f['right']),0.,f['half'],color=paint.BLUE,linestyle='--',linewidth=.9);ax.legend(fontsize=8)
             ax.set(title=label,xlabel=f'{"x" if ax is hor else "y"} [{coord}]',ylabel=unit);ax.grid(True,alpha=.2)
     elif view in ('On-axis spectrum','Accepted spectrum'):
         ax=fig.add_subplot(grid[0,0]);axes=[ax];energy=np.asarray(result['spectrum_energy']);flux=np.asarray(result['spectrum'])
@@ -16096,7 +16151,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
             lo, hi = _sr_accepted_window(p,md['half_angle_mrad']*.001) if accepted else _sr_harmonic_window(p)
             inside = (energy >= lo) & (energy <= hi)
             local_flux = flux[inside]
-            ax.plot(energy[inside], local_flux, color='#187fbb', linewidth=1.65)
+            ax.plot(energy[inside], local_flux, color=paint.BLUE, linewidth=1.65)
             peak = float(np.max(local_flux, initial=0.))
             ax.set(xlim=(lo, hi), ylim=(0., 1.08 * peak if peak > 0. else 1.))
             ax.ticklabel_format(axis='x', style='plain', useOffset=False)
@@ -16107,7 +16162,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         else:
             mask=(energy>0)&(flux>0)
             if mask.any():
-                ax.plot(energy[mask],flux[mask],color='#187fbb',linewidth=1.3)
+                ax.plot(energy[mask],flux[mask],color=paint.BLUE,linewidth=1.3)
                 ax.set_yscale('log')
                 if accepted:
                     from matplotlib.ticker import LogFormatterSciNotation, LogLocator, MaxNLocator, ScalarFormatter
@@ -16129,9 +16184,9 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
             ax.set_xscale('log')
         reference = p['harmonic'] * p['fundamental_ev'] if undulator else md['energy_ev']
         marker = f'On-axis energy · H{p["harmonic"]} = {reference:.8g} eV' if undulator else 'Selected energy'
-        ax.axvline(reference,color='#c27612',linestyle='--',linewidth=1.4,label=marker)
+        ax.axvline(reference,color=paint.AMBER,linestyle='--',linewidth=1.4,label=marker)
         if undulator and not math.isclose(reference, md['energy_ev'], abs_tol=1.e-7):
-            ax.axvline(md['energy_ev'], color='#127c75', lw=1.5, label=f"Monochromator {md['energy_ev']:g} eV")
+            ax.axvline(md['energy_ev'], color=paint.CYAN, lw=1.5, label=f"Monochromator {md['energy_ev']:g} eV")
         ax.set(title=label,xlabel='Photon energy [eV]',ylabel=flux_unit+('/A' if p['current_A'] is None else ''));ax.grid(True,which='both',alpha=.2);ax.legend(fontsize=9)
     elif view=='Flux vs energy':
         ax=fig.add_subplot(grid[0,0]);axes=[ax]
@@ -16147,7 +16202,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
                 style = (':' if draw_kim else '--') if harmonic % 2 == 0 else '-'
                 detailed_label = f'H{harmonic} · LW' if draw_kim else f'Harmonic {harmonic}'
                 (line,) = ax.loglog(en[mask],flux[mask],linewidth=1.6,
-                                    linestyle=style,label=detailed_label)
+                                    color=paint.harmonic_color(harmonic),linestyle=style,label=detailed_label)
                 line._workbench_csv_series = 'Detailed (LW)' if draw_kim else ''
                 line._workbench_csv_harmonic = harmonic
                 if mask.any():
@@ -16164,7 +16219,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
                         maximum = max(maximum, float(kim[visible].max()))
                 if harmonic==md['harmonic'] and mask.any():
                     value=float(np.interp(md['energy_ev'],en,flux))
-                    if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color='#1c4969',zorder=5,label='On-axis reference at selected energy')
+                    if value>0:ax.scatter([md['energy_ev']],[value],marker='x',s=65,color=paint.INK,zorder=5,label='On-axis reference at selected energy')
             if maximum>0:ax.set_ylim(maximum*1.e-4,maximum*1.4)
             if not curves:ax.text(.5,.5,'Recalculate the source to generate tuning curves.\nThe RML must define its first-harmonic minimum energy / K max.',ha='center',va='center',transform=ax.transAxes)
         ax.set(title=label,xlabel='Photon energy [eV]',ylabel='Photon flux [ph/s'+('/A' if p['current_A'] is None else '')+'/0.1% BW]')
@@ -16197,7 +16252,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
     if view=='On-axis spectrum' and p['kind']=='undulator' and spectrum_range=='Selected harmonic' and p['harmonic']%2==0:
         footer='Even harmonics cancel on axis at resonance in this ideal sinusoidal field. The curve includes the finite-length side lobes.'
     if view!='Accepted spectrum':
-        fig.text(.07,.045,footer,fontsize=8,color='#53657c',wrap=True)
+        fig.text(.07,.045,footer,fontsize=8,color=paint.MUTED,wrap=True)
     if include_table:
         rows=[r for r in source_physical_rows(md['rml_document'],result) if not r['parameter'].startswith(('Correlation ','RMS '))]
         table_ax=fig.add_axes((.715,.08,.27,.80));table_ax.axis('off');table_ax.set_title('Parameters / results',fontsize=11)
@@ -16205,8 +16260,8 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
         table=table_ax.table(cellText=values,colLabels=['Parameter','Value'],colWidths=[.57,.43],cellLoc='left',loc='center')
         table.auto_set_font_size(False);table.set_fontsize(6.5);table.scale(1.,1.08)
         for (row,col),cell in table.get_celld().items():
-            cell.set_edgecolor('#cad4df');cell.set_linewidth(.45)
-            if row==0:cell.set_facecolor('#e8eff8');cell.set_text_props(weight='bold')
+            cell.set_edgecolor(paint.GRID);cell.set_linewidth(.45)
+            if row==0:cell.set_facecolor(paint.FIELD);cell.set_text_props(weight='bold')
     return fig
 
 
@@ -16372,6 +16427,13 @@ def _front_aperture_controls(document, options):
 
 def _native_scan_controls(document, options):
     controls = resolve_pgm_controls(document, options)
+    if source_kind(document['source']['type']) == 'undulator':
+        # Include the band in the cache identity even for RML files already
+        # at 0.1%. Older scans stored a nominal flux alongside a native band.
+        for key, value in _NATIVE_SOURCE_BAND.items():
+            setting = dict(element=document['source']['name'],parameter=key,value=value)
+            controls['parameter_settings'].append(setting)
+            controls['cache_overrides'].append(setting)
     opening = _front_aperture_controls(document, options)
     if opening is None:
         return controls
@@ -16895,7 +16957,7 @@ def _heat_ml_operating_point(mirror, grating, energy, cancel, notify, *, allow_o
 
 
 def _heat_geometry(document, controls, energy, cff, dcm_retune, notes, cancel=lambda:None, notify=lambda *_:None,
-                   *, scan_ml=False, ml_tuning=None, allow_outside_half_power=False):
+                   *, scan_ml=False, ml_tuning=None, allow_outside_half_power=False, fixed_pgm=False):
     reference = build_beamline_layout(document, effective_controls=controls)
     original = document['components']
     geometry = []
@@ -16919,7 +16981,7 @@ def _heat_geometry(document, controls, energy, cff, dcm_retune, notes, cancel=la
     pair=_heat_ml_pair(document)
     pgm = geometry[pair[1]] if pair is not None else next((g for g in geometry if g['kind']=='grating' and
                 g['name']==controls['grating_name'] and 'cFactor' in g['parameters']),None)
-    if pgm is not None:
+    if pgm is not None and not fixed_pgm:
         pgm['density'] = controls['effective']['grating_line_density_l_mm']
         if not pgm['density'] or pgm['density'] <= 0.:
             raise ValueError('The PGM requires a positive groove density.')
@@ -17707,7 +17769,8 @@ def _heat_undulator_sample(p, u, energy_scale, setting_ev, cancel, design_order=
     return energy, slopes/energy_scale[:, None], watts, stokes, np.zeros((len(energy), 3))
 
 
-def _heat_dipole_sample(p, u, energy_scale, setting_ev, design_order=1, point_band=False):
+def _heat_dipole_sample(p, u, energy_scale, setting_ev, design_order=1, point_band=False,
+                        *, energy_interval=None):
     from scipy.special import gammaincinv, gamma as gamma_function, kv, stdtrit
     gamma = p['gamma']*energy_scale
     v = stdtrit(3., u[:, 2])*.7
@@ -17715,18 +17778,25 @@ def _heat_dipole_sample(p, u, energy_scale, setting_ev, design_order=1, point_ba
     theta_y = v/gamma
     vertical = (1.+v*v)**1.5
     critical = p['critical_energy_ev']*energy_scale**2
-    energy = critical*gammaincinv(4./3., u[:, 5])/vertical
-    target, target_pdf = _heat_target_energy(setting_ev, u, _HEAT_MAX_EV, dipole=True, design_order=design_order)
-    fraction = .30
-    energy = np.where(u[:, 3] < fraction, target, energy)
-    if point_band:
+    if energy_interval is not None:
+        # A stratum of the MonoDesign continuum. The proposal density is per
+        # eV, so each ray carries its share of the integral over this interval.
+        lower, upper = energy_interval
+        energy = lower + (upper-lower)*u[:, 5]
+        q_energy = 1./(upper-lower)
+    elif point_band:
         energy = setting_ev*(1.+.001*(u[:,5]-.5))
+        q_energy = 1./(.001*setting_ev)
+    else:
+        energy = critical*gammaincinv(4./3., u[:, 5])/vertical
+        target, target_pdf = _heat_target_energy(setting_ev, u, _HEAT_MAX_EV, dipole=True, design_order=design_order)
+        fraction = .30
+        energy = np.where(u[:, 3] < fraction, target, energy)
     ratio = energy/critical
     scaled = ratio*vertical
-    q_broad = scaled**(1./3.)*np.exp(-scaled)*vertical/(gamma_function(4./3.)*critical)
-    q_energy = (1.-fraction)*q_broad+fraction*target_pdf(energy)
-    if point_band:
-        q_energy = 1./(.001*setting_ev)
+    if energy_interval is None and not point_band:
+        q_broad = scaled**(1./3.)*np.exp(-scaled)*vertical/(gamma_function(4./3.)*critical)
+        q_energy = (1.-fraction)*q_broad+fraction*target_pdf(energy)
     q_vertical = 2./(math.pi*math.sqrt(3.)*.7*np.square(1.+(v/.7)**2/3.))
     ex = (1.+v*v)*kv(2./3., .5*scaled)
     ey = 1j*v*np.sqrt(1.+v*v)*kv(1./3., .5*scaled)
@@ -17835,7 +17905,9 @@ def _heat_source_blocks(document, geometry, options, cancel, notify, summary, *,
                     p, u, scale, setting, cancel, design_order, electron_angle, bool(requested),
                     options.get('_gap_proposal'), options.get('_gap_proposal_energy_ev'), orders=orders)
             else:
-                energy, slopes, watts, stokes, position = _heat_dipole_sample(p, u, scale, setting, design_order, bool(requested))
+                energy, slopes, watts, stokes, position = _heat_dipole_sample(
+                    p, u, scale, setting, design_order, bool(requested),
+                    energy_interval=options.get('dipole_interval'))
             position[:, :2] += offsets
             slopes += electron_angle
             watts *= electron_weight
@@ -17928,14 +18000,14 @@ def _harmonic_figure(md):
         rows.append(('Other', rest, False))
     for index, (label, amount, tuned) in enumerate(rows):
         percent = 100. * amount / total
-        ax.barh(index, percent, height=.56, color='#126956' if tuned else '#5776b8')
+        ax.barh(index, percent, height=.56, color=paint.CYAN if tuned else paint.BLUE)
         ax.text(percent+1.3, index, f'{percent:.2f}%  ·  {amount:.3g} ph/s', va='center', fontsize=9)
     ax.set_yticks(range(len(rows)), [label + ('  (tuned)' if tuned else '') for label, _, tuned in rows])
     ax.invert_yaxis()
     ax.set_xlim(0, 157)
     ax.set_xticks(range(0,101,20))
     ax.set_axisbelow(True)
-    ax.grid(axis='x', color='#dce6ec')
+    ax.grid(axis='x', color=paint.GRID)
     ax.spines[['top','right','left']].set_visible(False)
     ax.set_xlabel('Share of transmitted flux [%]  ·  nearest interference order (estimate)\n'
                   'Other includes orders below 0.05% and unassigned flux. All orders use the same photon band.')
@@ -20215,7 +20287,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
                             *, smooth_footprint=False, smooth_spectrum=False, footprint_colour='Intensity',
                             energy_scale='Auto (95% flux)'):
     """Footprint and spectrum are independently binned marginals of the same order and packet weights."""
-    from matplotlib.figure import Figure
+    from beamline_core.plot_theme import Figure
     fig = figure if figure is not None else Figure(figsize=(11.2, 4.4))
     fig.clear()
     fig.set_layout_engine('constrained')
@@ -20277,8 +20349,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
                 pad = max(1.,abs(lo))*1.e-6
                 lo, hi = lo-pad, hi+pad
             extend = ('both' if bottom<lo and top>hi else 'min' if bottom<lo else 'max' if top>hi else 'neither')
-            from matplotlib import colormaps
-            palette = colormaps['viridis'].with_extremes(under='#39346d',over='#d12f75')
+            palette = map_cmap()
             norm = LogNorm(lo,hi) if lo>0. and hi/lo>=20. else Normalize(lo,hi)
             if points is None:
                 mesh = axis.pcolormesh(x,y,colour,cmap=palette,norm=norm,shading='flat',rasterized=True)
@@ -20299,7 +20370,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
             x, y, grid, area = _broadband_spatial_grid(stream, grid, effective, raw_cells)
         density = np.ma.masked_less_equal(grid/area,0.)
         map_unit = 'ph/s/mm²' if key == 'ph' else 'W/mm²'
-        mesh = axis.pcolormesh(x,y,density,cmap='viridis' if key=='ph' else 'inferno',
+        mesh = axis.pcolormesh(x,y,density,cmap=map_cmap(),
                                vmin=0.,shading='flat',rasterized=True)
     spec_unit = 'ph/s/0.1% BW' if key == 'ph' else 'W/eV'
     if mesh is not None:
@@ -20360,7 +20431,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
     else:
         axis.set_xlim(x[0],x[-1])
         axis.set_ylim(y[0],y[-1])
-    axis.set_facecolor('#f1f4f7')
+    axis.set_facecolor(paint.FIELD)
     if stage['kind'] in _HEAT_REFLECTORS:
         axis.set(xlabel='Meridional [mm]   upstream → downstream', ylabel='Sagittal [mm]')
     else:
@@ -20396,9 +20467,9 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
             values *= .001*np.sqrt(edges[1:]*edges[:-1])
     if len(values) and high>low:
         if smooth_spectrum:
-            spectrum.plot(energy,values,color='#007783',linewidth=1.6)
+            spectrum.plot(energy,values,color=paint.CYAN,linewidth=1.6)
         else:
-            spectrum.stairs(values, edges, baseline=None, color='#007783', linewidth=1.35)
+            spectrum.stairs(values, edges, baseline=None, color=paint.CYAN, linewidth=1.35)
         positive = values[values > 0.]
         if len(positive) and log_spectrum:
             spectrum.set_yscale('log')
@@ -20416,7 +20487,7 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
             spectrum.set_xscale('log')
         if low <= reference <= high:
             label = f'Mono {result["energy_eV"]:g} eV' if reference == result['energy_eV'] else f'Order reference {reference:g} eV'
-            spectrum.axvline(reference, color='#ad670b', ls='--', linewidth=1., label=label)
+            spectrum.axvline(reference, color=paint.AMBER, ls='--', linewidth=1., label=label)
             spectrum.legend(loc='best', framealpha=.85, fontsize=8)
     else:
         spectrum.text(.5,.5,'Window outside the transport band', transform=spectrum.transAxes,ha='center')
@@ -20472,7 +20543,7 @@ def _heat_optic_patch(axis, item, bounds):
     # Older results carry the mechanical bounding box but no shape code.
     outline = item.get('optic_outline', {})
     xb, yb = bounds
-    style = dict(facecolor='#d3d6d9', edgecolor='#7b858d', linewidth=.95, zorder=1)
+    style = dict(facecolor=paint.HOVER, edgecolor='#7b858d', linewidth=.95, zorder=1)
     if outline.get('kind') == 'polygon':
         vertices = np.asarray(outline['vertices_mm'], dtype=float)
         if item['element']['kind'] in _HEAT_REFLECTORS:
@@ -20554,7 +20625,7 @@ def _heat_draw_3d(axis, grid, patch, flat, equal_axes, cmap, norm, peak):
         _, right = np.nonzero((codes >= 0) & (codes != padded[:, 2:]))
         x0, x1, y0, y1 = x[left], x[right+1], y[row], y[row+1]
         z = np.zeros((len(row), 4))
-        colors = cmap(codes[row, left])
+        levels = codes[row, left].astype(float) / (cmap.N - 1)
     else:
         # Heights are the displayed values at bin centres. Extend the outside
         # cells to their edges so even a one-cell-wide footprint has its width.
@@ -20574,7 +20645,7 @@ def _heat_draw_3d(axis, grid, patch, flat, equal_axes, cmap, norm, peak):
         row, col = np.nonzero((d[:-1,:-1]>0.) | (d[:-1,1:]>0.) | (d[1:,1:]>0.) | (d[1:,:-1]>0.))
         x0, x1, y0, y1 = x[col], x[col+1], y[row], y[row+1]
         z = np.column_stack((d[row,col], d[row,col+1], d[row+1,col+1], d[row+1,col]))
-        colors = mappable.to_rgba(z.mean(axis=1))
+        levels = norm(z.mean(axis=1))
     faces = np.stack((np.column_stack((x0,x1,x1,x0)), np.column_stack((y0,y0,y1,y1)), z), axis=-1)
     if outline is not None and not isinstance(patch, Rectangle):
         # Clip edge faces to the same RML polygon/ellipse as the 2D heatmap.
@@ -20584,7 +20655,7 @@ def _heat_draw_3d(axis, grid, patch, flat, equal_axes, cmap, norm, peak):
             for a, b in zip(outline.vertices[:-1], outline.vertices[1:]):
                 nearby = (x1>=min(a[0],b[0])) & (x0<=max(a[0],b[0])) & (y1>=min(a[1],b[1])) & (y0<=max(a[1],b[1]))
                 inside[nearby] = False
-        clipped, edge_colors = list(faces[inside]), list(colors[inside])
+        clipped, edge_levels = list(faces[inside]), list(levels[inside])
         for i in np.flatnonzero(~inside):
             box = Bbox.from_extents(x0[i], y0[i], x1[i], y1[i])
             for xy in outline.clip_to_bbox(box).to_polygons():
@@ -20594,11 +20665,12 @@ def _heat_draw_3d(axis, grid, patch, flat, equal_axes, cmap, norm, peak):
                 v = np.clip((xy[:,1]-y0[i])/(y1[i]-y0[i]), 0., 1.)
                 height = (1.-v)*((1.-u)*z[i,0]+u*z[i,1]) + v*((1.-u)*z[i,3]+u*z[i,2])
                 clipped.append(np.column_stack((xy, height)))
-                edge_colors.append(colors[i])
-        faces, colors = clipped, edge_colors
+                edge_levels.append(levels[i])
+        faces, levels = clipped, edge_levels
     if len(faces):
-        surface = Poly3DCollection(faces, facecolors=colors, edgecolors='none', linewidths=0.,
+        surface = Poly3DCollection(faces, cmap=cmap, norm=Normalize(0., 1.), edgecolors='none', linewidths=0.,
                                    antialiaseds=False, rasterized=True, zorder=2)
+        surface.set_array(np.asarray(levels))
         surface.set_gid('heatload_surface')
         axis.add_collection3d(surface)
     return mappable
@@ -20608,20 +20680,19 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
                            extent='Full optic', resolution='Auto', equal_axes=False, figure=None,
                            colour_max=None, *, display_grid=None):
     """Draw the selected heatmap grid in local optic coordinates, in 2D or 3D."""
-    from matplotlib import colormaps
     from matplotlib.colors import LogNorm, Normalize
     figure = figure or Figure(figsize=(9.1,5.8), dpi=110, layout='constrained')
     figure.clear()
     figure.set_layout_engine('constrained')
-    figure.set_facecolor('#f3f6fb')
+    figure.set_facecolor(paint.PANEL)
     name = item['element']['name']
     title = _HEAT_QUANTITIES.get(quantity, 'Power density')
-    figure.suptitle(f'{name}  ·  {title}', color='#182942', weight='bold', fontsize=15)
+    figure.suptitle(f'{name}  ·  {title}', color=paint.INK, weight='bold', fontsize=15)
     if quantity not in item.get('watts', {}):
         axis = figure.add_subplot()
         axis.set_axis_off()
         axis.text(.5,.56,item.get('unavailable') or item.get('response_unavailable') or 'No map available.',
-                  wrap=True,ha='center',va='center',transform=axis.transAxes,color='#374d69')
+                  wrap=True,ha='center',va='center',transform=axis.transAxes,color=paint.INK)
         return figure
 
     grid = display_grid if display_grid is not None else _heatmap_grid(item, quantity, resolution)
@@ -20633,8 +20704,8 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
     is_3d = view in ('3D surface','3D height profile','3D footprint')
     axis = figure.add_subplot(projection='3d' if is_3d else None)
     axis.set_gid('heatload_map')
-    figure.supxlabel(text, fontsize=9, color='#506683')
-    axis.set_facecolor('white')
+    figure.supxlabel(text, fontsize=9, color=paint.MUTED)
+    axis.set_facecolor(paint.PANEL)
 
     labels, bounds = _heat_axes(item)
     for setter, mechanical, illuminated in zip((axis.set_xlim, axis.set_ylim), bounds, grid.footprint_bounds):
@@ -20643,7 +20714,7 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
         setter(lo-pad, hi+pad)
     patch = _heat_optic_patch(axis, item, bounds)
 
-    cmap = colormaps['inferno'].copy()
+    cmap = map_cmap()
     cmap.set_bad((0.,0.,0.,0.))
     maximum = float(colour_max) if colour_max is not None and colour_max > 0. else peak or 1.
     norm = LogNorm(vmin=maximum*1.e-5, vmax=maximum) if scale=='Log' and peak>0. else Normalize(0.,maximum)
@@ -20660,9 +20731,9 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
             axis.axvline(0., color='#7c8f9e', lw=.6, alpha=.6, ls='--', zorder=3)
         if axis.get_ylim()[0] < 0. < axis.get_ylim()[1]:
             axis.axhline(0., color='#7c8f9e', lw=.6, alpha=.6, ls='--', zorder=3)
-        axis.tick_params(colors='#4a5e78', labelsize=9)
+        axis.tick_params(colors=paint.MUTED, labelsize=9)
         for spine in axis.spines.values():
-            spine.set_color('#c3cfdb')
+            spine.set_color(paint.EDGE)
 
         def cursor(x_value, y_value):
             position = f'{x_value:+.5g}, {y_value:+.5g} mm'
@@ -20675,20 +20746,20 @@ def create_heatload_figure(result, item, quantity, scale='Linear', view='Heatmap
             return position
 
         axis.format_coord = cursor
-    axis.set_xlabel(labels[0], color='#394d66', labelpad=8)
-    axis.set_ylabel(labels[1], color='#394d66', labelpad=8)
+    axis.set_xlabel(labels[0], color=paint.MUTED, labelpad=8)
+    axis.set_ylabel(labels[1], color=paint.MUTED, labelpad=8)
     if peak > 0.:
         color = figure.colorbar(artist, ax=axis, fraction=.051, pad=.03, shrink=.88,
                                 extend='max' if peak>maximum else 'neither')
         if is_3d:
             axis.set_anchor('C')
         color.ax.set_gid('colorbar_heatload')
-        color.set_label('W/mm²', color='#394d66')
-        color.outline.set_edgecolor('#c3cfdb')
+        color.set_label('W/mm²', color=paint.MUTED)
+        color.outline.set_edgecolor(paint.EDGE)
     else:
         write_text = axis.text2D if is_3d else axis.text
         write_text(.5,.52,'No sampled power for this quantity',transform=axis.transAxes,
-                  ha='center',va='center',color='#4a5e78',fontsize=11)
+                  ha='center',va='center',color=paint.MUTED,fontsize=11)
     return figure
 
 
@@ -21614,7 +21685,7 @@ def trace_pgm_incident_profile(request, energy, c, cancel, notify):
     harmonic = None
     if source_kind(document['source']['type'])=='undulator':
         jobs,_ = _internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=c),[energy],cfg['harmonics'],
-                                               lambda _event:None,cancel=cancel)
+                                               lambda _event:None,cancel=cancel,central_cone=True)
         if not jobs:
             raise ValueError('No selected harmonic reaches the profile reference energy.')
         harmonic = jobs[0].harmonic
@@ -21665,6 +21736,7 @@ def trace_pgm_incident_profile(request, energy, c, cancel, notify):
                     rms_y_mm=float(np.sqrt(np.average(y*y,weights=weights))),number_of_rays=len(weights),
                     effective_rays=float(weights.sum()**2/np.dot(weights,weights)),
                     energy_eV=float(energy),c=float(c),harmonic=harmonic,premirror=element['name'],
+                    flux_ph_s=float(weights.sum()), source_operating_point=options['source_operating_point'],
                     rml=document['summary']['filename'],rml_sha256=document['rml_sha256'],aperture=aperture)
 
     result = _internal_transport(geometry,options,packets,match['index'],Path(cfg['output_dir'])/'rcwa_cache',
@@ -21733,11 +21805,11 @@ def capture_internal_sideview(config, energy_eV, c_factor, number_rays, output_p
     source_selection='Internal dipole spectrum in a 0.1% full energy band'
     if source_kind(document['source']['type'])=='undulator':
         jobs,_=_internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=cff),[energy],cfg['harmonics'],
-                                             emit,cancel=cancel)
+                                             emit,cancel=cancel,central_cone=True)
         if not jobs or jobs[0].source_flux<=0.:
             raise ValueError('No configured undulator harmonic reaches this Side view energy.')
         harmonic=jobs[0].harmonic
-        source_selection='Highest estimated internal source flux among configured harmonics in a 0.1% band'
+        source_selection=_CONE_SELECTION
     notes=['Centroids, RMS divergence and intensity use the photon-flux weights of the traced rays.',
            'Widths and densities are projected onto planes of common world Z. Each drift uses the outgoing population from the preceding optic.']
     geometry,options,packets=_internal_launch(document,cfg,energy,cff,harmonic,cancel,
@@ -21871,7 +21943,7 @@ def _native_point(document, cfg, energy, cff, harmonic, target, *, common_band=T
     # Both engines in a point comparison use the same 0.1% full source
     # window. Apply to a private RML before load, including selector fields.
     band = [dict(element=source,parameter=k,value=v) for k,v in
-            [('energySpreadType',0),('energySpreadUnit',1),('energySpread',.1)]]
+            _NATIVE_SOURCE_BAND.items()] if harmonic is None else []
     settings = [*controls['parameter_settings'], *(band if common_band else [])]
     with _prepared_trace_rml(original, 1, reflection, settings) as prepared:
         with _traced_alias_input(prepared) as (aliased, aliases), tempfile.TemporaryDirectory() as directory:
@@ -21914,7 +21986,7 @@ def _mark_experiment_point(ax,point,field,*,compact,log=False,on_map=False):
         ray = name==_SCAN_RAY
         marker, = ax.plot(point['energy'],point['cff'] if on_map else value,
             marker='o' if ray else '+',ms=10 if ray else 8,mew=1.6,mfc='none',
-            color='#c05119' if ray else '#087c71',linestyle='none',zorder=12,
+            color=paint.ORANGE if ray else paint.CYAN,linestyle='none',zorder=12,
             label=f"{'RayUI' if ray else 'Internal'}  {value:.4g}" + (f" ({point['optics_mode']})" if point.get('optics_mode') and not compact else ''))
         marker._workbench_csv_harmonic = point.get('harmonic')
         handles.append(marker)
@@ -21960,13 +22032,13 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
     from matplotlib.colors import PowerNorm
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MaxNLocator
-    fig.set_facecolor('#f3f7f6')
+    fig.set_facecolor(paint.PANEL)
     thermal = point['thermal']
     maps = point['footprint']
     xmin,xmax,ymin,ymax = maps['extent']
     names = list(point['metrics'])
     dots = maps.get('weighted_hits') if weighted else None
-    colors=('#166763','#ad4528')
+    colors=(paint.CYAN,paint.ORANGE)
     c = '' if point['cff'] is None else f"  ·  c = {point['cff']:g}"
     h = '' if point.get('harmonic') is None else f"  ·  H{point['harmonic']}"
     details = f"{point['target']}  ·  {point['energy']:g} eV{c}{h}  ·  {mode} optics"
@@ -21977,14 +22049,14 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
     if compact:
         trace_y, summary_y, plot_top = .83,.72,.61
         fig.text(.055,.96,'Heatload comparison  ·  '+details,
-                 color='#12353b',fontsize=8,weight='bold',va='top')
+                 color=paint.INK,fontsize=8,weight='bold',va='top')
     else:
         details_y = min(.895,.96-18./height_pt)
         trace_y = min(.846,details_y-12./height_pt)
         summary_y = min(.794,trace_y-12./height_pt)
         plot_top = min(.77,summary_y-11./height_pt)
-        fig.text(.055,.96,'Heatload comparison',color='#12353b',fontsize=15,weight='bold',va='top')
-        fig.text(.055,details_y,details,fontsize=9,color='#4c6568',va='top')
+        fig.text(.055,.96,'Heatload comparison',color=paint.INK,fontsize=15,weight='bold',va='top')
+        fig.text(.055,details_y,details,fontsize=9,color=paint.MUTED,va='top')
     band = point['band']
     if dots:
         band = 'Broadband · photon weight by dot size'
@@ -22003,7 +22075,7 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
                 scores = np.logaddexp(0.,np.log(values)-math.log(reference))
             return 2.+22.*scores/np.logaddexp(0.,math.log(upper)-math.log(reference))
 
-    fig.text(.945,.96,band,fontsize=7 if compact else 8,color='#4c6568',ha='right',va='top')
+    fig.text(.945,.96,band,fontsize=7 if compact else 8,color=paint.MUTED,ha='right',va='top')
     maximum=max(float(np.max(array)) for array in maps['density'].values())
     norm=PowerNorm(.65,vmin=0.,vmax=maximum if maximum>0 else 1.)
     footprint_left = min(.11,max(.065,52./(72.*fig.get_figwidth())))
@@ -22016,7 +22088,7 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
         fig.text(left+.095,trace_y,name,ha='center',va='top',fontsize=8 if compact else 9,
                  color=color,weight='bold')
         fig.text(left+.095,summary_y,_thermal_footprint_summary(point,name),
-                 ha='center',va='top',fontsize=7 if compact else 8,color='#324e51')
+                 ha='center',va='top',fontsize=7 if compact else 8,color=paint.MUTED)
         if dots:
             x,y,w = positions[name].T
             markers=axis.scatter(x,y,s=areas(w),color=color,alpha=.52,linewidths=0,rasterized=True,label=name)
@@ -22025,11 +22097,11 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
         else:
             density=np.asarray(maps['density'][name])
             image=axis.imshow(np.ma.masked_less_equal(density,0),origin='lower',extent=maps['extent'],
-                              aspect='equal',cmap='viridis',norm=norm,interpolation='nearest')
+                              aspect='equal',cmap=map_cmap(),norm=norm,interpolation='nearest')
         metrics=point['metrics'][name]
         center=[metrics[k]/1000. for k in ('centroid_x_um','centroid_y_um')]
         if all(map(math.isfinite,center)):
-            marker,=axis.plot(*center,marker='+',ms=9,mew=1.5,color='#da6337')
+            marker,=axis.plot(*center,marker='+',ms=9,mew=1.5,color=paint.ORANGE)
             marker._workbench_csv_series=f'{name} spot center'
         axis.set_xlabel('Local X [mm]',fontsize=8)
         if i==0:
@@ -22043,7 +22115,7 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
     if dots:
         if len(positive) and not compact:
             references = np.unique([reference,upper])
-            handles = [Line2D([],[],marker='o',linestyle='none',color='#435f62',
+            handles = [Line2D([],[],marker='o',linestyle='none',color=paint.MUTED,
                        markersize=math.sqrt(float(area)),label=f'{weight:.3g} ph/s')
                        for weight,area in zip(references,areas(references))]
             fig.legend(handles=handles,loc='center',bbox_to_anchor=(.28,.332),ncol=len(handles),
@@ -22060,12 +22132,12 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
         center=point['metrics'][name]['energy_centroid_eV']
         if math.isfinite(center):
             axis.axvline(center,color=color,ls=':',lw=1.)
-    axis.set_title('Transmitted energy spectrum',fontsize=9,color='#12353b',weight='bold',pad=8)
+    axis.set_title('Transmitted energy spectrum',fontsize=9,color=paint.INK,weight='bold',pad=8)
     axis.set_xlabel('Photon energy [eV]',fontsize=8)
     axis.set_ylabel('Photon flux [ph/s/eV]',fontsize=8)
     axis.ticklabel_format(axis='x',useOffset=False)
     axis.xaxis.set_major_locator(MaxNLocator(5))
-    axis.grid(axis='y',color='#dbe6e3',lw=.6)
+    axis.grid(axis='y',color=paint.GRID,lw=.6)
     axis.set_axisbelow(True)
     axis.tick_params(labelsize=7)
     axis.legend(fontsize=7,frameon=False)
@@ -22092,17 +22164,17 @@ def _thermal_experiment_figure(fig, point, mode, *, weighted=False, openings='')
     table.auto_set_font_size(False)
     table.set_fontsize(7.5)
     for (row,_),cell in table.get_celld().items():
-        cell.set_edgecolor('#d4e2de')
-        cell.set_facecolor('#dfeee9' if row==0 else '#eaf3ef' if row==3 else 'white')
+        cell.set_edgecolor(paint.GRID)
+        cell.set_facecolor(paint.FIELD if row==0 else paint.FIELD if row==3 else paint.PANEL)
         if row in (0,3):
-            cell.set_text_props(weight='bold',color='#12353b')
+            cell.set_text_props(weight='bold',color=paint.INK)
     optics=_thermal_optics_caption(thermal['elements'])
     extrapolated=any(item.get('extrapolated_intervals_c') for item in thermal['elements'])
     fig.text(.055,.084,f"Deformed: {optics}  ·  {thermal['absorbed_W']:.4g} W absorbed  ·  "
              f"{thermal['peak_temperature_c']:.2f} °C peak",fontsize=8,
-             color='#a35a19' if extrapolated else '#435f62')
+             color=paint.AMBER if extrapolated else paint.MUTED)
     fig.text(.055,.043,'+ marks the spot center  ·  Dotted lines mark the energy centers within ±2% of nominal'
-             '  ·  — means unresolved',fontsize=7.5,color='#52676b')
+             '  ·  — means unresolved',fontsize=7.5,color=paint.MUTED)
     return fig
 
 
@@ -22142,11 +22214,11 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
         for axis in fig.axes:
             axis._workbench_csv_harmonic = point.get('harmonic')
         return fig
-    fig.set_facecolor('#f3f6fb')
+    fig.set_facecolor(paint.PANEL)
     if point is None:
         note=bundle['metadata'].get('footprint_note','')
         fig.text(.5,.5,('Footprint unavailable: '+note+'\n' if note else '')+'Choose E and c above, then select Trace point or Compare.',
-                     ha='center',va='center',wrap=True,fontsize=11,color='#506683')
+                     ha='center',va='center',wrap=True,fontsize=11,color=paint.MUTED)
         return fig
     if view and not thermal:
         from .footprint_plot import draw_footprint
@@ -22158,7 +22230,7 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
     names = list(maps['density'])
     if not names:
         fig.text(.5,.5,'No experiment-plane hits were recorded.',ha='center',va='center',
-                 fontsize=11,color='#506683')
+                 fontsize=11,color=paint.MUTED)
         return fig
     width,height=map(float,fig.get_size_inches())
     thermal = point.get('thermal')
@@ -22195,22 +22267,22 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
         if len(names)>1:
             ax._workbench_csv_value_label=f'Photon flux density [ph/s/mm²] · {name}'
         axes.append(ax)
-        ax.set_facecolor('#f0f4f7')
+        ax.set_facecolor(paint.FIELD)
         values = np.array(maps['density'][name])
         im = ax.imshow(np.ma.masked_less_equal(values,0),origin='lower',extent=maps['extent'],
-                       aspect='equal',cmap='viridis',vmin=0,vmax=maximum or 1,interpolation='nearest')
+                       aspect='equal',cmap=map_cmap(),vmin=0,vmax=maximum or 1,interpolation='nearest')
         values = point['metrics'][name]
         if thermal and all(math.isfinite(values[k]) for k in ('centroid_x_um','centroid_y_um')):
-            marker,=ax.plot(values['centroid_x_um']/1000.,values['centroid_y_um']/1000.,'+',color='#fa6a31')
+            marker,=ax.plot(values['centroid_x_um']/1000.,values['centroid_y_um']/1000.,'+',color=paint.ORANGE)
             marker._workbench_csv_series=f'{name} spot center'
         def widths(keys):
             return ' × '.join(f'{values[k]:.1f}' if math.isfinite(values.get(k,math.nan)) else '—' for k in keys)
         if thermal:
             center=axes_box[0]+axes_box[2]/2.
             fig.text(center,trace_y,name,ha='center',va='top',fontsize=8 if compact_thermal else 10,
-                     color='#182942',weight='bold')
+                     color=paint.INK,weight='bold')
             fig.text(center,summary_y,_thermal_footprint_summary(point,name),
-                     ha='center',va='top',fontsize=7 if compact_thermal else 8,color='#324e51')
+                     ha='center',va='top',fontsize=7 if compact_thermal else 8,color=paint.MUTED)
             ax.set_xlabel('Local X [mm]',fontsize=8,labelpad=6)
             if index:
                 ax.tick_params(labelleft=False)
@@ -22218,7 +22290,7 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
             count = point['hits'][name]
             summary = f"{values['beamline_flux']:.4g} ph/s · {count:,} hits" if count else 'No ray hits recorded'
             ax.set_title(f"{name}\n{summary}" if compare else f"{name} · {summary}",
-                         fontsize=9,pad=8,color='#182942')
+                         fontsize=9,pad=8,color=paint.INK)
             resolving_power = values.get('resolving_power', math.nan)
             spectral_width = (f'{1000. * point["energy"] / resolving_power:.3g} meV'
                               if math.isfinite(resolving_power) and resolving_power > 0 else '—')
@@ -22232,7 +22304,7 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
                 ax.set_xlabel(f'Local X [mm]\nFWHM X × {vertical}  '+widths(('spot_hor_um','spot_ver_um'))+
                           ' µm   |   RMS  '+widths(('rms_x_um','rms_y_um'))+' µm\n'+
                           f'{spectral_label} FWHM within input band  {spectral_width}',fontsize=8,labelpad=7)
-        ax.tick_params(axis='both',labelsize=8,colors='#4a5e78')
+        ax.tick_params(axis='both',labelsize=8,colors=paint.MUTED)
         ax.set_xlim(maps['extent'][0],maps['extent'][1])
         ax.set_ylim(maps['extent'][2],maps['extent'][3])
     axes[0].set_ylabel(vertical_label,fontsize=8,labelpad=7)
@@ -22258,9 +22330,9 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
         subtitle = ' · '.join(filter(None, (point.get('observation'), opening_label)))
         if band == '0.1% full source band':
             band = f'0.1% ΔE/E · {0.001 * point["energy"]:.4g} eV full width'
-        fig.text(.5,.035,f'Ray-trace input energy window · {band}',ha='center',fontsize=8,color='#4a5e78')
+        fig.text(.5,.035,f'Ray-trace input energy window · {band}',ha='center',fontsize=8,color=paint.MUTED)
     fig.suptitle(separator.join(filter(None,(title,subtitle))),fontsize=8 if compact_thermal else 11,
-                 color='#182942',weight='bold',y=.97)
+                 color=paint.INK,weight='bold',y=.97)
     if thermal:
         detail=fig.add_axes((.035,.035,.93,.20))
         detail.set_axis_off()
@@ -22276,16 +22348,16 @@ def _experiment_figure(bundle,figure=None,*,weighted=False,openings=None,element
         table.auto_set_font_size(False)
         table.set_fontsize(7.5)
         for (row,_),cell in table.get_celld().items():
-            cell.set_edgecolor('#d3dedf')
-            cell.set_facecolor('#e7f2ee' if row==0 else 'white')
+            cell.set_edgecolor(paint.GRID)
+            cell.set_facecolor(paint.FIELD if row==0 else paint.PANEL)
         elements=thermal.get('elements',())
         optics=_thermal_optics_caption(elements) or thermal.get('mirror','')
         extrapolated=any(item.get('extrapolated_intervals_c') for item in elements)
         detail.text(.5,.12,f"{optics} · {thermal['absorbed_W']:.4g} W absorbed · "
                     f"{thermal['peak_temperature_c']:.2f} °C peak · E/ΔE from ±2% around nominal energy",
-                    ha='center',fontsize=8,color='#a35a19' if extrapolated else '#435468')
+                    ha='center',fontsize=8,color=paint.AMBER if extrapolated else paint.MUTED)
         detail.text(.5,.01,'— = peak width could not be established from the transmitted sample',
-                    ha='center',fontsize=7.5,color='#435468')
+                    ha='center',fontsize=7.5,color=paint.MUTED)
     return fig
 
 
@@ -22308,9 +22380,10 @@ def _attach_native_scan_footprint(bundle,cfg,cancel_file,emit):
         harmonic=h if h>0 else None
         emit(dict(type='stage',stage='Experiment footprint',message=f'Export one experiment footprint at {energy:g} eV'))
         _check_cancelled()
-        hits,emitted=_native_point(document,cfg,energy,cff,harmonic,target,common_band=False)
+        hits,emitted=_native_point(document,cfg,energy,cff,harmonic,target,common_band=harmonic is not None)
         bundle['metadata']['experiment_point']=dict(energy=energy,cff=cff,harmonic=harmonic,target=target,overlay=False,
-            band='RML source band · separate footprint trace',metrics={_SCAN_RAY:_point_metrics(hits,emitted,energy,_RUN_DIODE_DATA)},
+            band=('0.1% full width' if harmonic is not None else 'RML source band')+' · separate footprint trace',
+            metrics={_SCAN_RAY:_point_metrics(hits,emitted,energy,_RUN_DIODE_DATA)},
             footprint=_point_maps({_SCAN_RAY:hits}),hits={_SCAN_RAY:len(hits)})
     except (ValueError,RayUIError,OSError,KeyError) as error:
         _check_cancelled()
@@ -23703,9 +23776,10 @@ def _transient_scan(request, cfg, emit, preview=None):
         emit(dict(type='stage',stage=name,message=message,percent=percent))
 
     if full:
-        stage('Source / scan grid','Select the strongest reachable harmonic across the scan')
+        stage('Source / scan grid','Select harmonics by on-axis LW central-cone flux')
         grid,ranges=_full_scan_energy_grid(settings,source)
-        profile,_=_internal_source_profile_jobs(document,cfg,grid,ranges,emit,tuning_ranges=ranges)
+        profile,_=_internal_source_profile_jobs(document,dict(cfg,harmonics=list(ranges)),grid,ranges,emit,
+                                                tuning_ranges=ranges,central_cone=True)
         selected={job.energy_eV:job.harmonic for job in profile}
         if len(selected)!=len(grid):
             raise ValueError('No allowed harmonic reaches at least one requested energy.')
@@ -24136,7 +24210,6 @@ def _engine_scan(request, cfg, emit, preview):
 
 _INTERNAL_SOURCE_PROFILE_MODEL = 'internal-detailed-source-band-v2'
 _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL = 'internal-detailed-source-band-v1'
-_CENTRAL_CONE_SOURCE_PROFILE_MODEL = 'internal-central-cone-selection-v1'
 
 
 def _evaluate_legacy_internal_source_profile(job,document,cfg,cancel):
@@ -24223,19 +24296,45 @@ def _evaluate_internal_source_profile(job,document,cfg,cancel):
     return flux if math.isfinite(flux) and flux>0. else 0.
 
 
+_CONE_SELECTION = 'Highest LW central-cone reference flux at on-axis resonance per 0.1% BW'
+
+
+def _harmonic_reachable(source, energy, harmonic):
+    k2 = 2. * (harmonic * source['zero_field_fundamental_ev'] / energy - 1.)
+    return k2 >= -1.e-8 and (source['kmax'] is None or
+                             math.sqrt(max(0., k2)) <= source['kmax'] * (1. + 1.e-6))
+
+
+def _cone_reference(source, energy, harmonic, harmonics, cancel):
+    point = _sr_tune(source,energy,harmonic)
+    orbit = _sr_orbit(point,order=max(72,8*(max(harmonics)+2)),periods=1)
+    return _sr_central_cone_flux(point,energy,harmonic,orbit,cancel)
+
+
+def _native_cone_references(document, harmonics, samples, energies):
+    source = source_radiation_parameters(document)
+    references = {h:{} for h in harmonics}
+    for h in harmonics:
+        for energy in energies:
+            _check_cancelled()
+            flux = samples.get(h, {}).get(energy)
+            if (flux is not None and math.isfinite(flux) and flux >= 0.
+                    and _harmonic_reachable(source, energy, h)):
+                references[h][energy] = _cone_reference(source, energy, h, harmonics, _check_cancelled)
+    return references
+
+
 def _evaluate_central_cone_source_profile(job,document,cfg,cancel):
     _,_,energy,_,harmonic,_,_ = job
     source = source_radiation_parameters(document,current_mA=cfg.get('current_mA'))
-    point = _sr_tune(source,energy,harmonic)
-    orbit = _sr_orbit(point,order=max(72,8*(max(cfg['harmonics'])+2)),periods=1)
-    cone_flux = _sr_central_cone_flux(point,energy,harmonic,orbit,cancel)
+    cone_flux = _cone_reference(source,energy,harmonic,cfg['harmonics'],cancel)
     full_flux = _evaluate_internal_source_profile(job,document,cfg,cancel)
     return full_flux, cone_flux
 
 
 def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, emit, *, cancel=_check_cancelled,
                                   tuning_ranges=None,pool_factory=None,legacy=False,central_cone=False):
-    """Choose each energy's harmonic from the detailed internal source model."""
+    """Rank by reference flux for new scans, retaining the packet flux for transport."""
     energies = np.asarray(sorted({float(value) for value in requested_energies}), dtype=float)
     harmonics = tuple(sorted({int(value) for value in harmonics}))
     if not len(energies) or np.any(~np.isfinite(energies)) or np.any(energies <= 0.):
@@ -24279,11 +24378,7 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
                 low,high=tuning_ranges[harmonic]
                 if not low-1.e-10<=energy<=high:
                     continue
-            k2 = 2. * (harmonic * source['zero_field_fundamental_ev'] / energy - 1.)
-            if k2 < -1.e-8:
-                continue
-            k = math.sqrt(max(0., k2))
-            if source['kmax'] is not None and k > source['kmax'] * (1. + 1.e-6):
+            if not _harmonic_reachable(source, energy, harmonic):
                 continue
             key = f'{energy:.12g}|{harmonic}'
             candidates.append((float(energy), harmonic, key))
@@ -24320,27 +24415,24 @@ def _internal_source_profile_jobs(document, cfg, requested_energies, harmonics, 
                         emit(dict(type='message', message='Could not save the Internal source-profile cache. '
                                   f'Continuing with the computed spectrum. {error}'))
                         cache_write_reported = True
-    # Candidates arrive in energy order. Compare (flux, harmonic) to keep the
-    # same tie break as max() over the candidates for one energy.
-    winners = {}
-    full_flux_by_energy = {}
+    # Use the same ranking and tie break for every tracer. Keep native
+    # packet normalization separate from the reference used to rank jobs.
+    full_flux_by_pair = {}
     flux_by_harmonic = {}
     for energy, harmonic, key in candidates:
         full_flux, reference_flux = values[key] if central_cone else (values[key], values[key])
-        candidate = (reference_flux, harmonic)
-        flux_by_harmonic.setdefault(harmonic,{})[energy] = candidate[0]
-        if energy not in winners or candidate > winners[energy]:
-            winners[energy] = candidate
-            full_flux_by_energy[energy] = full_flux
-    selected_jobs = [ScanJob(harmonic=harmonic, energy_eV=energy, source_flux=float(full_flux_by_energy[energy]))
-                     for energy, (_, harmonic) in winners.items()]
+        flux_by_harmonic.setdefault(harmonic,{})[energy] = reference_flux
+        full_flux_by_pair[energy,harmonic] = float(full_flux)
+    ranked,_ = select_highest_flux_jobs(energies, sorted(harmonics,reverse=True), flux_by_harmonic)
+    selected_jobs = [replace(job,source_flux=full_flux_by_pair[job.energy_eV,job.harmonic]) for job in ranked]
     profile = dict(model=model, sample_count=sample_count,
                                candidate_pairs=len(candidates), newly_sampled=total,
                                cache_path=str(cache_path), selected_flux_is_estimate=True,
                                harmonic_overlap_curves=harmonic_overlap_curve_data(selected_jobs,flux_by_harmonic,
                                    cfg.get('harmonic_overlap_points_per_side',HARMONIC_OVERLAP_POINTS_PER_SIDE)))
     if central_cone:
-        profile['selected_flux'] = [winners[e][0] if e in winners else None for e in energies]
+        references = {job.energy_eV:job.source_flux for job in ranked}
+        profile['selected_flux'] = [references.get(e) for e in energies]
     return selected_jobs, profile
 
 
@@ -24911,10 +25003,11 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             and (cfg['mode'] == 'SURVEY' or bragg_map) and len(energies) > 1):
         midpoint_energies = (energies[:-1] + energies[1:]) / 2.0
         profile_energies = np.unique(np.concatenate((energies, midpoint_energies)))
-    if is_undulator and engine != _SCAN_RAY:
+    if is_undulator:
         if engine == _SCAN_INTERNAL:
             previous_profile = (previous_curve['metadata'].get('source_profile') or {}) if previous_curve else {}
-            central_cone = not (point or previous_curve) or previous_profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
+            # Refinement must retain the original curve's selection convention.
+            central_cone = not previous_curve or previous_profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
             profile_c = point.get('cff') if point else float(cs[0]) if len(cs) == 1 and not dcm else None
             selected_profile_jobs, profile_meta = _internal_source_profile_jobs(
                 document,dict(cfg,_gap_profile_c=profile_c),profile_energies,cfg['harmonics'],emit,
@@ -24922,7 +25015,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                 legacy=previous_profile.get('model') == _LEGACY_INTERNAL_SOURCE_PROFILE_MODEL)
             metadata['source_profile'] = profile_meta
             metadata['source_selection'] = (
-                'Highest LW central-cone reference flux at on-axis resonance'
+                _CONE_SELECTION
                 if central_cone else 'Internal detailed source flux selects the highest-flux reachable harmonic; '
                                      'selection uses the 0.1% source band.')
             metadata['source_flux_model'] = 'Internal detailed radiation packets'
@@ -24931,14 +25024,10 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                 f"Internal harmonic choice: {selection} across {len(cfg['harmonics'])} configured harmonics; "
                 f"maximum selected at each of {len(profile_energies)} requested/refinement energies.")))
         else:
-            # Compare deliberately selects with RayUI and traces both models at
-            # the same harmonic so the optical comparison remains like-for-like.
             profile_info = inspect_beamline(Path(cfg['rml_path']))
-            selected_profile_jobs, _ = _source_profile_jobs(profile_info, profile_energies)
+            selected_profile_jobs, _ = _source_profile_jobs(profile_info, profile_energies,document=document)
             metadata['source_profile'] = dict(_SOURCE_PROFILE_METADATA)
-            metadata['source_selection'] = ('Exact RAY source flux selects a common harmonic for the direct tracer comparison; '
-                                            'the internal source-flux curve still reports detailed radiation.')
-            metadata['source_flux_model'] = 'Internal detailed radiation packets'
+            metadata['source_selection'] = _CONE_SELECTION
         source_jobs_by_energy = {round(float(job.energy_eV), 9): job for job in selected_profile_jobs}
         midpoint_source_jobs = [job for job in selected_profile_jobs
                                if not np.any(np.isclose(energies, job.energy_eV, rtol=1.e-10, atol=1.e-9))]
@@ -25068,10 +25157,8 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             if ml_pair is not None and grating_scale / energy >= (c - 1.) / math.hypot(1., c):
                 continue
             bundle['allowed_mask'][i,j] = True
-            # The selected undulator source flux is an exact energy/harmonic
-            # profile value and does not depend on c. Keep it available on
-            # every physically allowed raster row, even when SURVEY only
-            # traces optics near the ML Bragg guide.
+            # Seed untraced SURVEY rows with the launch estimate. Each
+            # completed point supplies its own actual launched packet flux.
             source_job = (source_jobs_by_energy.get(round(float(energy), 9))
                           if engine == _SCAN_INTERNAL else None)
             if source_job is not None and source_job.source_flux is not None:
