@@ -340,7 +340,13 @@ def _draw_optic(axis, nodes, field, limits, norm, cmap, boundary_faces=None):
     axis.add_collection3d(surface)
     for setter, (low, high) in zip((axis.set_xlim,axis.set_ylim,axis.set_zlim),limits):
         setter(low,high)
-    axis.set_box_aspect(limits[:,1]-limits[:,0],zoom=1.09)
+    span = limits[:,1]-limits[:,0]
+    # Preserve physical coordinates and numerical exports. Enlarge only the display.
+    display_span = np.maximum(span, span.max()/6.)
+    if np.any(display_span > span):
+        axis.text2D(.5, .01, 'Short axes enlarged · dimensions in mm', transform=axis.transAxes,
+                    ha='center', color=paint.MUTED, fontsize=8)
+    axis.set_box_aspect(display_span, zoom=1.09)
 
 
 def _mark_temperature_scale(axis, norm, result):

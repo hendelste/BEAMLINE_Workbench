@@ -4998,7 +4998,10 @@ def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
     if not isinstance(summary, dict):
         summary = {}
     controls = inspect_pgm_controls(rml_info) if isinstance(rml_info,dict) and 'components' in rml_info else {}
-    is_dcm = bool(controls.get('dcm_available') or summary.get('monochromator_type')=='DCM')
+    energy_only = bool(controls.get('dcm_available') or summary.get('monochromator_type')=='DCM')
+    fixed = bool(controls and not energy_only and not controls.get('pgm_available') and _heat_ml_pair(rml_info) is None)
+    energy_only = energy_only or fixed
+    label = 'Fixed optics' if fixed else 'DCM'
     n_energy = int(math.floor((cfg['energy_max_ev']-cfg['energy_min_ev']) /
                              cfg['energy_step_ev'] + 1e-12)) + 1
     refinement = None
@@ -5014,11 +5017,11 @@ def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
             reference_known = True
     except (TypeError, ValueError):
         pass
-    n_c = 1 if is_dcm else len(c_values)
+    n_c = 1 if energy_only else len(c_values)
     grid_points = n_energy * n_c
     source_type = str(summary.get('source_type') or 'RML (not loaded)')
     exact_source_spectrum = 'undulator' in source_type.lower()
-    source_profile_energies = n_energy + (n_energy-1 if cfg['mode']=='SURVEY' and not is_dcm else 0)
+    source_profile_energies = n_energy + (n_energy-1 if cfg['mode']=='SURVEY' and not energy_only else 0)
     source_flux_query_upper_bound = source_profile_energies * len(cfg['harmonics']) if exact_source_spectrum else 0
     # Harmonic overlap is source-only plotting data. Secondary harmonics do not
     # add optical traces or enlarge the point-cache/work estimate.
@@ -5036,7 +5039,7 @@ def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
                                  + 2*max(0, n_c-1))
     reference_estimate = 0 if exact_source_spectrum else n_energy
     anchor_estimate = sparse_anchor_estimate if exact_source_spectrum else n_energy
-    if mode == 'PRECISION' or is_dcm:
+    if mode == 'PRECISION' or energy_only:
         upper = distinct_point_bound
         initial = grid_points
         explanation = (f'{grid_points:,} configured map cells x {rays:,} rays = '
@@ -5065,11 +5068,11 @@ def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
                        + (f'Sparse startup: about {anchor_estimate:,} edge anchors + {additional:,} extra traces; '
                           'selected source flux uses source-only queries. ' if mode=='SURVEY' and exact_source_spectrum else '')
                        + 'Cache reuse reduces work; retries are separate.')
-    if is_dcm:
+    if energy_only:
         additional=0
         reference_estimate=0
         anchor_estimate=0
-        explanation = (f'DCM: {grid_points:,} configured energies, each traced exactly in both modes; '
+        explanation = (f'{label}: {grid_points:,} configured energies, each traced exactly in both modes; '
                        f'{rays:,} initial rays per point. No c axis and no SURVEY interpolation. '
                        + (f'Adaptive refinement allows up to {cfg["adaptive_max_passes"]} passes of '
                           f'{cfg["adaptive_max_rays"]:,} rays each. ' if adaptive else '')
@@ -5087,12 +5090,12 @@ def estimate_scan_work(config, rml_info=None, *, energy_sampling=None):
                 anchor_policy=('sparse-source-spectrum' if exact_source_spectrum else 'per-energy-source-flux'),
                 additional_starting_traces=additional, source_type=source_type,
                 harmonic_reference_bound=extra_reference_bound,
-                reference_c_known=reference_known and not is_dcm, reference_row_bound=reference_row_bound,
+                reference_c_known=reference_known and not energy_only, reference_row_bound=reference_row_bound,
                 reference_c_added=False,
-                selected_reference_c=(min(c_values,key=lambda c:(abs(c-reference),c)) if reference_known and not is_dcm else None),
-                budget_may_be_too_small=(not is_dcm and mode=='SURVEY' and anchor_estimate>=int(cfg['survey_max_ray_points'])),
+                selected_reference_c=(min(c_values,key=lambda c:(abs(c-reference),c)) if reference_known and not energy_only else None),
+                budget_may_be_too_small=(not energy_only and mode=='SURVEY' and anchor_estimate>=int(cfg['survey_max_ray_points'])),
                 explanation=explanation,
-                estimate_note=('DCM: configured energy points before source reachability and cache reuse; no c axis. RayUI determines diffraction and trace validity. Retries and source-spectrum evaluations add separate work. This is not a runtime estimate.' if is_dcm else
+                estimate_note=(f'{label}: configured energy points before source reachability and cache reuse; no c axis. RayUI determines diffraction and trace validity. Retries and source-spectrum evaluations add separate work. This is not a runtime estimate.' if energy_only else
                     f'Configured point estimates before source filtering and cache reuse. Undulator source-flux selection is capped at {cfg["source_selection_max_queries"]:,} available energy/harmonic evaluations (the full-grid product is at most {source_flux_query_upper_bound:,}); cached pairs still count toward this limit. Adaptive ray traces remain bounded by the configured survey trace budget. Retries add separate work; this is not a wall-clock estimate.'))
 
 def parameter_activity(config, source_type=None, rml_info=None):
@@ -9054,6 +9057,10 @@ def _rounded_live_limits(bundle,field,scale,state,*,values=None):
     return tuple(proposed),True
 
 
+def _energy_scan_label(bundle):
+    return 'Fixed optics' if bundle['metadata'].get('monochromator_type') == 'Fixed optics' else 'DCM'
+
+
 def _figure_note(bundle):
     mode, optics, filename = _plot_metadata(bundle)
     partial=_partial_plot_note(bundle)
@@ -9072,6 +9079,8 @@ def _figure_note(bundle):
                   'SURVEY: RAY support points; interpolation status unavailable')
     else:
         method = 'PRECISION: exact RAY scan points'
+    if bundle['metadata'].get('monochromator_type') == 'Fixed optics':
+        method += ' · Fixed RML optics · no c axis'
     if bundle['metadata'].get('ml_scan') and not _on_bragg_result(bundle):
         method += ' · ML-PGM at scan E/c'
     note = '  |  '.join(part for part in (filename, optics.upper(), method) if part)
@@ -9407,7 +9416,12 @@ def _curve_panel(ax, bundle, section, field, scale, *, compact=False,live_scale_
         if fixed_limits is not None:
             ax.set_ylim(*fixed_limits)
     if not np.any(np.isfinite(y)) and not (show_point and point.get('overlay',True) and any(np.isfinite(m[field]) for m in point['metrics'].values())):
-        text = 'No positive values for log scale' if log and np.any(np.isfinite(section['fields'][field])) else 'No data available'
+        from .scan_display import missing_metric
+        text = ('No positive values for log scale' if log and np.any(np.isfinite(section['fields'][field]))
+                else missing_metric(bundle, field) or 'No data available')
+        if field == 'resolving_power' and bundle['metadata'].get('resolution_note'):
+            text = 'Fixed optics\nThe 0.1% source window cannot determine\nintrinsic resolving power.'
+            ax.set_yticks([])
         if 'current' in field and not np.any(np.isfinite(section['fields'][field])):
             text = 'No calibrated diode current in this energy range'
         ax.text(0.5, 0.5, text, transform=ax.transAxes, ha='center', va='center',
@@ -10172,7 +10186,8 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
             _mark_experiment_point(ax,point,field,compact=compact,on_map=True)
         if cax is not None:cax.set_axis_off()
         unavailable = (bundle['metadata'].get('rcwa_component_maps') or {}).get('unavailable',{})
-        message = unavailable.get(field) or ('No positive values for log scale'
+        from .scan_display import missing_metric
+        message = unavailable.get(field) or missing_metric(bundle, field) or ('No positive values for log scale'
             if str(scale).lower() == 'log' and np.any(np.isfinite(_field_matrix(bundle, field))) else 'No data available')
         ax.text(0.5, 0.5, message, transform=ax.transAxes, ha='center', va='center',
                 color=PLOT_THEME['muted'], fontsize=7 if compact else 9, wrap=True)
@@ -10236,7 +10251,8 @@ def _draw_map_panel(fig, ax, bundle, field, scale, *, compact=False, c_value=Non
     exact = np.asarray(bundle.get('exact_mask', np.zeros(shape)), dtype=bool) & finite
     if narrow_bragg_band and show_exact and show_trace_points and np.any(exact):
         markers = ax.scatter(ee[exact],cc[exact],c=values[exact],cmap=map_cmap(),norm=norm,
-                             s=5 if compact else 9,marker='s',linewidths=0.,zorder=4)
+                             s=(36 if compact else 56) if exact.sum() <= 16 else (5 if compact else 9),
+                             marker='s', linewidths=0., zorder=4, clip_on=False)
         markers._workbench_csv_label = 'Exact traces'
         markers._workbench_csv_harmonic = harmonic_grid[exact]
     point_label=(_map_point_label(bundle) if show_exact and show_trace_points and not measured_bragg_band else None)
@@ -10423,7 +10439,7 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
     if _on_bragg_result(bundle):
         title=f'ML-PGM energy scan · On Bragg\n{subtitle}'
     elif _energy_only_result(bundle):
-        title=f'DCM energy scan\n{subtitle}'
+        title=f'{_energy_scan_label(bundle)} energy scan\n{subtitle}'
     elif bundle['metadata'].get('ml_scan') and mode=='SURVEY':
         title=f"Energy scan overview · selected map c = {section['c_value']:g}\n{subtitle}"
     else:
@@ -10434,7 +10450,7 @@ def create_dashboard_figure(bundle,c_value=None,scale='linear',*,figure=None,liv
     if _on_bragg_result(bundle):
         footer = _bragg_unavailable_note(bundle)
     elif _energy_only_result(bundle):
-        footer = 'DCM · directly calculated energies'
+        footer = f'{_energy_scan_label(bundle)} · directly calculated energies'
     elif (bundle['metadata'].get('ml_survey_focus') or {}).get('bragg_offsets_c'):
         footer = ('Colored line: traced On-Bragg values · dotted lines: harmonic changes\n'
                   'Map colors between traced flanks · unsupported areas remain blank')
@@ -10596,8 +10612,8 @@ def _create_bragg_curve_figure(bundle, figure, x_scale, show_trace_points, scale
     return fig
 
 
-def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scale='linear',
-                       *,figure=None,live_scale_state=None,x_scale='linear',y_scale='log',shared_spots=False,
+def create_plot_figure(bundle,kind='map',metric='beamline_flux',c_value=None,scale='linear',
+                       *,figure=None,live_scale_state=None,x_scale='linear',y_scale='linear',shared_spots=False,
                        show_trace_points=True,c_section=None,c_samples=None):
     """Create a performance map, energy-curve overview, single curve, or legacy 3D figure."""
     kind = str(kind).lower()
@@ -10633,7 +10649,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
         if _on_bragg_result(bundle):
             heading = 'Energy curve · On Bragg'
         else:
-            heading = 'DCM · energy dependence' if energy_only else f"Energy curve · c = {section['c_value']:g}"
+            heading = f'{_energy_scan_label(bundle)} · energy dependence' if energy_only else f"Energy curve · c = {section['c_value']:g}"
         if (bundle['metadata'].get('edge_refinement') or {}).get('added_points'):
             heading += ' · absorption-edge refinement'
         title=heading+'\n'+_figure_note(bundle)
@@ -10666,7 +10682,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
         if _on_bragg_result(bundle):
             heading = 'Energy curves · On Bragg'
         else:
-            heading = 'DCM energy curves' if energy_only else f"Energy curves · c = {section['c_value']:g}"
+            heading = f'{_energy_scan_label(bundle)} energy curves' if energy_only else f"Energy curves · c = {section['c_value']:g}"
         title = heading+'\n'+_figure_note(bundle)
         if state is not None:title=_wrapped_performance_title(fig,title,10)
         fig.suptitle(title,fontsize=10,color=PLOT_THEME['ink'])
@@ -10781,7 +10797,11 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
     values, norm, use_log = _map_values_norm(_field_matrix(bundle, metric), scale, limits=limits)
     fig=_prepare_performance_figure(figure,(11.7,8.4),False)
     ax = fig.add_subplot(111, projection='3d')
-    ee, cc = np.meshgrid(energies, c_values)
+    # Matplotlib 3.10 projects log-scaled 3D surfaces inconsistently.
+    # Transform both vertices and bounds, labelling ticks in physical units.
+    from .scan_display import surface_coordinates
+    ex, cx = surface_coordinates(energies, x_scale), surface_coordinates(c_values, y_scale)
+    ee, cc = np.meshgrid(ex, cx)
     power=_metric_scale_name(scale)=='power'
     z = np.log10(values) if use_log else _metric_power_forward(values,norm.vmin) if power else values
     mappable = ScalarMappable(norm=norm, cmap=map_cmap())
@@ -10809,7 +10829,7 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
     if show_trace_points and point_label and np.any(exact):
         ax.scatter(ee[exact], cc[exact], z[exact], s=6, c=PLOT_THEME['ink'], depthshade=False, label=point_label)
         ax.legend(loc='upper left', fontsize=8)
-    ax.set_zlabel(_plot_field_label(metric), labelpad=12)
+    ax.set_zlabel(_plot_field_label(metric), labelpad=19)
     if use_log:
         from matplotlib.ticker import FuncFormatter, MaxNLocator
         ax.zaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
@@ -10825,19 +10845,31 @@ def create_plot_figure(bundle,kind='3d',metric='beamline_flux',c_value=None,scal
         ax.set_zlim(*limits)
     elif np.any(np.isfinite(z)):
         _set_numeric_scale(ax, z, 'linear', z=True)
+    if not use_log and not power:
+        # Keep the scientific multiplier clear of the rotated z-axis title.
+        from matplotlib.ticker import FuncFormatter
+        top = max(abs(v) for v in ax.get_zlim())
+        if top >= 1e5 or 0 < top < 1e-3:
+            exponent = int(math.floor(math.log10(top)))
+            ax.zaxis.set_major_formatter(FuncFormatter(lambda value, _: f'{value / 10.**exponent:.7g}'))
+            ax.set_zlabel(_plot_field_label(metric) + rf' ($\times 10^{{{exponent}}}$)', labelpad=19)
     ax.view_init(elev=28, azim=-125)
-    ax.set_box_aspect((1.6, 1, 0.85))
+    ax.set_box_aspect((1.6, 1, 0.85), zoom=.82)
+    ax.tick_params(axis="x", pad=6)
+    ax.tick_params(axis="y", pad=1)
     fig.colorbar(mappable, ax=ax, shrink=0.68, pad=0.08, label=_plot_field_label(metric))
     ax.set_xlabel('Photon energy [eV]')
     ax.set_ylabel('c = cos β / cos α')
-    _set_coordinate_scale(ax,energies,x_scale,'x')
-    _set_coordinate_scale(ax,c_values,y_scale,'y')
-    _set_energy_limits(ax, energies)
-    _set_c_limits(ax, c_values)
-    _style_c_axis_ticks(ax,c_values)
+    from .scan_display import surface_ticks
+    _set_energy_limits(ax, ex)
+    _set_c_limits(ax, cx)
+    if not surface_ticks(ax, 'y', c_values, y_scale):
+        _style_c_axis_ticks(ax,c_values)
+    surface_ticks(ax, 'x', energies, x_scale)
     ax.set_title(f"{FIELD_SPECS[metric]['label']}\n{_figure_note(bundle)}", fontsize=10, pad=15)
     if not np.any(np.isfinite(values)):
-        ax.text2D(0.5, 0.5, 'No data available', transform=ax.transAxes, ha='center', color=PLOT_THEME['muted'])
+        from .scan_display import missing_metric
+        ax.text2D(0.5, 0.5, missing_metric(bundle, metric) or 'No data available', transform=ax.transAxes, ha='center', color=PLOT_THEME['muted'])
     return fig
 
 
@@ -10938,7 +10970,7 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
         displayed=matrix[0]
         (line,) = axis.plot(energy,displayed,marker='o',markersize=3,linewidth=1.)
         line._workbench_csv_harmonic = harmonics
-        scan_title = 'ML-PGM · On Bragg' if _on_bragg_result(bundle) else 'DCM energy scan'
+        scan_title = 'ML-PGM · On Bragg' if _on_bragg_result(bundle) else f'{_energy_scan_label(bundle)} energy scan'
         axis.set(xlabel='Photon energy [eV]',ylabel=spec['unit'],title=spec['label']+' · '+scan_title)
         _set_coordinate_scale(axis,energy,x_scale,'x')
         if spec.get('categorical'):
@@ -11007,7 +11039,7 @@ def create_statistics_figure(bundle,metric='actual_number_rays',*,figure=None,li
     return fig
 
 
-def export_result_csv(bundle, path, c_value=None):
+def export_result_csv(bundle, path, c_value=None, *, profile=None, exact_only=False):
     """Export exact numeric rows plus provenance. A .txt path is tab-separated ASCII."""
     if bundle.get('metadata',{}).get('thermal_comparison'):
         return _export_scan_csv(bundle,path)
@@ -11029,10 +11061,15 @@ def export_result_csv(bundle, path, c_value=None):
     statistics=_statistics_cells(bundle)
     header=(*(['harmonic'] if has_harmonics else []),'energy_eV',*_scan_c_columns(bundle),
             'mode','optics_mode','origin','exact_ray','validation','sampling_indicator',*PLOT_ORDER,*STATISTICS_EXPORT_FIELDS)
-    profile=None if destination.suffix.lower()=='.txt' else 'legacy-scan'
+    if exact_only:
+        from .scan_display import width_status
+        header += ('width_status',)
+    if profile is None and destination.suffix.lower()!='.txt':profile='legacy-scan'
     with csv_table(destination,header,profile=profile) as write_row:
         for ci in selected:
             for ei, energy in enumerate(energies):
+                if exact_only and not (exact[ci,ei] or validation[ci,ei]):
+                    continue
                 estimated=(provisional and any(np.isfinite(matrices[name][ci,ei])
                            for name in PLOT_ORDER if name!='source_flux'))
                 origin = ('unavailable' if not allowed[ci,ei] else
@@ -11049,6 +11086,8 @@ def export_result_csv(bundle, path, c_value=None):
                     value=recorded.get(name)
                     if isinstance(value,(dict,list)):value=json.dumps(value,sort_keys=True,allow_nan=True)
                     row.append(value)
+                if exact_only:
+                    row.append(width_status(bundle['metadata'], matrices, recorded, ci, ei))
                 write_row(row)
     return str(destination.resolve())
 
@@ -16313,7 +16352,7 @@ def create_source_figure(result,distance_m=None,scale='linear',aspect='auto',qua
 
 # Heatload: fixed-setting source spectrum, surface intersections and power balance.
 _HEAT_SCHEMA = 2
-_HEAT_MODEL_VERSION = 'broadband-harmonics-v1'
+_HEAT_MODEL_VERSION = 'broadband-harmonics-v3-physical-streams'
 _HEAT_MIN_EV, _HEAT_MAX_EV = 30., 30000.
 _HEAT_HC_MM = _SR_HC * 1000.
 _HEAT_REPLICATES = 4
@@ -17003,6 +17042,7 @@ def _heat_geometry(document, controls, energy, cff, dcm_retune, notes, cancel=la
     reference = build_beamline_layout(document, effective_controls=controls)
     original = document['components']
     geometry = []
+    physical_index = 0
     for i, (component, item) in enumerate(zip(original, reference['components'])):
         params = _layout_parameters(component)
         try:
@@ -17012,9 +17052,12 @@ def _heat_geometry(document, controls, energy, cff, dcm_retune, notes, cancel=la
         kind = _heat_kind(component, i)
         geometry.append(dict(name=component['name'], type=component['type'], kind=kind,
                              origin=origin, basis=basis, parameters=params,
-                             dimensions=item['dimensions'], index=i,
+                             dimensions=item['dimensions'], index=i, stream_index=physical_index,
                              density=_layout_scalar(params, 'lineDensity'),
                              order=int(_layout_scalar(params, 'orderDiffraction', 1.))))
+        # A diagnostic screen must not change slope-error or slit samples downstream.
+        if kind != 'imageplane':
+            physical_index += 1
         film = component.get('contamination')
         if kind in ('mirror', 'grating') and _active_contamination(film):
             geometry[-1]['contamination'] = film
@@ -17443,6 +17486,15 @@ def _heat_acceptance(element, x, y):
     return accepted
 
 
+def _transport_origin(element, upstream, ids, hits):
+    """Sample diagnostics at hits, but keep the last physical ray origin.
+
+    An inclined surface sharing the screen centre intersects some rays
+    before the screen. Preserve aperture selection and packet ordering.
+    """
+    return upstream[ids] if element['kind'] == 'imageplane' else hits
+
+
 def _heat_intersections(element, position, direction):
     """Physical front-surface intersection and finite aperture clipping."""
     origin, basis = element['origin'], element['basis']
@@ -17650,7 +17702,7 @@ def _heat_slit_kicks(element, energy, sample_ids):
     cdf = np.r_[0., np.cumsum(intensity[:-1]+intensity[1:])]
     cdf /= cdf[-1]
     wavelength = _HEAT_HC_MM / energy
-    stream = 100000 + 2*element['index']
+    stream = 100000 + 2*element.get('stream_index', element['index'])
     return [np.interp(_heat_uniform(sample_ids, stream+i), cdf, t)*wavelength/d
             for i,d in enumerate(size)]
 
@@ -18303,7 +18355,7 @@ def _edge_curve_config(config, document, engine):
         return config
     controls = document['pgm_controls']
     dcm = controls['dcm_available'] and not controls['pgm_available']
-    if engine != _SCAN_INTERNAL or (not dcm and len(cff_grid(values=config['c_values'])) != 1):
+    if engine != _SCAN_INTERNAL or (controls['pgm_available'] and not dcm and len(cff_grid(values=config['c_values'])) != 1):
         raise ValueError('Refine near absorption edges requires an Internal energy curve.')
     return dict(config,mode='PRECISION',optics_mode='accurate')
 
@@ -19253,9 +19305,23 @@ def _ml_scan_chief_efficiency(profile, energy, grazing_deg, order, cachedir=None
     return _ml_scan_solve_chief(profile,energy,grazing_deg,order)
 
 
+def _ml_surface_rms_nm(element):
+    p = element['parameters']
+    if (_layout_scalar(p, 'surfaceCoating', 0.) not in _HEAT_MULTILAYER_COATINGS
+            or _active_contamination(element.get('contamination'))):
+        return 0.
+    key = 'roughnessCoating1' if int(_layout_scalar(p, 'numberLayer', 2.)) % 2 else 'roughnessCoating2'
+    if _layout_scalar(p, 'thicknessTopLayer', 0.) > 0.:
+        key = 'roughnessTopLayer'
+    sigma = _layout_scalar(p, key, 0., length=True)*1.e6
+    if not math.isfinite(sigma) or sigma < 0:
+        raise ValueError(f'Invalid multilayer surface RMS for {element["name"]}.')
+    return sigma
+
+
 def _heat_propagate(element, packets, normals, cfg, caches, cache_directory, notify, cancel):
     kind, name = element['kind'], element['name']
-    normal = _heat_normals(element, normals, packets.direction, packets.sample_id, 7741+element['index'])
+    normal = _heat_normals(element, normals, packets.direction, packets.sample_id, 7741+element.get('stream_index', element['index']))
     dot = np.sum(packets.direction*normal, axis=1)
     sine = np.clip(np.abs(dot), 1.e-10, 1.)
     s_axis = _heat_s_axis(packets.direction, normal)
@@ -19287,7 +19353,7 @@ def _heat_propagate(element, packets, normals, cfg, caches, cache_directory, not
         return outgoing,{},{}
     if kind == 'grating':
         absorption, r, outgoing, unknown, selected, diagnostics = _heat_grating_transport(
-            element, packets, normal, s_axis, pol, 63280+element['index'], cfg['sampling'],
+            element, packets, normal, s_axis, pol, 63280+element.get('stream_index', element['index']), cfg['sampling'],
             cache_directory, notify, cancel, operating_eV=element.get('reference_eV'),
             full_band=cfg.get('broadband_comparison',False),
             design_only=cfg.get('broadband_comparison',False) and 'point_optics' in cfg,
@@ -19309,7 +19375,7 @@ def _heat_propagate(element, packets, normals, cfg, caches, cache_directory, not
 
     substrate, layers = _heat_layers(element)
     if kind == 'mirror':
-        if element.get('ml_scan'):
+        if len(layers) > 8 or element.get('ml_scan'):
             # Bound the complex scratch arrays for million-ray scans of thick multilayers.
             chunk = max(1, 262144 // (len(layers) + 2))
             r_s = np.empty(len(sine), dtype=complex)
@@ -19324,7 +19390,17 @@ def _heat_propagate(element, packets, normals, cfg, caches, cache_directory, not
         r, _ = _heat_roundoff_passive(reflect(r_s, r_p), 0., name)
         outgoing = _heat_outgoing(packets, reflected_direction, s_axis, pol, r_s, r_p)
         outgoing.watts = packets.watts*r
-        return outgoing, dict(absorbed=packets.watts*(1.-r), reflected=outgoing.watts), {}
+        maps = dict(absorbed=packets.watts*(1.-r))
+        # Effective outer-surface specular loss, not an interface/diffuse solver.
+        # Keep the smooth-stack absorption independent of scattered photons.
+        sigma = _ml_surface_rms_nm(element)
+        if sigma:
+            from .mirror_response import specular_fraction
+            scattered = outgoing.watts * (1.-specular_fraction(packets.energy, sine, sigma))
+            outgoing.watts = outgoing.watts - scattered
+            maps['scattered'] = scattered
+        maps['reflected'] = outgoing.watts
+        return outgoing, maps, {}
 
     thickness = _layout_scalar(element['parameters'], 'thicknessSubstrate', length=True)
     if thickness is None or thickness <= 0.:
@@ -19723,7 +19799,7 @@ def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_d
                     budget['available_W'] += float(packets.watts.sum())
                 ids,world,normal,x,y = _heat_intersections(element,packets.position,packets.direction)
                 incoming = packets.subset(ids)
-                incoming.position = world
+                incoming.position = _transport_origin(element, packets.position, ids, world)
                 incident = incoming.watts
                 if budget is not None:
                     budget['incident_W'] += float(incident.sum())
@@ -19736,7 +19812,7 @@ def _thermal_heatload_blocks(document, geometry, selected, targets, cfg, cache_d
 
                 if kind=='grating':
                     if len(incident):
-                        normal = _heat_normals(element,normal,incoming.direction,incoming.sample_id,7741+i)
+                        normal = _heat_normals(element,normal,incoming.direction,incoming.sample_id,7741+element.get("stream_index", i))
                         _,_,u,v = _grating_coordinates(element,incoming,normal)
                         angle = _heat_grating_incidence(incoming,normal,u)
                         s_axis = _heat_s_axis(incoming.direction,normal)
@@ -19818,7 +19894,7 @@ def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache
         'Aperture clipping is listed separately. Density is watts per local surface area, including the curved-surface area factor.',
         'Material amplitudes use Henke optical constants. Mirror/grating substrates and symmetric Bragg crystals '
         'are optically thick. Foils use their actual film thickness and R + A + T = 1.',
-        'Coatings and grooves use smooth interfaces. RMS interface roughness and diffuse scattering are not '
+        'Bare multilayer mirrors use outer-surface RMS specular attenuation. Internal interfaces and grooves are smooth. Scattering losses are not '
         'converted to absorbed power. Stored geometric slope RMS can broaden the outgoing beam.',
         'The same fixed source sample illuminates every aperture variant at a given operating point and sampling level. '
         'Each density is the sum of packet watts in a cell divided by its physical surface area. '
@@ -19938,6 +20014,7 @@ def calculate_heatload(document, *, event_callback=None, cancel_file=None, cache
         maps = {'incident': incoming.watts}
         totals = dict(name=name, index=i, kind=kind, available_W=available,
                       incident_W=incident, clipped_W=max(0., available-incident))
+        incoming.position = _transport_origin(element, packets.position, ids, world)
         packets = incoming
         if kind == 'slit':
             try:
@@ -20686,13 +20763,13 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
             if h is not None:
                 color = _harmonic_colour(h)
                 amount = weights @ part_mass
-                variance = weights @ part_squared
+                variance = np.square(weights) @ part_squared
                 neff = amount**2/variance if variance else 0.
                 if rank < 7 and (harmonic is not None or amount >= .00005*denominator):
                     share = f'{100*amount/denominator:.2f}%' if denominator else 'no flux'
                     if denominator and 0 < amount < .00005*denominator:
                         share = '<0.005%'
-                    label = f'{_harmonic_name(h)}  {share}' + (' · low N' if neff < 100 else '')
+                    label = f'{_harmonic_name(h)}  {share} · N_eff {neff:,.0f}' + (' · low N' if neff < 100 else '')
                 else:
                     label = '_'+_harmonic_name(h)
             if smooth_spectrum:
@@ -20748,8 +20825,8 @@ def create_broadband_figure(result, index, side='Outgoing', order=None, quantity
         samples = _broadband_select(stream, 'rep_'+key, order)
         error = float(np.std(samples, ddof=1)*math.sqrt(len(samples))/total)
         summary += f'   ·   integral SE {error:.2%}'
-        if error > .15 or effective < 25:
-            summary += '   ·   low sampling support'
+        if error > .05 or effective < 80:
+            summary += '   ·   low sampling support · refine'
     fig.suptitle(heading+'\n'+summary, fontsize=11, fontweight='bold')
     return fig
 
@@ -21284,6 +21361,7 @@ def _internal_transport(geometry, options, packets, experiment, cache_dir, cance
             observe(element, 'blocked', crossing, xy=(px, py), mask=blocked)
             del crossing, px, py, blocked
         ids, world, normals, x, y = _heat_intersections(element, packets.position, packets.direction)
+        origin = _transport_origin(element, packets.position, ids, world)
         packets = packets.subset(ids)
         packets.position = world
         if observe is not None and not at_stop:
@@ -21316,6 +21394,8 @@ def _internal_transport(geometry, options, packets, experiment, cache_dir, cance
             packets = packets.subset(keep)
         if observe is not None and not at_stop and not (record_streams and kind == 'imageplane'):
             observe(element,'outgoing',packets)
+        if kind == 'imageplane':
+            packets.position = origin
     if result is not None:
         return result
     raise ValueError('Experiment plane is missing from the internal propagation sequence.')
@@ -21821,7 +21901,7 @@ def _misalignment_prepare(document, config, energy, cff, harmonic, cancel, *, sa
     for i, element in enumerate(geometry[1:]):
         cancel()
         if element['kind'] in ('mirror', 'grating'):
-            errors[i] = np.column_stack([ndtri(_heat_uniform(packets.sample_id, 2*(7741+element['index'])+axis))
+            errors[i] = np.column_stack([ndtri(_heat_uniform(packets.sample_id, 2*(7741+element.get('stream_index', element['index']))+axis))
                                          for axis in (0, 1)])
         elif element['kind'] == 'slit' and element['index'] != target:
             kicks = _heat_slit_kicks(element, packets.energy, packets.sample_id)
@@ -22733,6 +22813,8 @@ def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, ca
             if cfg['adaptive_quality_scope'] == 'performance':
                 independent = _point_metrics(batch, source_flux, energy, _RUN_DIODE_DATA)
                 changes = _metric_changes(SimpleNamespace(**metrics), SimpleNamespace(**independent))
+                if cff is None and not document.get('pgm_controls', {}).get('dcm_available'):
+                    changes.pop('resolving_power', None)
             # Each batch's weights already include 1/N_batch, including misses at the target.
             hits[:, 3] *= launched / total
             batch[:, 3] *= added / total
@@ -22773,6 +22855,8 @@ def _internal_sample_passes(document, cfg, energy, cff, harmonic, experiment, ca
                      quality_target_met=met if adaptive else None, metric_relative_change=changes,
                      all_replicates_received=bool(np.all(group_sums > 0.)),
                      adaptive_trace_history=history)
+        if cff is None and not document.get('pgm_controls', {}).get('dcm_available'):
+            stats['fixed_optics'] = True
         return hits, metrics, stats
 
 
@@ -23170,7 +23254,7 @@ def _internal_batch_results(jobs, cfg, document, emit, evaluate, cancel, *,
 
 
 # Bump on changes to internal transport, source sampling, metrics or footprint binning.
-_INTERNAL_POINT_MODEL = 'spectral-band-0.1-v6-dcm-rings'
+_INTERNAL_POINT_MODEL = 'spectral-band-0.1-v8-physical-streams'
 _INTERNAL_METRICS = (*RESULT_FIELDS, 'centroid_x_um', 'centroid_y_um', 'rms_x_um', 'rms_y_um')
 
 
@@ -23228,6 +23312,8 @@ def _internal_cache_adequate(stats, cfg):
     if cfg['adaptive_quality_scope']=='performance':
         changes = stats.get('metric_relative_change') or {}
         for field in ('spot_hor_um','spot_ver_um','resolving_power'):
+            if field == 'resolving_power' and stats.get('fixed_optics'):
+                continue
             change = changes.get(field)
             if not _finite_nonnegative(change) or change > cfg['adaptive_metric_tolerance_pct']/100.:
                 return False
@@ -23271,15 +23357,16 @@ def scan_preflight(config, engine):
     sampling = _scan_energy_sampling(cfg,document)
     work = estimate_scan_work(cfg, document, energy_sampling=sampling)
     dcm = document['pgm_controls']['dcm_available']
+    energy_only = dcm or (not document['pgm_controls']['pgm_available'] and _heat_ml_pair(document) is None)
     kind = source_kind(document['summary']['source_type'])
-    bounded = cfg['mode'] == 'SURVEY' and not dcm
+    bounded = cfg['mode'] == 'SURVEY' and not energy_only
     grid_energies = {round(float(e),9) for e in sampling[0]}
-    grid_focus = {None} if dcm else {round(float(c),9) for c in cfg['c_values']}
+    grid_focus = {None} if energy_only else {round(float(c),9) for c in cfg['c_values']}
     selected_harmonics = set(cfg['harmonics']) if kind=='undulator' else {None}
     output = Path(cfg['output_dir']).expanduser().resolve()
     if native:
         info = inspect_beamline(rml)
-        grating = None if dcm else inspect_grating(rml)
+        grating = None if energy_only else inspect_grating(rml)
         overrides = _native_scan_controls(document,cfg)['cache_overrides']
         path, _, _ = result_paths(info,cfg['mode'],cfg,overrides=overrides)
         _, diodes = _read_optional_diodes(cfg['diode_dir'])
@@ -23287,7 +23374,7 @@ def scan_preflight(config, engine):
             fingerprints=dict(rml_sha256=document['rml_sha256'],diodes=diodes),overrides=overrides)
         values, _ = _read_scan_cache(path,context)
         policy = _adaptive_policy(cfg) if cfg['adaptive_rays'] else None
-        rows = ((value.point.job.energy_eV, None if dcm else value.point.cff, value.point.job.harmonic)
+        rows = ((value.point.job.energy_eV, None if energy_only else value.point.cff, value.point.job.harmonic)
                 for value in values.values() if policy is None or _adaptive_cache_usable(value.result,policy))
     else:
         database = output/'internal_point_cache.sqlite3'
@@ -25152,7 +25239,9 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
     if on_bragg and ml_pair is None:
         raise ValueError('On Bragg requires an ML-PGM with a multilayer premirror and grating.')
     dcm = document['pgm_controls']['dcm_available'] and not document['pgm_controls']['pgm_available'] and ml_pair is None
-    component_candidate = engine==_SCAN_INTERNAL and point is None and not on_bragg and not thermal and not dcm
+    fixed_optics = not dcm and not document['pgm_controls'].get('pgm_available') and ml_pair is None
+    energy_only = dcm or fixed_optics
+    component_candidate = engine==_SCAN_INTERNAL and point is None and not on_bragg and not thermal and not energy_only
     edge_refinement = None
     previous_curve = None
     if thermal and point and 'energies_eV' in point:
@@ -25188,7 +25277,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                 edge_refinement['target'] = edge_target
     else:
         energies = energy_grid()
-    cs = np.array([1.]) if dcm or auto_bragg or on_bragg else np.array([point['cff']]) if point else cff_grid()
+    cs = np.array([1.]) if energy_only or auto_bragg or on_bragg else np.array([point['cff']]) if point else cff_grid()
     rcwa_maps = component_candidate and len(cs)>1
     bragg_map = rcwa_maps and ml_pair is not None
     wants_footprint=engine in (_SCAN_INTERNAL,'Compare')
@@ -25219,10 +25308,12 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
     fields = {k:np.full(shape,np.nan) for k in RESULT_FIELDS}
     done = np.zeros(shape,bool)
     metadata = dict(application=SCRIPT_VERSION,config=cfg,beamline=document,mode='PRECISION',optics_mode=cfg['optics_mode'],
-                    engine=engine,monochromator_type='DCM' if dcm else 'PGM',scan_axis='energy' if dcm else 'energy_c',
-                    effective_controls=controls,reference_c=None if dcm else float(cs[0]),
+                    engine=engine,monochromator_type='DCM' if dcm else 'Fixed optics' if energy_only else 'PGM',scan_axis='energy' if energy_only else 'energy_c',
+                    effective_controls=controls,reference_c=None if energy_only else float(cs[0]),
                     source_flux_model=('Internal detailed radiation packets' if engine==_SCAN_INTERNAL else 'RayUI native RML source'),
                     source_band='0.1% full width',number_rays=cfg['rays_per_point'])
+    if fixed_optics:
+        metadata['resolution_note'] = 'Fixed optics · 0.1% source window cannot determine intrinsic resolving power.'
     if footprint_element is not None:
         metadata['footprint_element'] = footprint_element
     if all_element_footprints:
@@ -25263,12 +25354,12 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
         if engine != _SCAN_INTERNAL:
             emit(dict(type='message',message='Workbench contamination films apply to the Internal tracer only.'))
     if point and (not np.all(np.isfinite(energies) & (energies>0)) or
-                  (not dcm and not auto_bragg and (point['cff'] is None or not math.isfinite(point['cff']) or point['cff']<=1))):
+                  (not energy_only and not auto_bragg and (point['cff'] is None or not math.isfinite(point['cff']) or point['cff']<=1))):
         raise ValueError('Specify a positive photon energy and a PGM c greater than one.')
     source_jobs_by_energy = {}
     midpoint_source_jobs = []
     profile_energies = np.asarray(energies, dtype=float)
-    if (is_undulator and engine != _SCAN_RAY and not point and not dcm
+    if (is_undulator and engine != _SCAN_RAY and not point and not energy_only
             and (cfg['mode'] == 'SURVEY' or bragg_map) and len(energies) > 1):
         midpoint_energies = (energies[:-1] + energies[1:]) / 2.0
         profile_energies = np.unique(np.concatenate((energies, midpoint_energies)))
@@ -25277,7 +25368,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             previous_profile = (previous_curve['metadata'].get('source_profile') or {}) if previous_curve else {}
             # Refinement must retain the original curve's selection convention.
             central_cone = not previous_curve or previous_profile.get('model') == _CENTRAL_CONE_SOURCE_PROFILE_MODEL
-            profile_c = point.get('cff') if point else float(cs[0]) if len(cs) == 1 and not dcm else None
+            profile_c = point.get('cff') if point else float(cs[0]) if len(cs) == 1 and not energy_only else None
             selected_profile_jobs, profile_meta = _internal_source_profile_jobs(
                 document,dict(cfg,_gap_profile_c=profile_c),profile_energies,cfg['harmonics'],emit,
                 pool_factory=scan_pool,central_cone=central_cone,
@@ -25433,12 +25524,12 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
             if source_job is not None and source_job.source_flux is not None:
                 fields['source_flux'][i,j] = float(source_job.source_flux)
             distance=abs(float(energy)-reference_energy)/max(reference_energy,1.)
-            if not on_bragg:
+            if not on_bragg and not energy_only:
                 distance+=abs(float(c)-reference_c)/max(reference_c,1.)
             if distance<best_distance:
                 nearest_index=len(jobs)
                 best_distance=distance
-            jobs.append((j,i,float(energy),None if dcm else float(c),harmonic,False))
+            jobs.append((j,i,float(energy),None if energy_only else float(c),harmonic,False))
     total_points = len(jobs)
     if not total_points:
         if reachable and ml_pair is not None:
@@ -25453,7 +25544,7 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
     # SURVEY is adaptive even when the entered raster happens to fit below the
     # point cap. Otherwise a 459-cell raster under a 500-point limit is traced
     # uniformly and no refinement candidates are ever considered.
-    sparse = grid and not dcm and cfg['mode']=='SURVEY'
+    sparse = grid and not energy_only and cfg['mode']=='SURVEY'
     if grid:
         metadata['mode'] = cfg['mode']
     if sparse:
@@ -25568,6 +25659,8 @@ def _engine_scan_points_with_pool(request, cfg, emit, preview, cache, stack):
                     with cache.db:
                         cache.put(_internal_cache_key(scope,*job[2:5]),metrics[_SCAN_INTERNAL],stats,footprint)
                 j,i,energy,cff,harmonic,_=job
+                if fixed_optics:
+                    metrics[primary] = dict(metrics[primary], resolving_power=math.nan)
                 if 0 <= j < len(energies) and 0 <= i < len(cs):
                     for key in fields: fields[key][i,j]=metrics[primary][key]
                     done[i,j]=True
@@ -26362,7 +26455,8 @@ def run_source_trace_worker(request_file, output_path):
                 synchronization = calculate_gap_tuning(document, options, energy, request.get('gap_c'), harmonic,
                                                        cancel, notify)
                 resonance = synchronization['resonance_ev']
-            detailed=calculate_source_radiation(document,grid_size=request.get('grid_size',181),
+            from .source_cache import detailed_source
+            detailed=detailed_source(document,grid_size=request.get('grid_size',181),
                 half_angle_mrad=request.get('half_angle_mrad'),tuning_cache_directory=request.get('tuning_cache_directory'),
                 resonance_ev=resonance, **common)
             if synchronization:

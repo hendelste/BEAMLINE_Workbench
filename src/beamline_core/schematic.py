@@ -33,7 +33,7 @@ _OPTICS = {
     'aperture': ('Aperture', paint.MUTED),
     'slit': ('Slit', paint.INK),
     'foil': ('Filter', paint.AMBER),
-    'detector': ('Image plane', paint.BLUE),
+    'detector': ('Image plane (passive)', paint.BLUE),
     'unknown': ('Other element', '#778691'),
 }
 
@@ -462,7 +462,7 @@ def build_schematic_figure(layout, figure=None, *, longitudinal_range=None, view
     handles = [Line2D([], [], lw=3, color=_BEAM, label='Nominal beam')]
     if source_axis is not None:
         handles.append(Line2D([],[], lw=.85, ls=_SOURCE_AXIS_STYLE, color=_SOURCE_AXIS, label='Source axis'))
-    handles.extend(Line2D([],[], marker='s', markersize=6.5, ls='none', color=colour, label=label)
+    handles.extend(Line2D([],[], marker='o' if kind == 'detector' else 's', markersize=6.5, ls='none', color=colour, label=label)
                    for kind,(label,colour) in _OPTICS.items() if kind in kinds)
     has_continuation = any(not segments.get((a['component']['name'],b['component']['name']), {}).get('transmitted', False)
                            for a,b in zip(stations,stations[1:]))
