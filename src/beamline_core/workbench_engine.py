@@ -13313,21 +13313,26 @@ def _trace_alignment_check(local_positions, ray_ids, origin, basis, previous,
     origin = np.asarray(origin,dtype=float)
     normal = basis[:,normal_index]
 
-    def residual(test_origin, selected):
-        errors=[]
-        for index,item in selected:
-            point = np.asarray(item['position_mm'],dtype=float)
-            direction = np.asarray(item['direction'],dtype=float)
-            actual = test_origin+basis@local_positions[index]
-            delta=actual-point
-            along=float(np.dot(delta,direction)/np.dot(direction,direction))
-            errors.append(float(np.linalg.norm(delta-along*direction)))
-        return max(errors,default=0.)
+    indices = [index for index, _ in pairs]
+    points = np.asarray([item['position_mm'] for _, item in pairs], dtype=float)
+    directions = np.asarray([item['direction'] for _, item in pairs], dtype=float)
+    offsets = (basis @ np.asarray(local_positions, dtype=float)[indices, :, None])[..., 0]
+
+    def dot_rows(left, right):
+        return (left[:, None, :] @ right[:, :, None])[:, 0, 0]
+
+    def residual(test_origin, start=0):
+        delta = (test_origin + offsets[start:]) - points[start:]
+        vectors = directions[start:]
+        along = dot_rows(delta, vectors) / dot_rows(vectors, vectors)
+        errors = delta - along[:, None] * vectors
+        return float(np.sqrt(dot_rows(errors, errors)).max())
 
     tolerance = 0.001  # Raw positions/directions have ~15 digits, not S0's 6.
     correction=np.zeros(3)
     checked=pairs
-    if residual(origin,pairs)>tolerance and register:
+    maximum = residual(origin)
+    if maximum > tolerance and register:
         if len(pairs)<4:
             raise ValueError(f'Too few matching rays to verify the {model} raw-coordinate origin.')
         fit_count=max(2,len(pairs)//2)
@@ -13351,18 +13356,22 @@ def _trace_alignment_check(local_positions, ray_ids, origin, basis, previous,
             raise ValueError(f'{model} raw-coordinate registration exceeds its physical tangent bounds.')
         origin=registered
         report['fitted_rays']=len(fitted)
-    maximum=residual(origin,checked)
+        maximum = residual(origin, fit_count)
     if maximum>tolerance:
         raise ValueError(f'Exported-ray world transforms disagree ({maximum:.6g} mm trajectory residual).')
     angular_maximum=0.
     if local_directions is not None:
-        for index,item in pairs:
-            vector=basis@np.asarray(local_directions[index],dtype=float)
-            old=np.asarray(item['direction'],dtype=float)
-            if np.linalg.norm(vector)<1e-12 or np.linalg.norm(old)<1e-12:
-                raise ValueError('A matched exported ray has a zero direction vector.')
-            vector/=np.linalg.norm(vector);old/=np.linalg.norm(old)
-            angular_maximum=max(angular_maximum,math.atan2(float(np.linalg.norm(np.cross(vector,old))),float(vector@old)))
+        vectors = (basis @ np.asarray(local_directions, dtype=float)[indices, :, None])[..., 0]
+        norms = np.sqrt(dot_rows(vectors, vectors))
+        previous_norms = np.sqrt(dot_rows(directions, directions))
+        if np.any(norms < 1e-12) or np.any(previous_norms < 1e-12):
+            raise ValueError('A matched exported ray has a zero direction vector.')
+        vectors /= norms[:, None]
+        directions /= previous_norms[:, None]
+        cross = np.cross(vectors, directions)
+        sines = np.sqrt(dot_rows(cross, cross))
+        cosines = dot_rows(vectors, directions)
+        angular_maximum = max(map(math.atan2, sines, cosines))
         if angular_maximum>1e-7:
             raise ValueError(f'Exported-ray world directions disagree ({angular_maximum:.6g} rad).')
     report.update(status='verified-independent-holdout' if report['fitted_rays'] else 'verified',
@@ -13413,21 +13422,36 @@ def _trace_projected_density(spool,statistics,end_z_mm,planes=81,bins=128,check_
             if not raw:break
             cancel()
             yield np.frombuffer(raw,dtype='<f8').reshape(-1,5)
+    # Project in small plane-major tiles. Keep the ray order within each
+    # histogram and the original block boundaries for identical weighted sums.
+    tile_size = 16
+    def projections(block, dim):
+        position = np.ascontiguousarray(block[:,dim])
+        slope = np.ascontiguousarray(block[:,dim+2])
+        for begin in range(0,len(z),tile_size):
+            sl = slice(begin, begin+tile_size)
+            values = offset[sl,None] * slope
+            values += position
+            yield sl, values
     for block in blocks():
         for dim in (0,1):
-            values=block[:,dim,None]+block[:,dim+2,None]*offset
-            lower[dim]=np.minimum(lower[dim],values.min(axis=0))
-            upper[dim]=np.maximum(upper[dim],values.max(axis=0))
+            for sl, values in projections(block, dim):
+                lower[dim,sl] = np.minimum(lower[dim,sl], values.min(axis=1))
+                upper[dim,sl] = np.maximum(upper[dim,sl], values.max(axis=1))
     pad=np.maximum(1.e-9,np.maximum(abs(lower),abs(upper))*1.e-12)
     lower-=pad;upper+=pad
     widths=(upper-lower)/bins
     counts=np.zeros((2,len(z),bins))
     for block in blocks():
+        weights = np.ascontiguousarray(block[:,4])
         for dim in (0,1):
-            values=block[:,dim,None]+block[:,dim+2,None]*offset
-            indices=np.clip(((values-lower[dim])/widths[dim]).astype(np.int64),0,bins-1)
-            for col in range(len(z)):
-                counts[dim,col]+=np.bincount(indices[:,col],weights=block[:,4],minlength=bins)
+            for sl, values in projections(block, dim):
+                values -= lower[dim,sl,None]
+                values /= widths[dim,sl,None]
+                values.clip(0, bins - 1, out=values)
+                indices = values.astype(np.intp)
+                for col, row in enumerate(indices,sl.start):
+                    counts[dim,col]+=np.bincount(row,weights=weights,minlength=bins)
     result=dict(z_edges_mm=edges.tolist(),z_mm=z.tolist(),sum_weights=float(statistics['sum_weights']),
                 unit=weight_unit+'/mm',population='All positive-weight outgoing rays; projected over the other transverse coordinate.',
                 bins=int(bins),normalization='One common absolute colour scale for all drifts and both projections.')
@@ -13459,7 +13483,10 @@ def _trace_numeric_blocks(stream,delimiter,columns):
 def _trace_table_blocks(path,target,native_weight_scale):
     keys=('RN','OX','OY','OZ','DX','DY','DZ','S0')
     if path.suffix=='.npy':
-        rays=np.load(path,mmap_mode='r',allow_pickle=False)
+        # Avoid mapping overhead for small local exports. Larger tables
+        # stay file-backed and are still consumed in bounded blocks.
+        mode = 'r' if path.stat().st_size > 16 * 1024**2 else None
+        rays = np.load(path, mmap_mode=mode, allow_pickle=False)
         try:
             if rays.ndim!=1 or not rays.dtype.names or any(
                     k not in rays.dtype.names or rays.dtype[k]!=np.dtype('<f8') for k in keys):
@@ -13468,7 +13495,8 @@ def _trace_table_blocks(path,target,native_weight_scale):
                 rows=rays[start:start+8192]
                 yield np.column_stack([rows[k] for k in keys])
         finally:
-            rays._mmap.close()
+            if isinstance(rays, np.memmap):
+                rays._mmap.close()
         return
     with path.open('r',encoding='utf-8-sig',newline='') as stream:
         declaration=stream.readline().rstrip('\r\n')
@@ -13540,7 +13568,8 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
             if np.any(~np.isfinite(block[:,-1])) or np.any(block[:,-1]<0):
                 raise ValueError('RAY export contains invalid or negative S0 weights.')
             positive=block[:,-1]>0;zero_weight+=int((~positive).sum())
-            block=block[positive]
+            if not positive.all():
+                block=block[positive]
             if not len(block):return
             if not np.all(np.isfinite(block)):
                 raise ValueError('RAY export contains nonfinite ray coordinates.')
@@ -13572,8 +13601,11 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
             projectable=np.abs(direction[:,2])>1e-9
             backward+=int((direction[:,2]<-1.e-9).sum())
             nonforward+=int((~projectable).sum())
-            world=world[projectable];direction=direction[projectable]
-            selected=block[projectable]
+            if projectable.all():
+                selected=block
+            else:
+                world=world[projectable];direction=direction[projectable]
+                selected=block[projectable]
             if not len(selected):return
             state=_trace_world_state(world,direction,float(reference_z_mm))
             moments.add(state,selected[:,-1])
