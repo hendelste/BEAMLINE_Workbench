@@ -253,10 +253,10 @@ class WorkspaceNavigation:
         elif key == 'examples':
             from .paths import prepare_examples
             directory = prepare_examples()
-            paths = sorted(directory.rglob('*.rml'))
+            paths = sorted(p for p in directory.rglob('*.rml') if not p.name.startswith('.'))
             if not paths:
                 directory = BASE_DIR / 'files'
-                paths = sorted(directory.rglob('*.rml'))
+                paths = sorted(p for p in directory.rglob('*.rml') if not p.name.startswith('.'))
             hint('Select a RayUI beamline to inspect in Design.')
             def load(path):
                 self._activate_beamline_rml(path, show_error=True)

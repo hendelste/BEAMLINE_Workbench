@@ -1,6 +1,14 @@
-# BEAMLINE Workbench 0.902
+# BEAMLINE Workbench 0.903
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
+
+## Updates in 0.903
+
+- **Fixed optics** follow the RML geometry. Run an energy scan or trace a point without a grating or crystal. PINK retains the multilayer cylinder at its stored incidence. **More → ML mirror response** displays the isolated coating response versus energy and grazing angle. This diagnostic leaves the beamline geometry unchanged. A narrow input window cannot determine the intrinsic bandpass, so fixed optics omit resolving power.
+- Intermediate image planes record hits without moving the physical start of the next drift. Adding a screen preserves the random samples for slope errors and slit diffraction. Recalculate affected scans and power maps. Old saved results remain historical.
+- The internal mirror model estimates loss of specular intensity from the outer surface RMS for bare two-film and multilayer coatings. It uses the factor exp[−(4πσ sin θ / λ)²] with grazing angle θ. This approximation keeps the smooth-stack absorption and accounts separately for scattering. It does not model roughness correlations, interdiffusion or the angular distribution of diffuse scattering.
+- Detailed source radiation is cached independently of downstream optics. Gap tuning, aperture acceptance and harmonic contributions remain beamline-specific. Broadband and Heatload can reuse the same completed data in memory.
+- Misalignment reloads the active beamline and starts from the source reference energy and harmonic. Logarithmic 3D surfaces retain physical tick labels. Thermal views label any enlargement of short axes.
 
 ## Updates in 0.902
 
@@ -123,7 +131,7 @@ Full-scan live plots use the nominal photon energy on the horizontal axis. Durin
 
 **Temperature field** in **Cooling & deformation** marks the steady surface maximum and the two PT100 temperatures on the colour scale. The probes sample the centre of each mechanical end face. **PT100 US** is upstream and **PT100 DS** is downstream along the incident beam projected onto the optic length. Transient scans identify both ends at the first scan point and keep them fixed for the scan. Results with no known longitudinal beam direction label the ends by their local coordinates. The temperature views and data exports include the steady and time-dependent readings in °C.
 
-**Export ASCII** saves the currently displayed plot in a tab-separated `.txt` file with variable names and units in the first row. An undulator scan starts with the numeric harmonic, including scans of a single harmonic. Dipole plots omit this column. At a shared harmonic boundary, the two branch values retain their own harmonic numbers. Curves on the same grid share coordinate columns. Energy/c maps start with harmonic, energy and c, followed by the plotted quantity. Missing values are left blank. Choose the decimal comma or decimal point to match your import settings.
+**Export exact ASCII** in the energy views saves calculated grid points, statistics and a width status. **More → Export plot data** includes displayed interpolation. The plot export saves the currently displayed plot in a tab-separated `.txt` file with variable names and units in the first row. An undulator scan starts with the numeric harmonic, including scans of a single harmonic. Dipole plots omit this column. At a shared harmonic boundary, the two branch values retain their own harmonic numbers. Curves on the same grid share coordinate columns. Energy/c maps start with harmonic, energy and c, followed by the plotted quantity. Missing values are left blank. Choose the decimal comma or decimal point to match your import settings.
 
 For a supported multilayer premirror and grating pair, **Beam comparison** and both transient scans use **Bragg auto**. The heat load and optical traces share one PGM pose per energy, including during a harmonic change at fixed photon energy. Where the half-power bands do not overlap, the scan uses the setting with the highest combined M2 reflectivity and grating efficiency. **Bragg · transmission** shows the traced transmission to the sample. **Bragg · power & footprints** shows effective c, absorbed broadband power on M2 and the grating, and the interval containing the central 90% of absorbed power along each optic. The saved run table also records the three grazing angles and the footprint coordinates.
 

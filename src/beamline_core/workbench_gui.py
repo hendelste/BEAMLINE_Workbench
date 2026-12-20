@@ -1123,6 +1123,16 @@ def _workbench_memory_model_readout(model):
     return f'RAM model: {state} · {rate}\nVerified completed peaks: {samples:,} · {evidence}'
 
 
+def _scan_input_identity(app):
+    document = app._scan_rml_document() or {}
+    return (app.variables['rml_path'].get().strip(), document.get('rml_sha256'))
+
+
+def _scan_input_changed(app):
+    started = getattr(app, '_scan_started_with', None)
+    return started is not None and started != _scan_input_identity(app)
+
+
 def _workbench_execution_readout(event,finished=False,outcome=None):
     """Format reported runtime observations without substituting setup guesses."""
     model=event.get('memory_model') if isinstance(event.get('memory_model'),dict) else {}
@@ -2612,6 +2622,10 @@ class _MisalignmentTab:
             self.select(first_mirror if first_mirror is not None else 0)
         try:
             defaults = heatload_operating_defaults(document)
+            # Launch at the source's actual RML resonance. A stored grating
+            # setting can be out of range for the selected harmonic.
+            if defaults.get('harmonic'):
+                defaults['energy_eV'] = defaults['reference_source_energy_eV']
             for variable, value in zip(self.point, (defaults['energy_eV'], defaults['c_factor'], defaults['harmonic'])):
                 variable.set(f'{value:g}' if value is not None else '')
         except ValueError as error:
@@ -2780,6 +2794,11 @@ class _MisalignmentTab:
 
     def prepare(self, *, trace_after=False):
         selection = self.observation_choice.current()
+        current = self.app._scan_rml_document()
+        if not current or self.identity != (current['rml_sha256'], current['summary']['path']):
+            self.refresh(auto_prepare=False)
+            self.note.set('Beamline changed. Review the new settings before preparing.')
+            return
         if self.document is None or self.job is not None or selection < 0 or self.app._dcm_scan():
             return
         try:
@@ -7245,7 +7264,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 ('Before element',b['available_W']), ('Clipped / missed',b['clipped_W']),
                 ('Incident on surface',b['incident_W'])]
         for key,label in (('absorbed','Absorbed'),('diffracted','Diffracted (all orders)'),
-                          ('transmitted','Transmitted'),('reflected','Reflected')):
+                          ('transmitted','Transmitted'),('reflected','Reflected'),('scattered','Scattered (surface RMS)')):
             if key+'_W' in b:
                 rows.append((label,b[key+'_W']))
         if 'selected_order_W' in b:
@@ -7365,6 +7384,16 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                     raise ValueError('The edited input RML could not be loaded. Check Settings → Files.')
             request, output, stamp = self._heatload_request(refine=refine)
             fresh = for_cooling or 'power' in self._fresh_results
+            cached = self._heat_result
+            if (not fresh and not refine and cached and not cached.get('partial')
+                    and cached.get('cache_key') == stamp
+                    and cached.get('rml_sha256') == self._heat_document['rml_sha256']):
+                self._heatload_element_changed()
+                self._broadband_changed()
+                self._heat_status.set('Reused matching power and spectra in memory.')
+                self.status.set(f'{label} ready')
+                self.activity.set(f'{label} ready')
+                return
             directory = output/('heatload_'+_gui_datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
             directory.mkdir(parents=True,exist_ok=False)
             result_path = (directory if fresh else output/'heatload_cache')/f'heatload_{stamp}.npz'
@@ -7639,8 +7668,12 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         controls = self._pgm_controls
         return bool(controls.get('dcm_available') and not controls.get('grating_name'))
 
+    def _energy_only_scan(self):
+        return self._dcm_scan() or bool(self._scan_rml_document() and
+            not self._pgm_controls.get('pgm_available') and not _heat_ml_pair(self._scan_rml_document()))
+
     def _fixed_c_curve(self):
-        return self._energy_result_view.get() == '2d' and not self._dcm_scan()
+        return self._energy_result_view.get() == '2d' and not self._energy_only_scan()
 
     def _default_bragg_curve(self):
         document = self._scan_rml_document()
@@ -7718,11 +7751,40 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._scan_form.reveal(editor)
             editor.focus_set()
 
+    def _show_mirror_response(self, element):
+        from .mirror_response import draw_response, mirror_response
+        try:
+            energy = source_radiation_parameters(self._scan_rml_document())['reference_energy_ev']
+            response = mirror_response(element, energy)
+        except (ValueError, KeyError, TypeError) as error:
+            messagebox.showerror('ML mirror', str(error), parent=self.root)
+            return
+        popup = tk.Toplevel(self.root)
+        popup.title('ML mirror · RML reference')
+        popup.geometry('980x520')
+        popup.transient(self.root)
+        panel = _WorkbenchPlotPanel(popup)
+        popup.update_idletasks()
+        panel.redraw(lambda fig, _: draw_response(fig, element['name'], response), element['name'])
+        popup.bind('<Escape>', lambda _:popup.destroy())
+
     def _sync_energy_scan_inputs(self):
         fixed_c = self._fixed_c_curve()
         bragg = self._default_bragg_curve()
         footprint = self._footprint_active()
-        show_grid = self._energy_result_view.get() == 'map' and not self._dcm_scan()
+        show_grid = self._energy_result_view.get() == 'map' and not self._energy_only_scan()
+        if hasattr(self, '_scan_more'):
+            from .mirror_response import repeated_mirrors
+            document = self._scan_rml_document()
+            revision = (document or {}).get('rml_sha256')
+            if revision != getattr(self, '_mirror_menu_revision', None):
+                menu = self._scan_more
+                while menu.index('end') is not None and menu.index('end') > self._fixed_menu_end:
+                    menu.delete('end')
+                for mirror in repeated_mirrors(document):
+                    menu.add_command(label=f"ML mirror response · {mirror['name']}…",
+                                     command=lambda m=mirror:self._show_mirror_response(m))
+                self._mirror_menu_revision = revision
         if hasattr(self, '_scan_first_step'):
             if self._scan_rml_document() is None:
                 hint = 'Open a beamline RML to set up a scan.'
@@ -7735,14 +7797,14 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             elif fixed_c:
                 hint = 'Set the scan range or trace one point for footprints.'
             else:
-                hint = 'Set the energy range. For this monochromator the scan varies energy only.'
+                hint = 'Set the energy range. Energy only · no c scan. Fixed optics follow the RML geometry.'
             if self.scan_engine.get() == _SCAN_RAY and self.variables['undulator_sync'].get() in (BLUE_50, CUSTOM):
                 hint = 'Choose Internal (spectral) for the selected Gap detuning.'
             if self.variables['undulator_sync'].get() != ON_AXIS and getattr(self, '_transport_source', None) and self._transport_source['kind']=='undulator':
                 hint += ' Compare tracers requires Gap → On-axis resonance.'
             self._scan_first_step.set(hint)
             for run, _, _, _ in self.scan_buttons:
-                run.configure(text='Trace On Bragg' if bragg else 'Run energy scan' if self._dcm_scan() else
+                run.configure(text='Trace On Bragg' if bragg else 'Run energy scan' if self._energy_only_scan() else
                                    'Run energy map' if show_grid else 'Run energy curve')
         if footprint:
             self._scan_range_row.pack_forget()
@@ -7974,7 +8036,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         _parameter_icon(setup, 'settings')
         self._scan_plan_button=plan=ttk.Button(row,text='Preview workload…',style='Compact.TButton',command=self._show_scan_plan)
         opened=ttk.Button(result_bar,text='Open scan result…',style='Compact.TButton',command=self.open_result)
-        export=ttk.Button(result_bar,text='Export ASCII…',style='Compact.TButton',command=self.export_data,state='disabled')
+        export=ttk.Button(result_bar,text='Export exact ASCII…',style='Compact.TButton',command=self.export_exact_data,state='disabled')
         for button in (opened,export):
             button.pack(side='left',padx=(0,5))
         self._result_cache_button(result_bar, 'energy').pack(side='left', padx=(0,5))
@@ -7983,9 +8045,12 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         run.pack(fill='x',pady=(3,0))
         tools=ttk.Menubutton(result_bar,text='More',style='Compact.TMenubutton',direction='below')
         actions=tk.Menu(tools,tearoff=False)
+        self._scan_more = actions
+        actions.add_command(label='Export plot data (may be interpolated)…', command=lambda:self.export_data(plot=True))
         actions.add_command(label='Diode calculator…',command=lambda:self.scan_context.diode_dialog())
         actions.add_separator()
         actions.add_command(label='Delete stored trace cache…',command=self._empty_scan_cache)
+        self._fixed_menu_end = actions.index('end')
         tools.configure(menu=actions)
         tools.pack(side='left',padx=(0,5))
         self._refine_button = ttk.Menubutton(result_actions,text='Refine map…',style='Compact.TMenubutton',state='disabled')
@@ -9012,7 +9077,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                     density_hint += ' · edited'
             else:
                 density_hint = ('DCM detected · grating line density and c factors do not apply.'
-                                if controls.get('dcm_available') else 'No PGM grating found in the selected RML.')
+                                if controls.get('dcm_available') else 'Fixed RML optics · trace by energy without c.')
             if controls.get('exit_slit_name'):
                 height = controls.get('exit_slit_height_mm')
                 value_text = ('unavailable' if height is None else
@@ -9259,7 +9324,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         except (ValueError, TypeError, KeyError):
             activity = {key: True for key in self.variables}
         controls = getattr(self,'_pgm_controls',{})
-        dcm=self._dcm_scan()
+        dcm=self._energy_only_scan()
         activity['c_values']=not dcm
         if 'grating_line_density_l_mm' in self.variables:
             activity['grating_line_density_l_mm'] = bool(controls.get('pgm_available') and controls.get('grating_name'))
@@ -9282,8 +9347,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         else:
             self._survey_section.grid_remove()
         native_controls = []
-        for key in ('source_selection_max_queries','undulator_flux_range_decades','harmonic_overlap_points_per_side'):
-            native_controls.extend(self._field_widgets[key])
+        for key in ('source_selection_max_queries','undulator_flux_range_decades','harmonic_overlap_points_per_side',
+                    'startup_timeout_s','command_timeout_s','trace_timeout_s','export_timeout_s'):
+            native_controls.extend(self._field_widgets.get(key, ()))
         for widget in native_controls:
             if fixed:
                 widget.grid_remove()
@@ -11121,6 +11187,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._pgm_rml_identity = os.path.normcase(str(path.resolve()))
             self._refresh_pgm_controls()
             self._sync_dcm_sampling()
+            if hasattr(self, '_misalignment_tab'):
+                self._misalignment_tab.refresh(auto_prepare=self.right_tabs.select() == str(self.tabs.get('misalignment')))
             try:self._prefill_sideview_trace_inputs(build_beamline_layout(self.rml_document,effective_controls=self._pgm_controls))
             except (ValueError,TypeError,KeyError):pass
             self.rml_caption.set(f'{path.name} · active RML values')
@@ -11272,7 +11340,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             else:
                 self._apply_pending_c_range()
                 settings = self._checked_scan_grid(self._raw_config())
-                positions = 'energies' if self._dcm_scan() else 'energy/c positions'
+                positions = 'energies' if self._energy_only_scan() else 'energy/c positions'
             settings['refine_absorption_edges'] = False
             if bragg_preview or 'energy' in self._fresh_results:
                 import tempfile
@@ -11787,8 +11855,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self.process = subprocess.Popen(workbench_command(WORKBENCH_ENTRY,'--worker',str(request_file)),**kwargs)
             self._worker_kind='scan'
             self._running_thermal=thermal
+            self._scan_started_with = _scan_input_identity(self)
             if not thermal:
-                kind = 'point' if point else 'curve' if single or self._dcm_scan() else 'map'
+                kind = 'point' if point else 'curve' if single or self._energy_only_scan() else 'map'
                 self.scan_context.start(kind, archived=bool(previous_scan or on_bragg), action=point_action)
             self.busy = True
             if fresh:
@@ -12033,6 +12102,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             return
         try:
             state = terminal or ('stopping' if self.cancel_requested else 'live')
+            if _scan_input_changed(self):
+                return
             bundle = reply['bundle']
             if bundle['metadata'].get('thermal_comparison'):
                 self._accept_thermal_result(bundle,reply['path'],preview_state=state)
@@ -12123,7 +12194,10 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._reset_live_previews(terminal=True)
             self._worker_result_path = event.get('result_path',event.get('path',event.get('directory')))
             self._event_log(event.get('message') or 'Scan completed')
-            if self._worker_result_path:
+            if self._worker_result_path and _scan_input_changed(self):
+                self.status.set('Beamline changed · previous scan saved without replacing the active view')
+                self._event_log(f'Previous scan saved at {self._worker_result_path}')
+            elif self._worker_result_path:
                 try:
                     bundle=load_result(self._worker_result_path)
                     if bundle['metadata'].get('thermal_comparison'):
@@ -12902,6 +12976,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                     caption += f" {float(config.get('undulator_offset_ev', 0.)):+g} eV"
             if _on_bragg_result(bundle):
                 caption += ' · ML-PGM On Bragg'
+            elif metadata.get('monochromator_type') == 'Fixed optics':
+                caption += ' · Fixed RML optics'
             elif metadata.get('ml_scan'):
                 caption += ' · ML-PGM at scan E/c'
             if model==_SCAN_INTERNAL:
@@ -13008,7 +13084,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         result_is_dcm=(metadata.get('monochromator_type')=='DCM' or
             (isinstance(result_beamline,dict) and inspect_pgm_controls(result_beamline).get('dcm_available',False)))
         on_bragg = _on_bragg_result(bundle)
-        energy_only = result_is_dcm or on_bragg
+        energy_only = result_is_dcm or _energy_only_result(bundle)
         self._update_map_section_choices(bundle if not energy_only and len(c_values)>1 else None)
         self.statistics_tabs.tab(self.statistics_map_tab,text='Energy curve' if energy_only else 'Map')
         if metadata.get('all_element_footprints') or self._footprint_only_result():
@@ -13053,6 +13129,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         index = int(np.argmin(abs(c_values-reference))) if len(c_values) and math.isfinite(reference) else 0
         self.c_index.set(index)
         self.c_label.set('On Bragg' if on_bragg else 'c: n/a (DCM)' if result_is_dcm
+                         else 'Fixed optics' if energy_only
                          else f'c = {c_values[index]:g}' if len(c_values) else '—')
         rml = metadata.get('beamline')
         same_rml = False
@@ -13106,6 +13183,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             return
         c_value = self._selected_c()
         self.c_label.set('On Bragg' if _on_bragg_result(self.result) else
+                         'Fixed optics' if self.result['metadata'].get('monochromator_type') == 'Fixed optics' else
                          'c: n/a (DCM)' if _energy_only_result(self.result) else f'c = {c_value:g}')
         self.dirty['2d'] = True
         if self.scan_views['map'].get()==self.overview_label:
@@ -13465,7 +13543,19 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         except Exception as exc:
             messagebox.showerror('Export ASCII',str(exc),parent=self.root)
 
-    def export_data(self,*,thermal=False):
+    def export_exact_data(self):
+        from .workbench_engine import export_result_csv
+        if self.result is None:
+            messagebox.showinfo('Export ASCII','Run a scan or open a saved result first.',parent=self.root)
+            return
+        path, profile = self._ask_ascii_export('Export exact scan points', 'scan_exact.txt')
+        if path:
+            try:
+                export_result_csv(self.result, path, profile=profile, exact_only=True)
+            except (OSError, ValueError, KeyError) as error:
+                messagebox.showerror('Export ASCII', str(error), parent=self.root)
+
+    def export_data(self,*,thermal=False,plot=False):
         result = self._thermal_result if thermal else self.result
         if result is None:
             messagebox.showinfo('Export ASCII','Run a scan or open a saved result first.',parent=self.root)
@@ -13477,6 +13567,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             key = self._energy_result_view.get()
             view = self.scan_views[key].get()
         filename = view.lower()
+        if plot:
+            filename += '_plot_interpolated'
         if view==_TRANSMISSION_C_VIEW:
             section = self.map_section_keys.get(self.map_section_energy.get())
             if section:
