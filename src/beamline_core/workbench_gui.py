@@ -3198,7 +3198,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self.sideview_trace_energy = tk.StringVar(value='500')
         self.sideview_trace_c = tk.StringVar(value='2.25')
         self.sideview_trace_rays = tk.StringVar(value='100000')
-        self.sideview_tracer = tk.StringVar(value='RayUI')
+        self.sideview_tracer = tk.StringVar(value='Internal')
         self.sideview_optics_mode = tk.StringVar(value='fast')
         self.sideview_trace_status = tk.StringVar(value='Trace beam shows the weighted divergence, beam widths and path at the selected operating point.')
         self.sideview_schematic_hint = tk.StringVar(value='Export figure saves a 16:9 schematic. Choose PDF or SVG for editable vector graphics.')
@@ -10013,7 +10013,6 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         return kwargs
 
     def _select_sideview_tracer(self, event):
-        self._sideview_tracer_explicit = True
         self._sync_sideview_trace_controls()
         if not self.busy:
             if self.sideview_tracer.get() == 'Internal':
@@ -10025,21 +10024,13 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         import tempfile
         if self.busy or self.closing:
             return
-        if not getattr(self, '_sideview_tracer_explicit', False):
-            try:
-                launcher = resolve_rayui_executable(self.variables['ray_executable'].get())
-                available = launcher.is_file() and (os.name == 'nt' or os.access(launcher, os.X_OK))
-            except (OSError, ValueError):
-                available = False
-            document = getattr(self, 'rml_document', None) or {}
-            wave = is_wave_source(document.get('source', {}).get('type', ''))
-            default = 'RayUI' if available or wave else 'Internal'
-            if self.sideview_tracer.get() != default:
-                self.sideview_tracer.set(default)
-                self._sync_sideview_trace_controls()
-            if not available:
-                return
         if self.sideview_tracer.get() != 'RayUI' or 'sideview' in self._fresh_results:
+            return
+        try:
+            launcher = resolve_rayui_executable(self.variables['ray_executable'].get())
+            if not launcher.is_file() or (os.name != 'nt' and not os.access(launcher, os.X_OK)):
+                return
+        except (OSError, ValueError):
             return
         process = getattr(self, '_sideview_session', None)
         if process is not None and process.poll() is None:
@@ -10115,6 +10106,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             if not self._resolve_rml_selection():return
             energy,c_factor,number_rays=self._sideview_trace_request_values()
             tracer=self.sideview_tracer.get()
+            if tracer == 'Internal' and is_wave_source(self.rml_document['source']['type']):
+                raise ValueError('Undulator Source requires WAVE. Select RayUI in Side view to trace this source.')
             engine=self.SIDEVIEW_TRACERS[tracer]
             config=_diagnostic_trace_config(dict(self.transfer_point(self._raw_config(),energy),optics_mode=self.sideview_optics_mode.get()),
                                             number_rays,engine=engine)

@@ -167,7 +167,7 @@ class SideViewStartupTests(unittest.TestCase):
         app.variables = {'ray_executable': Mock()}
         app.variables['ray_executable'].get.return_value = engine.sys.executable
         app.sideview_tracer = Mock()
-        app.sideview_tracer.get.return_value = 'RayUI'
+        app.sideview_tracer.get.return_value = 'Internal'
         app.sideview_tracer.set.side_effect = lambda value: setattr(app.sideview_tracer.get, 'return_value', value)
         app.sideview_optics_mode = Mock()
         app.sideview_optics_mode.get.return_value = 'fast'
@@ -179,7 +179,8 @@ class SideViewStartupTests(unittest.TestCase):
 
     def test_prepare_only_once_and_release_on_explicit_internal(self):
         app = self.app
-        app._prepare_sideview()
+        app.sideview_tracer.set("RayUI")
+        app._select_sideview_tracer(None)
         path, output, persistent, _ = app._sideview_process.call_args.args
         self.assertIsNone(output)
         self.assertTrue(persistent)
@@ -193,23 +194,22 @@ class SideViewStartupTests(unittest.TestCase):
         app._prepare_sideview()
         app._sideview_process.assert_called_once()
 
-    def test_missing_launcher_falls_back_and_fresh_run_skips_preparation(self):
+    def test_internal_stays_selected_even_with_launcher_or_wave(self):
         app = self.app
+        for source in ('Dipole', 'Undulator Source'):
+            app.rml_document = {'source': {'type': source}}
+            app._prepare_sideview()
+            self.assertEqual(app.sideview_tracer.get(), 'Internal')
+        app._sideview_process.assert_not_called()
+
+    def test_missing_launcher_and_fresh_run_skip_preparation(self):
+        app = self.app
+        app.sideview_tracer.set('RayUI')
         app.variables['ray_executable'].get.return_value = 'absent-rayui-launcher'
         app._prepare_sideview()
-        self.assertEqual(app.sideview_tracer.get(), 'Internal')
         app.variables['ray_executable'].get.return_value = engine.sys.executable
         app._fresh_results.add('sideview')
         app._prepare_sideview()
-        self.assertEqual(app.sideview_tracer.get(), 'RayUI')
-        app._sideview_process.assert_not_called()
-
-    def test_wave_does_not_fall_back_to_internal_dipole(self):
-        app = self.app
-        app.rml_document = {'source': {'type': 'Undulator Source'}}
-        app.variables['ray_executable'].get.return_value = 'absent-rayui-launcher'
-        app._prepare_sideview()
-        self.assertEqual(app.sideview_tracer.get(), 'RayUI')
         app._sideview_process.assert_not_called()
 
 
