@@ -13693,8 +13693,63 @@ def _traced_alias_input(path):
         if error:_notify('message',message=f'Could not remove temporary SideView RML {temporary.name}: {error}')
 
 
+class SideViewSession:
+    """Own one native binary RAY client for sequential SideView requests."""
+
+    def __init__(self):
+        self.client = None
+        self._key = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        client, self.client = self.client, None
+        self._key = None
+        if client is not None:
+            client.close()
+
+    @staticmethod
+    def _resources(original):
+        # Resolve relative resource references beside the original RML.
+        files = set()
+        for node in ET.parse(original).iter('param'):
+            paths = [node.get('relative'), node.get('absolute')]
+            if node.get('id', '').lower().endswith('file'):
+                paths.append((node.text or '').strip())
+            for path in filter(None, paths):
+                files.add(original.parent / path)
+        return [_file_fingerprint(path) for path in sorted(files)]
+
+    @contextlib.contextmanager
+    def connect(self, original, digest, aliased, config):
+        key = (original, digest, hashlib.sha256(aliased.read_bytes()).digest(),
+               self._resources(original), _file_fingerprint(RAY_BACKGROUND_EXE),
+               ray_thread_policy(config), config['optics_mode'])
+        try:
+            if self.client is not None and (key != self._key or self.client.process.poll() is not None):
+                self.close()
+            reused = self.client is not None
+            if not reused:
+                self.client = _SideViewRayClient(RAY_BACKGROUND_EXE, worker_id='SideView',
+                                                 role='SideView diagnostic')
+                self.client.start()
+                self.client.load(aliased)
+                self._key = key
+            yield self.client, reused
+            # Legacy CSV exports accumulate selections across traces.
+            if not self.client._raw_advertised or self.client._xml_backend:
+                self.close()
+        except BaseException:
+            self.close()
+            raise
+
+
 def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_path,
-                           event_callback=None, cancel_file=None):
+                           event_callback=None, cancel_file=None, *, session=None):
     """One explicitly requested RAY trace and streaming, per-element diagnostics.
 
     Call in an isolated worker, just like run_scan. The caller atomically writes
@@ -13735,14 +13790,14 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                     with _traced_alias_input(prepared) as (aliased,aliases):
                         source=aliases[info.source];target=aliases[info.target]
                         _notify('stage',stage='SideView RAY setup',message='Prepare one exported-ray diagnostic trace')
-                        with _SideViewRayClient(RAY_BACKGROUND_EXE,worker_id='SideView',role='SideView diagnostic') as ray:
+                        phase_started=time.perf_counter()
+                        owner = SideViewSession() if session is None else contextlib.nullcontext(session)
+                        with owner as active, active.connect(original, original_hash, aliased, cfg) as (ray, reused):
                             ray.point_context=dict(energy_eV=energy,cff=cff)
-                            phase_started=time.perf_counter()
-                            ray.load(aliased)
                             if Path(prepared)==original:
                                 for setting in controls['parameter_settings']:
                                     ray.setparam_numeric_if_needed(aliases[setting['element']],setting['parameter'],setting['value'])
-                            binary=ray.supports_raw_tables(source)
+                            binary=reused or ray.supports_raw_tables(source)
                             bytes_per_ray=160 if binary else 320*max(1,2*len(document['components'])-1)
                             if _trace_shutil.disk_usage(directory).free<rays*bytes_per_ray+64*1024**2:
                                 raise OSError('Insufficient temporary disk space for the requested ray tables.')
@@ -13952,7 +14007,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
             controls=controls,energy_ev=energy,cff=cff,number_rays=rays,harmonic=chosen_harmonic,
             experiment_target=info.target, optics_mode=cfg['optics_mode'],source_flux=source_flux,sample_flux=flux,
             segments=segments,streams=streams,frame_checks=frame_checks,frame_repair=frame_repair,notes=notes,
-            seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
+            session_reused=reused,seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
                 output_path=str(output_path),source_selection=(_CONE_SELECTION
@@ -26280,7 +26335,18 @@ def run_calculation_worker(request_file):
             fresh_cache.cleanup()
 
 
-def run_sideview_trace_worker(request_file, output_path):
+def run_sideview_session_worker():
+    """Serve sequential GUI requests until EOF or the first failed request."""
+    with SideViewSession() as session:
+        for line in sys.stdin:
+            request_file, output_path = json.loads(line)
+            code = run_sideview_trace_worker(request_file, output_path, session=session)
+            if code:
+                return code
+    return 0
+
+
+def run_sideview_trace_worker(request_file, output_path, *, session=None):
     """Capture one beam snapshot in an isolated worker process."""
     import traceback
     for stream in (sys.stdout, sys.stderr):
@@ -26292,6 +26358,8 @@ def run_sideview_trace_worker(request_file, output_path):
         engine=request.get('engine','rayui')
         if engine not in captures:
             raise ValueError(f'Unknown Side view tracer: {engine}.')
+        if session is not None and (request.get('fresh_calculation') or engine != 'rayui'):
+            session.close()
         input_path = resolve_rml_path(request['config']['rml_path'])
         input_rml = input_path.read_bytes()
         config = request['config']
@@ -26302,7 +26370,8 @@ def run_sideview_trace_worker(request_file, output_path):
             data = captures[engine](settings, energy_eV=request['energy_eV'],
                 c_factor=request['c_factor'], number_rays=request['number_rays'],
                 output_path=output_path, event_callback=_worker_event,
-                cancel_file=request.get('cancel_file'))
+                cancel_file=request.get('cancel_file'),
+                **({'session': session} if engine == 'rayui' else {}))
         if request.get('fresh_calculation'):
             data['provenance']['config']['output_dir'] = config['output_dir']
         # Publish only a complete compact result, never an incomplete export.

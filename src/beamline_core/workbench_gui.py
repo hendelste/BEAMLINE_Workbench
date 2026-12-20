@@ -9935,6 +9935,40 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 if variable is not None and math.isfinite(value) and value>0:variable.set(f'{value:g}')
         finally:self._sideview_trace_prefilling=False
 
+    def _close_sideview_session(self):
+        process = getattr(self, '_sideview_session', None)
+        self._sideview_session = None
+        if process is not None:
+            # EOF tells the idle worker to quit its own RAY process first.
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            threading.Thread(target=process.wait, daemon=True).start()
+
+    def _sideview_process(self, request_path, output, persistent, kwargs):
+        idle = getattr(self, '_sideview_idle', None)
+        if idle is not None:
+            self.root.after_cancel(idle)
+            self._sideview_idle = None
+        if not persistent:
+            self._close_sideview_session()
+            return subprocess.Popen(workbench_command(WORKBENCH_ENTRY, '--sideview-trace',
+                                    str(request_path), str(output)), env=worker_environment(), **kwargs)
+        process = getattr(self, '_sideview_session', None)
+        if process is None or process.poll() is not None:
+            self._close_sideview_session()
+            process = subprocess.Popen(workbench_command(WORKBENCH_ENTRY, '--sideview-session'),
+                                       stdin=subprocess.PIPE, env=worker_environment(), **kwargs)
+            self._sideview_session = process
+        try:
+            process.stdin.write(json.dumps([str(request_path), str(output)]) + '\n')
+            process.stdin.flush()
+        except OSError:
+            self._close_sideview_session()
+            raise
+        return process
+
     def _start_sideview_trace(self):
         if self.busy:
             return
@@ -9960,8 +9994,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             if os.name=='nt':
                 kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
             else:kwargs['start_new_session']=True
-            process=subprocess.Popen(workbench_command(WORKBENCH_ENTRY,
-                                      '--sideview-trace',str(request_path),str(output)),env=worker_environment(),**kwargs)
+            persistent = engine == 'rayui' and not request['fresh_calculation']
+            process = self._sideview_process(request_path, output, persistent, kwargs)
             self.process=process
             self._worker_kind='sideview'
             self._sideview_trace_output=output
@@ -9984,18 +10018,25 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._event_log(f'Side view {tracer} trace started · E={energy:g} eV{c_caption} · {number_rays:,} rays · {config["optics_mode"]}')
             self._sync_activity()
             def read_trace():
+                completed = False
                 try:
                     for line in process.stdout:
                         for segment in line.rstrip('\r\n').split('\r'):
                             if self.EVENT_PREFIX in segment:
                                 try:event=json.loads(segment.split(self.EVENT_PREFIX,1)[1].strip())
                                 except json.JSONDecodeError:self.queue.put(('log',segment))
-                                else:self.queue.put(('sideview_event',event))
+                                else:
+                                    self.queue.put(('sideview_event', event))
+                                    if persistent and event.get('type') == 'sideview_trace_finished':
+                                        completed = True
+                                        return
                             elif segment:self.queue.put(('log',segment))
                 finally:
-                    code=process.wait()
-                    for message in _runtime_cleanup_messages(config['rml_path'],process.pid):
-                        self.queue.put(('log',message))
+                    code = 0
+                    if not completed:
+                        code = process.wait()
+                        for message in _runtime_cleanup_messages(config['rml_path'],process.pid):
+                            self.queue.put(('log',message))
                     self.queue.put(('sideview_exit',code))
             threading.Thread(target=read_trace,name='beamline-sideview-output',daemon=True).start()
         except Exception as exc:
@@ -10064,6 +10105,11 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._update_stage_remaining(event,self._last_activity)
 
     def _finish_sideview_trace(self,code):
+        if getattr(self, '_sideview_session', None) is not None:
+            if code or self.cancel_requested or self.closing:
+                self._close_sideview_session()
+            else:
+                self._sideview_idle = self.root.after(120000, self._close_sideview_session)
         if not self.cancel_requested and not self._sideview_trace_finished and code==0:
             try:self._accept_sideview_trace(self._sideview_trace_output)
             except Exception as exc:
@@ -12242,6 +12288,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         if self.busy and self._cancel_at is not None and time.monotonic()-self._cancel_at > 18:
             self._force_stop()
         if self.closing and not self.busy:
+            self._close_sideview_session()
             if self._mono_design is not None:
                 self._mono_design.close(confirm=False)
             self._monitor.stop()
@@ -13427,6 +13474,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self.cancel_calculation()
             self.status.set('The workbench will close after the calculation stops…')
         else:
+            self._close_sideview_session()
             if self._mono_design is not None:
                 self._mono_design.close(confirm=False)
             self._closed=True

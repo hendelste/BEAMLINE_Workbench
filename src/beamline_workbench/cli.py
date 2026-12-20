@@ -21,6 +21,7 @@ from beamline_core.workbench_engine import (
     run_optimizer_worker,
     run_scan,
     run_sideview_trace_worker,
+    run_sideview_session_worker,
     run_source_trace_worker,
     scan_preflight,
 )
@@ -55,6 +56,7 @@ def main(argv=None):
     parser.add_argument('--version', action='version', version=SCRIPT_VERSION)
     parser.add_argument('--worker', metavar='REQUEST_JSON', help=argparse.SUPPRESS)
     parser.add_argument('--pgm-worker', metavar='REQUEST_JSON', help=argparse.SUPPRESS)
+    parser.add_argument('--sideview-session', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--sideview-trace', nargs=2, metavar=('REQUEST_JSON','OUTPUT_JSON'),
                         help='Trace one beam diagnostic and export its compact SideView data')
     parser.add_argument('--source-trace',nargs=2,metavar=('REQUEST_JSON','OUTPUT_NPZ'),
@@ -85,6 +87,8 @@ def main(argv=None):
         return run_heatload_worker(*args.heatload)
     if args.optimizer:
         return run_optimizer_worker(*args.optimizer)
+    if args.sideview_session:
+        return run_sideview_session_worker()
     if args.sideview_trace:
         return run_sideview_trace_worker(*args.sideview_trace)
     if args.worker:
