@@ -61,6 +61,7 @@ from beamline_core.rcwa import repeated_layer_modes, solve_modal_rcwa
 from beamline_core.rcwa_cache import RCWANodeCache
 from beamline_core.runtime import CalculationCancelled, launch_external_tracer
 from beamline_core import misalignment
+from beamline_core.rml import object_param, object_parameters, property_block, set_ray_count
 from beamline_core.rml import experiment_index, is_image_plane, _layout_parameters, _layout_scalar, _result_rml_identity
 from beamline_core.source_physics import (
     _sr_trapezoid,
@@ -290,14 +291,15 @@ class ValidationReport:
 def _param_text(obj: ET.Element | None, parameter: str) -> str | None:
     if obj is None:
         return None
-    element = obj.find(f"./param[@id='{parameter}']")
+    element = object_param(obj, parameter)
     if element is None or element.text is None:
         return None
     return element.text.strip()
 
 
 def _first_param_text(root: ET.Element, parameter: str) -> str:
-    element = root.find(f"./beamline/object/param[@id='{parameter}']")
+    element = next((p for obj in root.findall('./beamline/object')
+                    for p in object_parameters(obj) if p.get('id') == parameter), None)
     if element is None or element.text is None:
         return "n/a"
     return element.text.strip()
@@ -319,7 +321,8 @@ def inspect_beamline(path: Path) -> BeamlineInfo:
     if not source or not source_type or not target:
         raise ValueError("The source name, source type, or final beamline element is missing.")
 
-    rays_text = _param_text(source_obj, "numberRays")
+    count = object_param(source_obj, 'numberRays', root)
+    rays_text = count.text if count is not None else None
     current_text = _param_text(source_obj, "ringCurrent")
     aperture = next(
         (obj for obj in objects if obj.get("type", "").strip() == "Aperture"),
@@ -328,7 +331,7 @@ def inspect_beamline(path: Path) -> BeamlineInfo:
     reflective_optics = tuple(
         obj.get("name", "").strip()
         for obj in objects
-        if obj.find("./param[@id='reflectivityType']") is not None
+        if object_param(obj, 'reflectivityType') is not None
         and obj.get("name", "").strip()
     )
     controls=inspect_pgm_controls(root)
@@ -995,7 +998,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
         super().command('save',_quote(_ray_path(path)),STARTUP_TIMEOUT_S)
         if not path.is_file():raise RayUIError('Native Linux RAY-UI did not save its computed RML state.')
         self._xml_tree=self._xml_read_snapshot(path)
-        self._parameter_cache={(obj.get('name',''),p.get('id','')):p.text or '' for obj in self._xml_tree.findall('./beamline/object') for p in obj.findall('param') if not len(p)}
+        self._parameter_cache={(obj.get('name',''),p.get('id','')):p.text or '' for obj in self._xml_tree.findall('./beamline/object') for p in object_parameters(obj, self._xml_tree) if not len(p)}
 
     @staticmethod
     def _xml_read_snapshot(path):
@@ -1045,7 +1048,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
         if self._xml_tree is None:raise RayUIError('Load an RML before querying native Linux RAY-UI.')
         for obj in self._xml_tree.findall('./beamline/object'):
             if obj.get('name')==element:
-                for param in obj.findall('param'):
+                for param in object_parameters(obj, self._xml_tree):
                     if param.get('id')==parameter:return param
                 raise RayUIError(f'Native RML has no parameter {element}/{parameter}.')
         raise RayUIError('Native RML has no element '+str(element))
@@ -1126,7 +1129,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
                 if len(rows)!=2 or len(rows[0])!=len(rows[1]):raise RayUIError('Expected one native scalar result row: '+str(path))
                 try:scalars[name]={key[len(name)+1:]:float(value) for key,value in zip(rows[0],rows[1]) if key.startswith(name+'_')}
                 except ValueError as error:raise RayUIError('Non-numeric native scalar result: '+str(path)) from error
-            source=objects[0];source_params={p.get('id'):p.text for p in source.findall('param')}
+            source=objects[0];source_params={p.get('id'):p.text for p in object_parameters(source, self._xml_tree)}
             flux_text=source_params.get('photonsPerSecAtHarmonicsPerMilleBW') or source_params.get('photonFlux')
             if flux_text is None:raise RayUIError('Native source RML contains no absolute photon flux. This source/build cannot supply Workbench flux results.')
             self._xml_source_flux=float(flux_text)
@@ -5285,18 +5288,15 @@ def _prepared_trace_rml(path, number_rays, reflection_settings, parameter_settin
     if not objects:
         raise ValueError('RML contains no source for runtime preparation.')
     source = objects[0]
-    count = source.find("./param[@id='numberRays']")
-    if count is None:
-        count = ET.SubElement(source, 'param', {'id': 'numberRays'})
-    count.text = str(int(number_rays))
+    set_ray_count(root, source, number_rays)
     seen_optics = set()
     for obj in objects:
         name = obj.get('name', '')
         if name not in reflection_settings:
             continue
-        value = obj.find("./param[@id='reflectivityType']")
+        value = object_param(obj, 'reflectivityType')
         if value is None:
-            value = ET.SubElement(obj, 'param', {'id': 'reflectivityType'})
+            value = ET.SubElement(property_block(obj), 'param', {'id': 'reflectivityType'})
         value.text = str(int(reflection_settings[name]))
         seen_optics.add(name)
     if seen_optics != set(reflection_settings):
@@ -5308,7 +5308,7 @@ def _prepared_trace_rml(path, number_rays, reflection_settings, parameter_settin
     objects_by_name={obj.get('name',''):obj for obj in objects}
     for setting in parameter_settings:
         obj=objects_by_name.get(setting['element'])
-        parameter=None if obj is None else obj.find(f"./param[@id='{setting['parameter']}']")
+        parameter=None if obj is None else object_param(obj, setting['parameter'])
         if parameter is None:
             raise ValueError(f"Runtime RML parameter not found: {setting['element']}/{setting['parameter']}")
         parameter.text=format(float(setting['value']),'.17g')
@@ -5343,12 +5343,9 @@ def _lightweight_profile_rml(path):
         root = ET.parse(path).getroot()
         beamline = root.find('./beamline')
         source = None if beamline is None else beamline.find('object')
-        number = None if source is None else source.find("./param[@id='numberRays']")
         if source is None:
             raise ValueError('RML contains no source.')
-        if number is None:
-            number = ET.SubElement(source, 'param', {'id': 'numberRays'})
-        number.text = '1'
+        set_ray_count(root, source, 1)
         for downstream in list(beamline.findall('object'))[1:]:
             beamline.remove(downstream)
         try:
@@ -13154,7 +13151,7 @@ def _repair_traced_crystal_geometry(path):
         c=math.cos(angle);s=math.sin(angle)
         return np.array([[1.,0.,0.],[0.,c,-s],[0.,s,c]])
     def store(obj,key,vector):
-        param=obj.find(f"./param[@id='{key}']")
+        param=object_param(obj, key)
         if param is None:raise ValueError('Missing native coordinate parameter: '+key)
         if key=='worldPosition':param.set('unit','mm')
         for axis,value in zip('xyz',vector):param.find(axis).text=format(float(value),'.17g')
@@ -13221,7 +13218,7 @@ def _repair_traced_pgm_geometry(path):
     tree=ET.parse(path);objects=tree.findall('./beamline/object')
 
     def store_vector(obj,key,vector):
-        parameter=obj.find(f"./param[@id='{key}']")
+        parameter=object_param(obj, key)
         if parameter is None:raise ValueError('Missing serialized SX700 world vector: '+key)
         parameter.set('unit','mm')
         for axis,value in zip('xyz',vector):
@@ -15678,23 +15675,25 @@ def _source_diagnostic_rml(path,current_mA=None,*,common_band=False):
     objects=beamline.findall('object')
     if not objects:raise ValueError('The RML has no source.')
     for obj in objects[1:]:beamline.remove(obj)
-    count=objects[0].find("./param[@id='numberRays']")
-    if count is None:count=ET.SubElement(objects[0],'param',{'id':'numberRays'})
-    count.text='1'
+    set_ray_count(tree.getroot(), objects[0], 1)
     if common_band:
         for key, value in _NATIVE_SOURCE_BAND.items():
-            param = objects[0].find(f"./param[@id='{key}']")
+            param = object_param(objects[0], key)
             if param is None:
                 raise ValueError(f'Cannot set the shared source band. Missing {key}.')
             param.text = str(value)
     if current_mA is not None:
-        current=objects[0].find("./param[@id='ringCurrent']")
-        if current is None:current=ET.SubElement(objects[0],'param',{'id':'ringCurrent','unit':'mA','enabled':'T'})
+        current=object_param(objects[0], 'ringCurrent')
+        if current is None:current=ET.SubElement(property_block(objects[0]),'param',{'id':'ringCurrent','unit':'mA','enabled':'T'})
         current.text=format(float(current_mA),'.12g')
     origin,basis=_trace_local_frame(inspect_rml(original)['source'])
     name='BW_SOURCE_SCREEN'+('_1' if objects[0].get('name')=='BW_SOURCE_SCREEN' else '')
     import uuid
     screen=ET.SubElement(beamline,'object',{'name':name,'type':'ImagePlane','uuid':str(uuid.uuid4())})
+    if objects[0].find('placement') is not None:
+        placement = ET.SubElement(screen, 'placement')
+        ET.SubElement(screen, 'opticalSurfaceProperties')
+        screen = placement
     ET.SubElement(screen,'param',{'id':'distanceImagePlane','unit':'mm','enabled':'T'}).text='10000'
     vectors=[('worldPosition',origin+10000.*basis[:,2])]+[('world'+a+'direction',basis[:,i]) for i,a in enumerate('XYZ')]
     for key,vector in vectors:

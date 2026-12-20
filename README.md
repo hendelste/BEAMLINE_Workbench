@@ -167,6 +167,8 @@ python3 -m venv .venv
 
 Install RAY-UI separately to use the external tracer. Select its launcher under **Settings → Advanced → Workers and recovery**, or pass it at startup with `--ray`. Choose **RayUI (RML optics)** in the **Scan tracer** dropdown in **Performance**. Use `rayui-background.exe` on Windows. On Linux, use `rayui-background` or the supplied `rayui.sh` wrapper, which configures the bundled libraries.
 
+Workbench reads legacy RML files and RML 2.0.0 files with a flat sequence of beamline objects. In RML 2.0.0, object parameters stay in their placement and optical property blocks, and the ray count belongs to the document's tracing block. You can trace a legacy input with a RAY-UI build that saves its computed geometry as RML 2.0.0.
+
 ### Try ENERGIZE
 
 Open **Side view**, select **Internal**, and click **Trace beam** at **800 eV** and **c = 1.5**. The display switches to **Traced rays**. To create a figure for a slide, select **Schematic** under **Beam display** and click **Export figure**. Press **F1** to see help for the active tab.

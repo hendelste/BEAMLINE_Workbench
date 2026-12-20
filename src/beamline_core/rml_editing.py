@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from .atomic_scattering import ATOMIC_INDEX
 from . import contamination
+from .rml import object_parameters, property_block
 from .beamline_library import rml_path_key
 from .json_io import _atomic_json
 
@@ -181,7 +182,7 @@ def _orient_mirror(params, incoming):
 
 def _density_parameter(obj, params, key):
     if key not in params:
-        params[key] = ET.SubElement(obj,'param',id=key,unit='g/cm³')
+        params[key] = ET.SubElement(property_block(obj),'param',id=key,unit='g/cm³')
     return params[key]
 
 
@@ -252,7 +253,7 @@ def revised_rml(content, index, component, changes, *, original, incoming=None, 
     obj = objects[index]
     if obj.get('uuid') != component['attributes'].get('uuid'):
         raise ValueError('The RML element changed. Reload the beamline and try again.')
-    params = {node.get('id'): node for node in obj.findall('./param')}
+    params = {node.get('id'): node for node in object_parameters(obj, root)}
     aperture = 'aperture' in component['type'].lower()
     values = {key:_parameter_value(key,text,aperture=aperture) for key,text in changes.items()}
     for key,value in values.items():
