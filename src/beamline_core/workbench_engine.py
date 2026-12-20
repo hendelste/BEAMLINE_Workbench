@@ -97,6 +97,7 @@ from beamline_core.ray_paths import (
     resolve_rayui_executable,
 )
 from beamline_core.json_io import (
+    _atomic_bytes,
     _atomic_json,
 )
 from beamline_core.configuration import (
@@ -1267,16 +1268,20 @@ class _SideViewRayClient(RayBackgroundClient):
                     size_line=stream.readline(32).strip()
                     if not size_line.isdigit():raise ValueError('Malformed binary ray-table length.')
                     size=int(size_line)
-                    if size<10 or size>_trace_shutil.disk_usage(target.parent).free:
+                    path, buffered = target
+                    memory = buffered and size <= 16 * 1024**2
+                    if size<10 or (not memory and size>_trace_shutil.disk_usage(path.parent).free):
                         raise ValueError('Invalid binary ray-table length or insufficient temporary space.')
                     remaining=size
-                    with target.open('xb') as output:
+                    # Publish only a complete frame. Large tables remain file-backed.
+                    with (io.BytesIO() if memory else path.open('xb')) as output:
                         while remaining:
                             block=stream.read(min(1024**2,remaining))
                             if not block:raise EOFError('Incomplete binary ray table.')
                             output.write(block)
                             remaining-=len(block)
-                    self._lines.put(('raw_table',size))
+                        payload = output.getvalue() if memory else None
+                    self._lines.put(('raw_table', size, payload))
         except (OSError,ValueError,EOFError) as error:
             self._tail.append(str(error))
         finally:
@@ -1296,17 +1301,20 @@ class _SideViewRayClient(RayBackgroundClient):
             self._trace_arguments = 'fluxonly'
         return self._raw_advertised
 
-    def receive_raw_table(self,element,kind,path):
+    def receive_raw_table(self,element,kind,path,*,buffered=False):
         self._command_keyword='rawdata'
         self._command_started=self._last_heartbeat=time.monotonic()
         self._command_sequence+=1
-        self._raw_destination=path
+        self._raw_destination=(path, buffered)
         try:
             self._write('rawdata '+_quote(element)+' '+kind)
             deadline=self._command_started+EXPORT_TIMEOUT_S
             while True:
                 reply=self._next_line(deadline)
-                if isinstance(reply,tuple) and reply[0]=='raw_table':return reply[1]
+                if isinstance(reply,tuple) and reply[0]=='raw_table':
+                    if buffered:
+                        return reply[1], io.BytesIO(reply[2]) if reply[2] is not None else path
+                    return reply[1]
                 if isinstance(reply,str) and reply.startswith('rawdata failed'):
                     raise RayUIError(f'{element} {kind}: {reply}')
         finally:
@@ -13501,10 +13509,10 @@ def _trace_numeric_blocks(stream,delimiter,columns):
 
 def _trace_table_blocks(path,target,native_weight_scale):
     keys=('RN','OX','OY','OZ','DX','DY','DZ','S0')
-    if path.suffix=='.npy':
+    if isinstance(path, io.BytesIO) or path.suffix=='.npy':
         # Avoid mapping overhead for small local exports. Larger tables
         # stay file-backed and are still consumed in bounded blocks.
-        mode = 'r' if path.stat().st_size > 16 * 1024**2 else None
+        mode = 'r' if not isinstance(path, io.BytesIO) and path.stat().st_size > 16 * 1024**2 else None
         rays = np.load(path, mmap_mode=mode, allow_pickle=False)
         try:
             if rays.ndim!=1 or not rays.dtype.names or any(
@@ -13577,8 +13585,11 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
     witnesses=[]
     alignment=dict(status='not-requested',matched_rays=0,registration_mm=[0.,0.,0.])
     first=True
+    if not isinstance(path, io.BytesIO):
+        path = Path(path)
     with contextlib.ExitStack() as resources:
-        spool=(resources.enter_context(tempfile.TemporaryFile(dir=Path(path).parent))
+        spool=(resources.enter_context(tempfile.SpooledTemporaryFile(max_size=4*1024**2,
+               dir=None if isinstance(path, io.BytesIO) else path.parent))
                if density_end_z_mm is not None and abs(float(density_end_z_mm)-float(reference_z_mm))>1.e-9 else None)
         def consume(block):
             nonlocal origin,first,total_rows,zero_weight,nonforward,backward,alignment
@@ -13635,7 +13646,7 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
                 witnesses.extend(dict(id=int(row[0]),position_mm=point.tolist(),direction=vector.tolist())
                     for row,point,vector in zip(selected[:remaining],world[:remaining],direction[:remaining]))
 
-        with contextlib.closing(_trace_table_blocks(Path(path),target,native_weight_scale)) as blocks:
+        with contextlib.closing(_trace_table_blocks(path,target,native_weight_scale)) as blocks:
             for block in blocks:
                 consume(block)
         result=moments.result()
@@ -14047,11 +14058,12 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                     if binary:
                                         path=exportdir/'rays.npy'
                                         transfer_start=time.perf_counter()
-                                        export_bytes+=ray.receive_raw_table(alias,stream,path)
+                                        size, path = ray.receive_raw_table(alias,stream,path,buffered=True)
+                                        export_bytes += size
                                         timings['export_s']+=time.perf_counter()-transfer_start
                                     else:
                                         path=exportdir/f'trace_{alias}-{stream}.csv'
-                                    if not path.is_file():
+                                    if not isinstance(path, io.BytesIO) and not path.is_file():
                                         raise RayUIError(f'RAY did not export the {stream} table for {name}.')
                                     try:
                                         next_element=(layout_by_name[components[index+1]['name']]
@@ -14077,7 +14089,10 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                             raise ValueError(f'{name} {stream}: {error}; frame diagnostic saved to {diagnostic}') from error
                                         raise
                                     finally:
-                                        path.unlink(missing_ok=True)
+                                        if isinstance(path, io.BytesIO):
+                                            path.close()
+                                        else:
+                                            path.unlink(missing_ok=True)
                                     witness=statistics.pop('_witnesses',[])
                                     histogram=statistics.pop('_projected_density',None)
                                     if histogram is not None:density_profiles[name]=histogram
@@ -26534,6 +26549,30 @@ def run_sideview_session_worker():
     return 0
 
 
+def _sideview_json_bytes(data):
+    """Keep the existing JSON schema without walking every histogram bin in Python."""
+    def convert(value):
+        if isinstance(value, (np.ndarray, np.generic, Path)):
+            return _cli_json_safe(value)
+        raise TypeError(type(value).__name__)
+
+    try:
+        import orjson
+    except ImportError:
+        pass
+    else:
+        try:
+            return orjson.dumps(data, default=convert, option=orjson.OPT_NON_STR_KEYS)
+        except TypeError:
+            pass  # e.g. integers outside the encoder's 64-bit range
+    try:
+        return json.dumps(data, default=convert, ensure_ascii=False, allow_nan=False,
+                          separators=(',', ':')).encode('utf-8')
+    except (TypeError, ValueError):
+        return json.dumps(_cli_json_safe(data), ensure_ascii=False, allow_nan=False,
+                          separators=(',', ':')).encode('utf-8')
+
+
 def run_sideview_trace_worker(request_file, output_path, *, session=None):
     """Capture one beam snapshot in an isolated worker process."""
     import traceback
@@ -26566,7 +26605,7 @@ def run_sideview_trace_worker(request_file, output_path, *, session=None):
         destination = Path(output_path).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
         attach_result_rml(data,input_path,input_rml)
-        _atomic_json(destination, _cli_json_safe(data))
+        _atomic_bytes(destination, _sideview_json_bytes(data))
         _worker_event({'type':'sideview_trace_finished', 'result_path':str(destination),
                        'message':'Traced beam diagnostic complete'})
         return 0

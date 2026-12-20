@@ -17,6 +17,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+sideview = ["orjson>=3.9"]
 cooling = ["scikit-fem"]
 dev = ["build", "wheel"]
 

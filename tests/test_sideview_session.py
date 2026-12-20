@@ -247,3 +247,54 @@ class WaveSourceTests(unittest.TestCase):
             phase, total = engine._read_source_phase_npy(path, 'UE49')
         self.assertEqual(total, 2)
         np.testing.assert_array_equal(phase, [[4, 7, .5, -.5, 7]])
+
+
+class SideViewTransportTests(unittest.TestCase):
+    def test_complete_frame_and_following_reply(self):
+        for buffered in (True, False):
+            with self.subTest(buffered=buffered), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'rays.npy'
+                client = engine._SideViewRayClient(Path('server'))
+                raw = b'rawdata success\n10\n1234567890next reply\n'
+                client.process = Mock(stdout=io.BytesIO(raw))
+                client._write = Mock(side_effect=lambda *_: client._read_stdout())
+                client._next_line = lambda *_: client._lines.get_nowait()
+                result = client.receive_raw_table('S', 'RawRaysOutgoing', path, buffered=buffered)
+                if buffered:
+                    self.assertFalse(path.exists())
+                    self.assertEqual(result[0], 10)
+                    self.assertEqual(result[1].read(), b'1234567890')
+                else:
+                    self.assertEqual(result, 10)
+                    self.assertEqual(path.read_bytes(), b'1234567890')
+                self.assertEqual(client._lines.get_nowait(), 'next reply')
+
+    def test_short_frame_never_published(self):
+        client = engine._SideViewRayClient(Path('server'))
+        client.process = Mock(stdout=io.BytesIO(b'rawdata success\n20\n123'))
+        client._raw_destination = (Path('unused.npy'), True)
+        client._read_stdout()
+        self.assertEqual(client._lines.get_nowait(), 'rawdata success')
+        self.assertIsNone(client._lines.get_nowait())
+
+    def test_compact_json_matches_legacy_conversion(self):
+        import numpy as np
+        sample = dict(path=Path('ä'), data=[1.2345678901234567, float('nan'), float('inf')],
+                      counts=np.array([1, 2]), value=np.float32(.3), coords=(0., 1.))
+        expected = engine._cli_json_safe(sample)
+        self.assertEqual(json.loads(engine._sideview_json_bytes(sample)), expected)
+        with patch.dict('sys.modules', {'orjson': None}):
+            self.assertEqual(json.loads(engine._sideview_json_bytes(sample)), expected)
+
+    def test_large_frame_uses_file_even_when_buffered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'large.npy'
+            client = engine._SideViewRayClient(Path('server'))
+            size = 16 * 1024**2 + 1
+            header = f'rawdata success\n{size}\n'.encode()
+            client.process = Mock(stdout=io.BytesIO(header + b'x' * size))
+            client._write = Mock(side_effect=lambda *_: client._read_stdout())
+            client._next_line = lambda *_: client._lines.get_nowait()
+            result = client.receive_raw_table('S', 'RawRaysOutgoing', path, buffered=True)
+            self.assertEqual(result, (size, path))
+            self.assertEqual(path.stat().st_size, size)

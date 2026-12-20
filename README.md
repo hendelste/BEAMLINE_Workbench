@@ -297,3 +297,12 @@ raw rays when available.
 
 Keep the Side view session open to reuse the WAVE grid on compatible RAY-UI
 builds. Changing the photon energy requires a new source calculation.
+
+### Side view performance
+
+Install the optional extra with `python -m pip install ".[sideview]"` to
+accelerate writing Side view JSON using orjson. The standard library remains
+available as a fallback. The output is compact JSON with the same numerical
+fields. Each RAY-UI NPY frame up to 16 MiB is processed in memory. Larger
+frames use a temporary file with memory mapping. Histogram scratch data
+spills to disk above 4 MiB.
