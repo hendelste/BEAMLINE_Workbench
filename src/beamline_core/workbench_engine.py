@@ -13693,12 +13693,99 @@ def _traced_alias_input(path):
         if error:_notify('message',message=f'Could not remove temporary SideView RML {temporary.name}: {error}')
 
 
+def _sideview_geometry(ray, directory, aliases, original, controls):
+    """Use the first completed trace at this operating point for derived frames."""
+    notes = []
+    snapshot=directory/'configured.rml'
+    ray.command('save',_quote(_ray_path(snapshot)),STARTUP_TIMEOUT_S)
+    if not snapshot.is_file():raise RayUIError('RAY did not save the configured SideView geometry.')
+    saved=ET.parse(snapshot)
+    reverse={value:key for key,value in aliases.items()}
+    for obj in saved.findall('./beamline/object'):
+        obj.set('name',reverse.get(obj.get('name',''),obj.get('name','')))
+    restored=directory/'geometry.rml';saved.write(restored,encoding='utf-8',xml_declaration=True)
+    crystal_repair=_repair_traced_crystal_geometry(restored)
+    if crystal_repair['applied']:
+        notes.append('Native crystal incident-axis frames were converted to surface/world frames using RAY grazing angles and the stored inter-element distances. Actual rays independently verify these coordinates; crystal diffraction is not recalculated.')
+    frame_repair=_repair_traced_pgm_geometry(restored)
+    frame_repair['crystal_coordinates']=crystal_repair
+    if frame_repair['applied']:
+        notes.append('SX700 world vectors were resolved from the current native RAY angles and preceding distances; saved reference vectors were retained in the diagnostic provenance.')
+    if crystal_repair['applied']:
+        frame_repair['applied']=True
+        frame_repair['method']+='; '+crystal_repair['method']
+    runtime_document=inspect_rml(restored)
+    runtime_document['summary'].update(filename=original.name,path=str(original))
+    layout=build_beamline_layout(runtime_document,effective_controls=controls)
+    return runtime_document, layout, frame_repair, notes
+
+
+def _sideview_scalar_rows(directory, aliases):
+    """Read one fresh ScalarBeamProperties row per alias, or leave it for results()."""
+    import csv
+    rows = {}
+    for alias in aliases:
+        for ext, delimiter in (('tsv', '\t'), ('csv', ',')):
+            path = directory / f'scalar_{alias}-ScalarBeamProperties.{ext}'
+            if not path.is_file():
+                continue
+            try:
+                with path.open(encoding='utf-8-sig', newline='') as handle:
+                    first = handle.readline().rstrip('\r\n')
+                    if first in ('sep=,', 'sep=;', 'sep=\t'):
+                        delimiter = first[-1]
+                    else:
+                        handle.seek(0)
+                    table = list(csv.reader(handle, delimiter=delimiter))
+                if (len(table) not in (2, 3) or len(table[0]) != len(table[-1])
+                        or len(set(table[0])) != len(table[0])):
+                    continue
+                values = dict(zip(table[0], table[-1]))
+                pairs = [(alias + '_' + key, float(values[alias + '_' + key]))
+                         for key in ('incoming_NO', 'outgoing_NO', 'flux')]
+                if (all(math.isfinite(value) for _, value in pairs)
+                        and all(value >= 0 and value.is_integer() for _, value in pairs[:2])):
+                    rows[alias] = pairs
+                    break
+            except (OSError, ValueError, KeyError, csv.Error):
+                continue
+    return rows
+
+
+def _sideview_scalars(ray, directory, aliases, target, binary):
+    """Fetch current native counts and fluxes; never cache them across traces."""
+    rows = {}
+    if binary:
+        directory.mkdir()
+        args = ' '.join(map(_quote, (','.join(aliases), 'ScalarBeamProperties',
+                                     _ray_path(directory), 'scalar_')))
+        try:
+            ray.single_reply_command('export', args, EXPORT_TIMEOUT_S)
+        except (RayUITimeoutError, RayUIProcessClosedError):
+            raise
+        except RayUIError:
+            # Older servers may reject this export item.
+            pass
+    # Export can acknowledge before the files are complete. A synchronous
+    # target query acts as a barrier for both scalar and legacy ray exports.
+    target_pairs = parse_result_pairs(ray.results(target))
+    if binary:
+        rows = _sideview_scalar_rows(directory, aliases)
+    rows[target] = target_pairs
+    for alias in aliases:
+        if alias not in rows:
+            _check_cancelled()
+            rows[alias] = parse_result_pairs(ray.results(alias))
+    return rows
+
+
 class SideViewSession:
     """Own one native binary RAY client for sequential SideView requests."""
 
     def __init__(self):
         self.client = None
         self._key = None
+        self._geometry = None
 
     def __enter__(self):
         return self
@@ -13709,8 +13796,20 @@ class SideViewSession:
     def close(self):
         client, self.client = self.client, None
         self._key = None
+        self._geometry = None
         if client is not None:
             client.close()
+
+    def geometry(self, point, build, *, cache):
+        # The result is mutable (e.g. crystal drift corrections). Never expose
+        # the retained snapshot to callers, or retain more than one point.
+        if cache and self._geometry is not None and self._geometry[0] == point:
+            return _preview_copy.deepcopy(self._geometry[1]), True
+        self._geometry = None
+        snapshot = build()
+        if cache:
+            self._geometry = _preview_copy.deepcopy((point, snapshot))
+        return snapshot, False
 
     @staticmethod
     def _resources(original):
@@ -13842,32 +13941,14 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                             _verify_source_energy(ray,source,kind,energy)
                             ray.trace()
                             timings['trace_s']=time.perf_counter()-phase_started
-                            # Exported rays belong to this completed trace. RAY can
-                            # update derived parameters during tracing, so an older
-                            # pre-trace save is not its coordinate-frame snapshot.
-                            _notify('stage',stage='SideView RAY geometry',message='Save the native geometry after the completed trace')
+                            _notify('stage',stage='SideView RAY geometry',message='Resolve the configured geometry')
                             phase_started=time.perf_counter()
-                            snapshot=directory/'configured.rml'
-                            ray.command('save',_quote(_ray_path(snapshot)),STARTUP_TIMEOUT_S)
-                            if not snapshot.is_file():raise RayUIError('RAY did not save the configured SideView geometry.')
-                            saved=ET.parse(snapshot)
-                            reverse={value:key for key,value in aliases.items()}
-                            for obj in saved.findall('./beamline/object'):
-                                obj.set('name',reverse.get(obj.get('name',''),obj.get('name','')))
-                            restored=directory/'geometry.rml';saved.write(restored,encoding='utf-8',xml_declaration=True)
-                            crystal_repair=_repair_traced_crystal_geometry(restored)
-                            if crystal_repair['applied']:
-                                notes.append('Native crystal incident-axis frames were converted to surface/world frames using RAY grazing angles and the stored inter-element distances. Actual rays independently verify these coordinates; crystal diffraction is not recalculated.')
-                            frame_repair=_repair_traced_pgm_geometry(restored)
-                            frame_repair['crystal_coordinates']=crystal_repair
-                            if frame_repair['applied']:
-                                notes.append('SX700 world vectors were resolved from the current native RAY angles and preceding distances; saved reference vectors were retained in the diagnostic provenance.')
-                            if crystal_repair['applied']:
-                                frame_repair['applied']=True
-                                frame_repair['method']+='; '+crystal_repair['method']
-                            runtime_document=inspect_rml(restored)
-                            runtime_document['summary'].update(filename=original.name,path=str(original))
-                            layout=build_beamline_layout(runtime_document,effective_controls=controls)
+                            point = (energy, cff, chosen_harmonic, rays, controls)
+                            snapshot, geometry_reused = active.geometry(point, lambda: _sideview_geometry(
+                                ray, directory, aliases, original, controls), cache=binary and session is not None)
+                            runtime_document, layout, frame_repair, geometry_notes = snapshot
+                            notes.extend(geometry_notes)
+                            timings['geometry_s'] = time.perf_counter() - phase_started
                             timings['source_geometry_setup_s']=source_setup_s+time.perf_counter()-phase_started
                             components=runtime_document['components'];layout_by_name={c['name']:c for c in layout['components']}
                             total=max(1,2*len(components)-1);completed=0
@@ -13894,17 +13975,18 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                 reply=ray.single_reply_command('export',arguments)
                                 if not str(reply).strip().startswith('export path:'):
                                     raise RayUIError('Unexpected RAY export response: '+str(reply))
-                            # The dedicated background server acknowledges before
-                            # writing completes. Keep its barrier and reuse its reply.
-                            target_results=ray.results(target)
+                            scalar_started = time.perf_counter()
+                            scalar_rows = _sideview_scalars(ray, directory / 'scalars',
+                                                            tuple(aliases.values()), target, binary)
+                            timings['scalar_s'] = time.perf_counter() - scalar_started
                             ray.sideview_export_directory=None
-                            timings['export_s']=time.perf_counter()-phase_started
+                            timings['export_s'] = scalar_started - phase_started
                             export_bytes=sum(path.stat().st_size for path in exportdir.iterdir() if path.is_file())
                             initial_export_s=timings['export_s']
                             phase_started=time.perf_counter()
                             for index,component in enumerate(components):
                                 name=component['name'];alias=aliases[name];layout_component=layout_by_name[name]
-                                scalar_pairs=parse_result_pairs(target_results if alias==target else ray.results(alias))
+                                scalar_pairs = scalar_rows[alias]
                                 reference_z=(layout_component.get('hit_mm') or layout_component.get('position_mm') or [0.,0.,0.])[2]
                                 raw_origin=None
                                 for stream in (('RawRaysOutgoing',) if index==0 else ('RawRaysIncoming','RawRaysOutgoing')):
@@ -13977,7 +14059,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                     _notify('progress',stage='SideView ray exports',completed=completed,total=total,
                                         percent=100.*completed/total,message=f'SideView export {completed}/{total}: {name} · {stream}')
                             timings['reduce_validate_s']=time.perf_counter()-phase_started-(timings['export_s']-initial_export_s)
-                            target_pairs=parse_result_pairs(target_results)
+                            target_pairs=scalar_rows[target]
                             flux=result_value(target_pairs,target,'flux',required=False,default=math.nan)
                             if info.sample_mirror:
                                 flux=next(row['sum_weights'] for row in streams
@@ -14007,7 +14089,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
             controls=controls,energy_ev=energy,cff=cff,number_rays=rays,harmonic=chosen_harmonic,
             experiment_target=info.target, optics_mode=cfg['optics_mode'],source_flux=source_flux,sample_flux=flux,
             segments=segments,streams=streams,frame_checks=frame_checks,frame_repair=frame_repair,notes=notes,
-            session_reused=reused,seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
+            session_reused=reused,geometry_reused=geometry_reused,seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
                 output_path=str(output_path),source_selection=(_CONE_SELECTION
@@ -14015,7 +14097,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                 geometry='RAY configured snapshot; SX700 raw origins independently registered from matching rays'))
         _notify('stage',stage='SideView complete',message=(
             f"Exported-ray SideView ready: {len(segments)} free paths · {rays:,} launched rays · "
-            f"trace {timings['trace_s']:.1f} s · {transport} transfer {timings['export_s']:.1f} s "
+            f"trace {timings['trace_s']:.1f} s · scalars {timings['scalar_s']:.3f} s · {transport} transfer {timings['export_s']:.1f} s "
             f"({export_bytes/1e6:.1f} MB) · evaluation {timings['reduce_validate_s']:.1f} s"))
         return result
     except InterruptedError as error:

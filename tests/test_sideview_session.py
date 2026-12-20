@@ -72,3 +72,54 @@ class SideViewSessionTests(unittest.TestCase):
             self.assertEqual(engine.run_sideview_session_worker(), 130)
             self.assertEqual(run.call_count, 2)
             self.assertIs(run.call_args_list[0].kwargs['session'], run.call_args_list[1].kwargs['session'])
+
+    def test_geometry_is_private_and_bound_to_one_point_and_client(self):
+        make = Mock(side_effect=lambda: {'frames': [1]})
+        point = (800, 1.5, None, 8192, {'mode': 'fast'})
+        with self.connection():
+            data, reused = self.session.geometry(point, make, cache=True)
+            self.assertFalse(reused)
+            data['frames'].append(2)
+            copy, reused = self.session.geometry(point, make, cache=True)
+            self.assertTrue(reused)
+            self.assertEqual(copy['frames'], [1])
+            make.assert_called_once()
+            changed = (825, *point[1:])
+            self.assertFalse(self.session.geometry(changed, make, cache=True)[1])
+            self.assertFalse(self.session.geometry(point, make, cache=True)[1])
+        self.session.close()
+        with self.connection():
+            self.assertFalse(self.session.geometry(point, make, cache=True)[1])
+            self.assertFalse(self.session.geometry(point, make, cache=False)[1])
+
+    def test_scalar_batch_waits_for_barrier_and_falls_back_per_element(self):
+        directory = self.path.parent / 'scalars'
+        ray = Mock()
+
+        def results(alias):
+            if alias == 'end':
+                # Files are not available until the target reply.
+                (directory / 'scalar_a-ScalarBeamProperties.tsv').write_text(
+                    'a_incoming_NO\ta_outgoing_NO\ta_flux\n#\t#\tph/s\n9\t8\t1.23456789012345\n')
+                (directory / 'scalar_b-ScalarBeamProperties.csv').write_text(
+                    'sep=;\nb_incoming_NO;b_outgoing_NO;b_flux\n8;6;0.7\n')
+                (directory / 'scalar_c-ScalarBeamProperties.tsv').write_text(
+                    'c_incoming_NO\tc_outgoing_NO\tc_flux\n6\t5\tnan\n')
+            return [f'{alias}_flux=0.5']
+
+        ray.results.side_effect = results
+        rows = engine._sideview_scalars(ray, directory, ('a', 'b', 'c', 'end'), 'end', True)
+        self.assertEqual([call.args[0] for call in ray.results.call_args_list], ['end', 'c'])
+        self.assertEqual(dict(rows['a'])['a_flux'], 1.23456789012345)
+        self.assertEqual(dict(rows['b'])['b_outgoing_NO'], 6)
+        self.assertEqual(dict(rows['c'])['c_flux'], 0.5)
+
+    def test_scalar_timeout_propagates_and_legacy_skips_batch(self):
+        ray = Mock()
+        ray.single_reply_command.side_effect = engine.RayUITimeoutError('timeout')
+        with self.assertRaises(engine.RayUITimeoutError):
+            engine._sideview_scalars(ray, self.path.parent / 'batch', ('end',), 'end', True)
+        ray.results.assert_not_called()
+        ray.results.return_value = ['end_flux=1']
+        engine._sideview_scalars(ray, self.path.parent / 'legacy', ('end',), 'end', False)
+        ray.single_reply_command.assert_called_once()
