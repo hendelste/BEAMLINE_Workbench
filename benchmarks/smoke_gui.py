@@ -13,6 +13,9 @@ def process_events(root, step):
     if __name__ == '__main__':
         faulthandler.dump_traceback_later(120, exit=True)
     print(f'Tk check: {step}', flush=True)
+    # Finish pending geometry and mapping before starting the timer. On
+    # macOS a busy layout can otherwise outlast the entire event turn.
+    root.update_idletasks()
     root.after(100, root.quit)
     root.mainloop()
 
@@ -174,7 +177,14 @@ def check_mechanical_settings(app, root, examples):
     md = app._mono_design
     v = md.variables
     default = float(v['crit_distance'].get())
-    md.setup_page_buttons['PGM'][1].invoke()
+    if md.param_view.get() != 'PGM':
+        md.setup_page_buttons['PGM'][1].invoke()
+    process_events(root, 'open mechanical settings')
+    area = md.inspector_scroll
+    width = area.canvas.winfo_pixels(area.canvas.itemcget(area.window_id, 'width'))
+    assert width > 0, 'Unconstrained inspector width can cause a Tk layout loop'
+    if area.canvas.winfo_ismapped():
+        assert width == area.canvas.winfo_width()
     v['crit_distance'].set('2.66')
     v['theta_min_deg'].set('72.1')
     v['mirror_length_mm'].set('221.12345678')

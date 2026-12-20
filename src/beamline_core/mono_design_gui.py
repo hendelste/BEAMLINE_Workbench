@@ -1518,7 +1518,10 @@ class ScrollPage(ttk.Frame if ttk is not None else object):
         self.canvas.pack(side="left", fill="both", expand=True)
         padding = (12,6,9,10) if compact else (14,14,10,20)
         self.body = ttk.Frame(self.canvas, padding=padding, style="Mono.Card.TFrame")
-        self.window_id = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        # Before the first canvas Configure, a zero window width lets wrapped
+        # labels feed their requested width back into the form indefinitely.
+        self.window_id = self.canvas.create_window((0, 0), window=self.body, anchor="nw",
+                                                   width=self.canvas.winfo_reqwidth())
         def fit(event):
             w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
             if event.widget is self.canvas:
