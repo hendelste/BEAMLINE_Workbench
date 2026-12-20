@@ -7,6 +7,22 @@ from unittest.mock import Mock, patch
 from beamline_core import workbench_engine as engine
 
 
+class TraceModeTests(unittest.TestCase):
+    def test_fluxonly_requires_explicit_support_and_binary_tables(self):
+        client = engine._SideViewRayClient(Path("dedicated-server"))
+        client._write = Mock()
+        client.getparam = Mock(side_effect=lambda *_: client._read_stdout())
+        client._remember_owned_processes = Mock()
+        client.command = Mock(return_value=[])
+        raw = b'rawdata "<element>" RawRaysOutgoing\n'
+        modes = b'trace [noanalyze|noanalyse|fluxonly]\n'
+        for help_text, expected in ((raw + modes, 'fluxonly'), (raw, ''), (modes, '')):
+            client.process = Mock(stdout=io.BytesIO(help_text))
+            assert client.supports_raw_tables('source') == (raw in help_text)
+            client.trace()
+            client.command.assert_called_with("trace", expected, timeout_s=engine.TRACE_TIMEOUT_S)
+
+
 class SideViewSessionTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

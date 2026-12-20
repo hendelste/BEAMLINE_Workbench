@@ -829,13 +829,16 @@ class _RayBackgroundProtocolClient:
             f"Could not read a numeric value for {element}/{parameter}:\n{text}"
         )
 
+    # All clients need full analysis unless explicitly negotiated by SideView.
+    _trace_arguments = ''
+
     def trace(self) -> None:
         self._remember_owned_processes()
         lease = getattr(self,'memory_lease',None)
         mark_phase = getattr(getattr(lease,'_gate',None),'mark_phase',None)
         if callable(mark_phase):
             mark_phase(lease,'tracing')
-        reply = self.command("trace", timeout_s=TRACE_TIMEOUT_S)
+        reply = self.command("trace", self._trace_arguments, timeout_s=TRACE_TIMEOUT_S)
         modes = {'single':0,'multi':0}
         for line in reply:
             for mode in re.findall(r'\b(single|multi)[ -]threaded\b',line.lower()):
@@ -1233,6 +1236,7 @@ _FLOAT_PATTERN = re.compile(
 
 class _SideViewRayClient(RayBackgroundClient):
     """A SideView worker consumes one length-framed NPY payload at a time."""
+    _fluxonly_advertised = False
     _raw_advertised=False
     _raw_destination=None
 
@@ -1247,6 +1251,8 @@ class _SideViewRayClient(RayBackgroundClient):
                     self._tail.append(line)
                     if line.lstrip().startswith('rawdata "<element>"') and 'RawRaysOutgoing' in line:
                         self._raw_advertised=True
+                    if line.strip().startswith('trace [') and 'fluxonly' in re.findall(r'\w+', line):
+                        self._fluxonly_advertised = True
                     self._lines.put(line)
                     if line!='rawdata success':continue
                     target=self._raw_destination
@@ -1270,11 +1276,17 @@ class _SideViewRayClient(RayBackgroundClient):
             self._lines.put(None)
 
     def supports_raw_tables(self,source):
+        self._trace_arguments = ''
+        self._raw_advertised = self._fluxonly_advertised = False
         if self._xml_backend:return False
         # Some Windows builds ignore unknown help topics. A regular scalar
         # read delimits the help response on every dedicated server.
         self._write('help rawdata')
+        self._write('help trace')
         self.getparam(source,'numberRays')
+        # A trace without analysis would break the native flux cross-check.
+        if self._raw_advertised and self._fluxonly_advertised:
+            self._trace_arguments = 'fluxonly'
         return self._raw_advertised
 
     def receive_raw_table(self,element,kind,path):
@@ -14124,6 +14136,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
             session_reused=reused,geometry_reused=geometry_reused,seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
+                ray_analysis=ray._trace_arguments or 'full',
                 output_path=str(output_path),source_selection=(_CONE_SELECTION
                     if chosen_harmonic is not None else 'RML source at the requested photon energy'),
                 geometry='RAY configured snapshot; SX700 raw origins independently registered from matching rays'))
