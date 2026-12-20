@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +82,21 @@ class SideViewSessionTests(unittest.TestCase):
         legacy.close.assert_called_once()
         self.assertIsNone(self.session.client)
 
+    def test_prepare_and_immediate_trace_share_one_session_even_after_setup_failure(self):
+        path = self.path.with_suffix('.json')
+        path.write_text(json.dumps(dict(config={}, energy_eV=800, c_factor=1.5, number_rays=8192)))
+        for error in (None, ValueError('bad input')):
+            requests = io.StringIO(json.dumps([str(path), None]) + '\n["job","out"]\n')
+            with patch.object(engine.sys, 'stdin', requests), patch.object(
+                    engine, 'capture_traced_sideview', return_value=True, side_effect=error) as prepare, patch.object(
+                    engine, '_worker_event') as event, patch.object(
+                    engine, 'run_sideview_trace_worker', return_value=0) as trace:
+                self.assertEqual(engine.run_sideview_session_worker(), 0)
+                self.assertTrue(prepare.call_args.kwargs['prepare_only'])
+                self.assertIsNone(prepare.call_args.kwargs['output_path'])
+                self.assertEqual(event.call_args.args[0]['ready'], error is None)
+                trace.assert_called_once_with('job', 'out', session=prepare.call_args.kwargs['session'])
+
     def test_worker_stops_at_failure(self):
         requests = io.StringIO('["a","b"]\n["c","d"]\n["e","f"]\n')
         with patch.object(engine.sys, 'stdin', requests), patch.object(
@@ -139,3 +155,51 @@ class SideViewSessionTests(unittest.TestCase):
         ray.results.return_value = ['end_flux=1']
         engine._sideview_scalars(ray, self.path.parent / 'legacy', ('end',), 'end', False)
         ray.single_reply_command.assert_called_once()
+
+
+class SideViewStartupTests(unittest.TestCase):
+    def setUp(self):
+        from beamline_core.workbench_gui import BeamlineWorkbench
+        app = self.app = BeamlineWorkbench.__new__(BeamlineWorkbench)
+        app.busy = app.closing = False
+        app._fresh_results = set()
+        app.root = Mock()
+        app.variables = {'ray_executable': Mock()}
+        app.variables['ray_executable'].get.return_value = engine.sys.executable
+        app.sideview_tracer = Mock()
+        app.sideview_tracer.get.return_value = 'RayUI'
+        app.sideview_tracer.set.side_effect = lambda value: setattr(app.sideview_tracer.get, 'return_value', value)
+        app.sideview_optics_mode = Mock()
+        app.sideview_optics_mode.get.return_value = 'fast'
+        app._raw_config = lambda: {'rml_path': 'beam.rml'}
+        app.transfer_point = lambda config, energy: config
+        app._sideview_trace_request_values = lambda: (800., 1.5, 8192)
+        app._sideview_process = Mock()
+        self.addCleanup(app._close_sideview_session)
+
+    def test_prepare_only_once_and_release_on_explicit_internal(self):
+        app = self.app
+        app._prepare_sideview()
+        path, output, persistent, _ = app._sideview_process.call_args.args
+        self.assertIsNone(output)
+        self.assertTrue(persistent)
+        self.assertEqual(json.loads(path.read_text())['config']['rml_path'], 'beam.rml')
+        app._sideview_session = Mock()
+        app._sideview_session.poll.return_value = None
+        app._prepare_sideview()
+        app.sideview_tracer.set('Internal')
+        app._select_sideview_tracer(None)
+        self.assertIsNone(app._sideview_session)
+        app._prepare_sideview()
+        app._sideview_process.assert_called_once()
+
+    def test_missing_launcher_falls_back_and_fresh_run_skips_preparation(self):
+        app = self.app
+        app.variables['ray_executable'].get.return_value = 'absent-rayui-launcher'
+        app._prepare_sideview()
+        self.assertEqual(app.sideview_tracer.get(), 'Internal')
+        app.variables['ray_executable'].get.return_value = engine.sys.executable
+        app._fresh_results.add('sideview')
+        app._prepare_sideview()
+        self.assertEqual(app.sideview_tracer.get(), 'RayUI')
+        app._sideview_process.assert_not_called()

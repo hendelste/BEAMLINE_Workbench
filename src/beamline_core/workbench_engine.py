@@ -13892,7 +13892,7 @@ class SideViewSession:
 
 
 def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_path,
-                           event_callback=None, cancel_file=None, *, session=None):
+                           event_callback=None, cancel_file=None, *, session=None, prepare_only=False):
     """One explicitly requested RAY trace and streaming, per-element diagnostics.
 
     Call in an isolated worker, just like run_scan. The caller atomically writes
@@ -13941,6 +13941,9 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                 for setting in controls['parameter_settings']:
                                     ray.setparam_numeric_if_needed(aliases[setting['element']],setting['parameter'],setting['value'])
                             binary=reused or ray.supports_raw_tables(source)
+                            if prepare_only:
+                                # Leave operating-point edits and all ray generation to Trace.
+                                return binary
                             bytes_per_ray=160 if binary else 320*max(1,2*len(document['components'])-1)
                             if _trace_shutil.disk_usage(directory).free<rays*bytes_per_ray+64*1024**2:
                                 raise OSError('Insufficient temporary disk space for the requested ray tables.')
@@ -26467,6 +26470,18 @@ def run_sideview_session_worker():
     with SideViewSession() as session:
         for line in sys.stdin:
             request_file, output_path = json.loads(line)
+            if output_path is None:
+                # Best effort only. A queued Trace must still get a clean attempt.
+                try:
+                    request = json.loads(Path(request_file).read_text(encoding='utf-8'))
+                    ready = capture_traced_sideview(**request, output_path=None,
+                                                     session=session, prepare_only=True)
+                    _worker_event({'type': 'sideview_prepared', 'ready': ready})
+                except Exception as exc:
+                    session.close()
+                    _worker_event({'type': 'sideview_prepared', 'ready': False,
+                                   'message': f'Side view preparation skipped: {exc}'})
+                continue
             code = run_sideview_trace_worker(request_file, output_path, session=session)
             if code:
                 return code
