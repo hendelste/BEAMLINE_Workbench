@@ -61,6 +61,7 @@ from beamline_core.rcwa import repeated_layer_modes, solve_modal_rcwa
 from beamline_core.rcwa_cache import RCWANodeCache
 from beamline_core.runtime import CalculationCancelled, launch_external_tracer
 from beamline_core import misalignment
+from beamline_core.rml import object_param, object_parameters, property_block, set_ray_count
 from beamline_core.rml import experiment_index, is_image_plane, _layout_parameters, _layout_scalar, _result_rml_identity
 from beamline_core.source_physics import (
     _sr_trapezoid,
@@ -96,6 +97,7 @@ from beamline_core.ray_paths import (
     resolve_rayui_executable,
 )
 from beamline_core.json_io import (
+    _atomic_bytes,
     _atomic_json,
 )
 from beamline_core.configuration import (
@@ -290,14 +292,15 @@ class ValidationReport:
 def _param_text(obj: ET.Element | None, parameter: str) -> str | None:
     if obj is None:
         return None
-    element = obj.find(f"./param[@id='{parameter}']")
+    element = object_param(obj, parameter)
     if element is None or element.text is None:
         return None
     return element.text.strip()
 
 
 def _first_param_text(root: ET.Element, parameter: str) -> str:
-    element = root.find(f"./beamline/object/param[@id='{parameter}']")
+    element = next((p for obj in root.findall('./beamline/object')
+                    for p in object_parameters(obj) if p.get('id') == parameter), None)
     if element is None or element.text is None:
         return "n/a"
     return element.text.strip()
@@ -319,7 +322,8 @@ def inspect_beamline(path: Path) -> BeamlineInfo:
     if not source or not source_type or not target:
         raise ValueError("The source name, source type, or final beamline element is missing.")
 
-    rays_text = _param_text(source_obj, "numberRays")
+    count = object_param(source_obj, 'numberRays', root)
+    rays_text = count.text if count is not None else None
     current_text = _param_text(source_obj, "ringCurrent")
     aperture = next(
         (obj for obj in objects if obj.get("type", "").strip() == "Aperture"),
@@ -328,7 +332,7 @@ def inspect_beamline(path: Path) -> BeamlineInfo:
     reflective_optics = tuple(
         obj.get("name", "").strip()
         for obj in objects
-        if obj.find("./param[@id='reflectivityType']") is not None
+        if object_param(obj, 'reflectivityType') is not None
         and obj.get("name", "").strip()
     )
     controls=inspect_pgm_controls(root)
@@ -375,16 +379,23 @@ def inspect_grating(path: Path) -> GratingInfo:
     raise ValueError("No PGM grating with cFactor found in the RML.")
 
 
+def is_wave_source(source_type: str) -> bool:
+    return re.sub(r"[^a-z]", "", source_type.lower()) == "undulatorsource"
+
+
 def source_kind(source_type: str) -> str:
     normalized = re.sub(r"[^a-z]", "", source_type.lower())
     if normalized == "dipole":
         detected = "dipole"
     elif normalized == "gaussianundulator":
         detected = "undulator"
+    elif is_wave_source(source_type):
+        # RAY-UI runs WAVE with the device and harmonic configured in the RML.
+        detected = "wave"
     else:
         raise ValueError(
             f"The RML source type '{source_type}' is not supported by this workbench. "
-            "Supported source types are Gaussian Undulator and Dipole. "
+            "Supported source types are Gaussian Undulator, Undulator Source (WAVE) and Dipole. "
             "Choose an RML with one of these source elements, or change the source element in RAY-UI and reload the file."
         )
 
@@ -826,13 +837,16 @@ class _RayBackgroundProtocolClient:
             f"Could not read a numeric value for {element}/{parameter}:\n{text}"
         )
 
+    # All clients need full analysis unless explicitly negotiated by SideView.
+    _trace_arguments = ''
+
     def trace(self) -> None:
         self._remember_owned_processes()
         lease = getattr(self,'memory_lease',None)
         mark_phase = getattr(getattr(lease,'_gate',None),'mark_phase',None)
         if callable(mark_phase):
             mark_phase(lease,'tracing')
-        reply = self.command("trace", timeout_s=TRACE_TIMEOUT_S)
+        reply = self.command("trace", self._trace_arguments, timeout_s=TRACE_TIMEOUT_S)
         modes = {'single':0,'multi':0}
         for line in reply:
             for mode in re.findall(r'\b(single|multi)[ -]threaded\b',line.lower()):
@@ -995,7 +1009,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
         super().command('save',_quote(_ray_path(path)),STARTUP_TIMEOUT_S)
         if not path.is_file():raise RayUIError('Native Linux RAY-UI did not save its computed RML state.')
         self._xml_tree=self._xml_read_snapshot(path)
-        self._parameter_cache={(obj.get('name',''),p.get('id','')):p.text or '' for obj in self._xml_tree.findall('./beamline/object') for p in obj.findall('param') if not len(p)}
+        self._parameter_cache={(obj.get('name',''),p.get('id','')):p.text or '' for obj in self._xml_tree.findall('./beamline/object') for p in object_parameters(obj, self._xml_tree) if not len(p)}
 
     @staticmethod
     def _xml_read_snapshot(path):
@@ -1045,7 +1059,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
         if self._xml_tree is None:raise RayUIError('Load an RML before querying native Linux RAY-UI.')
         for obj in self._xml_tree.findall('./beamline/object'):
             if obj.get('name')==element:
-                for param in obj.findall('param'):
+                for param in object_parameters(obj, self._xml_tree):
                     if param.get('id')==parameter:return param
                 raise RayUIError(f'Native RML has no parameter {element}/{parameter}.')
         raise RayUIError('Native RML has no element '+str(element))
@@ -1126,7 +1140,7 @@ class RayBackgroundClient(_RayBackgroundProtocolClient):
                 if len(rows)!=2 or len(rows[0])!=len(rows[1]):raise RayUIError('Expected one native scalar result row: '+str(path))
                 try:scalars[name]={key[len(name)+1:]:float(value) for key,value in zip(rows[0],rows[1]) if key.startswith(name+'_')}
                 except ValueError as error:raise RayUIError('Non-numeric native scalar result: '+str(path)) from error
-            source=objects[0];source_params={p.get('id'):p.text for p in source.findall('param')}
+            source=objects[0];source_params={p.get('id'):p.text for p in object_parameters(source, self._xml_tree)}
             flux_text=source_params.get('photonsPerSecAtHarmonicsPerMilleBW') or source_params.get('photonFlux')
             if flux_text is None:raise RayUIError('Native source RML contains no absolute photon flux. This source/build cannot supply Workbench flux results.')
             self._xml_source_flux=float(flux_text)
@@ -1230,6 +1244,7 @@ _FLOAT_PATTERN = re.compile(
 
 class _SideViewRayClient(RayBackgroundClient):
     """A SideView worker consumes one length-framed NPY payload at a time."""
+    _fluxonly_advertised = False
     _raw_advertised=False
     _raw_destination=None
 
@@ -1244,6 +1259,8 @@ class _SideViewRayClient(RayBackgroundClient):
                     self._tail.append(line)
                     if line.lstrip().startswith('rawdata "<element>"') and 'RawRaysOutgoing' in line:
                         self._raw_advertised=True
+                    if line.strip().startswith('trace [') and 'fluxonly' in re.findall(r'\w+', line):
+                        self._fluxonly_advertised = True
                     self._lines.put(line)
                     if line!='rawdata success':continue
                     target=self._raw_destination
@@ -1251,40 +1268,53 @@ class _SideViewRayClient(RayBackgroundClient):
                     size_line=stream.readline(32).strip()
                     if not size_line.isdigit():raise ValueError('Malformed binary ray-table length.')
                     size=int(size_line)
-                    if size<10 or size>_trace_shutil.disk_usage(target.parent).free:
+                    path, buffered = target
+                    memory = buffered and size <= 16 * 1024**2
+                    if size<10 or (not memory and size>_trace_shutil.disk_usage(path.parent).free):
                         raise ValueError('Invalid binary ray-table length or insufficient temporary space.')
                     remaining=size
-                    with target.open('xb') as output:
+                    # Publish only a complete frame. Large tables remain file-backed.
+                    with (io.BytesIO() if memory else path.open('xb')) as output:
                         while remaining:
                             block=stream.read(min(1024**2,remaining))
                             if not block:raise EOFError('Incomplete binary ray table.')
                             output.write(block)
                             remaining-=len(block)
-                    self._lines.put(('raw_table',size))
+                        payload = output.getvalue() if memory else None
+                    self._lines.put(('raw_table', size, payload))
         except (OSError,ValueError,EOFError) as error:
             self._tail.append(str(error))
         finally:
             self._lines.put(None)
 
     def supports_raw_tables(self,source):
+        self._trace_arguments = ''
+        self._raw_advertised = self._fluxonly_advertised = False
         if self._xml_backend:return False
         # Some Windows builds ignore unknown help topics. A regular scalar
         # read delimits the help response on every dedicated server.
         self._write('help rawdata')
+        self._write('help trace')
         self.getparam(source,'numberRays')
+        # A trace without analysis would break the native flux cross-check.
+        if self._raw_advertised and self._fluxonly_advertised:
+            self._trace_arguments = 'fluxonly'
         return self._raw_advertised
 
-    def receive_raw_table(self,element,kind,path):
+    def receive_raw_table(self,element,kind,path,*,buffered=False):
         self._command_keyword='rawdata'
         self._command_started=self._last_heartbeat=time.monotonic()
         self._command_sequence+=1
-        self._raw_destination=path
+        self._raw_destination=(path, buffered)
         try:
             self._write('rawdata '+_quote(element)+' '+kind)
             deadline=self._command_started+EXPORT_TIMEOUT_S
             while True:
                 reply=self._next_line(deadline)
-                if isinstance(reply,tuple) and reply[0]=='raw_table':return reply[1]
+                if isinstance(reply,tuple) and reply[0]=='raw_table':
+                    if buffered:
+                        return reply[1], io.BytesIO(reply[2]) if reply[2] is not None else path
+                    return reply[1]
                 if isinstance(reply,str) and reply.startswith('rawdata failed'):
                     raise RayUIError(f'{element} {kind}: {reply}')
         finally:
@@ -1495,7 +1525,7 @@ def trace_one(
     results_started = time.perf_counter()
     target_pairs = parse_result_pairs(ray.results(info.target))
     source_pairs = parse_result_pairs(ray.results(info.source))
-    if kind == "undulator":
+    if kind in ("undulator", "wave"):
         # Use the photons actually launched, just like Side view and Compare.
         source_flux = result_value(source_pairs, info.source, "flux")
     else:
@@ -5288,18 +5318,15 @@ def _prepared_trace_rml(path, number_rays, reflection_settings, parameter_settin
     if not objects:
         raise ValueError('RML contains no source for runtime preparation.')
     source = objects[0]
-    count = source.find("./param[@id='numberRays']")
-    if count is None:
-        count = ET.SubElement(source, 'param', {'id': 'numberRays'})
-    count.text = str(int(number_rays))
+    set_ray_count(root, source, number_rays)
     seen_optics = set()
     for obj in objects:
         name = obj.get('name', '')
         if name not in reflection_settings:
             continue
-        value = obj.find("./param[@id='reflectivityType']")
+        value = object_param(obj, 'reflectivityType')
         if value is None:
-            value = ET.SubElement(obj, 'param', {'id': 'reflectivityType'})
+            value = ET.SubElement(property_block(obj), 'param', {'id': 'reflectivityType'})
         value.text = str(int(reflection_settings[name]))
         seen_optics.add(name)
     if seen_optics != set(reflection_settings):
@@ -5311,7 +5338,7 @@ def _prepared_trace_rml(path, number_rays, reflection_settings, parameter_settin
     objects_by_name={obj.get('name',''):obj for obj in objects}
     for setting in parameter_settings:
         obj=objects_by_name.get(setting['element'])
-        parameter=None if obj is None else obj.find(f"./param[@id='{setting['parameter']}']")
+        parameter=None if obj is None else object_param(obj, setting['parameter'])
         if parameter is None:
             raise ValueError(f"Runtime RML parameter not found: {setting['element']}/{setting['parameter']}")
         parameter.text=format(float(setting['value']),'.17g')
@@ -5346,12 +5373,9 @@ def _lightweight_profile_rml(path):
         root = ET.parse(path).getroot()
         beamline = root.find('./beamline')
         source = None if beamline is None else beamline.find('object')
-        number = None if source is None else source.find("./param[@id='numberRays']")
         if source is None:
             raise ValueError('RML contains no source.')
-        if number is None:
-            number = ET.SubElement(source, 'param', {'id': 'numberRays'})
-        number.text = '1'
+        set_ray_count(root, source, 1)
         for downstream in list(beamline.findall('object'))[1:]:
             beamline.remove(downstream)
         try:
@@ -5713,7 +5737,7 @@ def prepare_source_jobs(info, include_refinement_energies=False):
         # source-only comparisons stored above, without extra optical traces.
         line_jobs=list(map_jobs)
     else:
-        _notify('stage',stage='Build scan grid',message='Dipole source: build the energy/c grid without undulator spectrum preparation')
+        _notify('stage',stage='Build scan grid',message=f'{info.source_type}: build the energy/c grid with the RML source settings')
         map_jobs=build_dipole_jobs(); line_jobs=list(map_jobs);midpoint_jobs=[]
     return kind,line_jobs,map_jobs,midpoint_jobs
 
@@ -13193,7 +13217,7 @@ def _repair_traced_crystal_geometry(path):
         c=math.cos(angle);s=math.sin(angle)
         return np.array([[1.,0.,0.],[0.,c,-s],[0.,s,c]])
     def store(obj,key,vector):
-        param=obj.find(f"./param[@id='{key}']")
+        param=object_param(obj, key)
         if param is None:raise ValueError('Missing native coordinate parameter: '+key)
         if key=='worldPosition':param.set('unit','mm')
         for axis,value in zip('xyz',vector):param.find(axis).text=format(float(value),'.17g')
@@ -13260,7 +13284,7 @@ def _repair_traced_pgm_geometry(path):
     tree=ET.parse(path);objects=tree.findall('./beamline/object')
 
     def store_vector(obj,key,vector):
-        parameter=obj.find(f"./param[@id='{key}']")
+        parameter=object_param(obj, key)
         if parameter is None:raise ValueError('Missing serialized SX700 world vector: '+key)
         parameter.set('unit','mm')
         for axis,value in zip('xyz',vector):
@@ -13355,21 +13379,26 @@ def _trace_alignment_check(local_positions, ray_ids, origin, basis, previous,
     origin = np.asarray(origin,dtype=float)
     normal = basis[:,normal_index]
 
-    def residual(test_origin, selected):
-        errors=[]
-        for index,item in selected:
-            point = np.asarray(item['position_mm'],dtype=float)
-            direction = np.asarray(item['direction'],dtype=float)
-            actual = test_origin+basis@local_positions[index]
-            delta=actual-point
-            along=float(np.dot(delta,direction)/np.dot(direction,direction))
-            errors.append(float(np.linalg.norm(delta-along*direction)))
-        return max(errors,default=0.)
+    indices = [index for index, _ in pairs]
+    points = np.asarray([item['position_mm'] for _, item in pairs], dtype=float)
+    directions = np.asarray([item['direction'] for _, item in pairs], dtype=float)
+    offsets = (basis @ np.asarray(local_positions, dtype=float)[indices, :, None])[..., 0]
+
+    def dot_rows(left, right):
+        return (left[:, None, :] @ right[:, :, None])[:, 0, 0]
+
+    def residual(test_origin, start=0):
+        delta = (test_origin + offsets[start:]) - points[start:]
+        vectors = directions[start:]
+        along = dot_rows(delta, vectors) / dot_rows(vectors, vectors)
+        errors = delta - along[:, None] * vectors
+        return float(np.sqrt(dot_rows(errors, errors)).max())
 
     tolerance = 0.001  # Raw positions/directions have ~15 digits, not S0's 6.
     correction=np.zeros(3)
     checked=pairs
-    if residual(origin,pairs)>tolerance and register:
+    maximum = residual(origin)
+    if maximum > tolerance and register:
         if len(pairs)<4:
             raise ValueError(f'Too few matching rays to verify the {model} raw-coordinate origin.')
         fit_count=max(2,len(pairs)//2)
@@ -13393,18 +13422,22 @@ def _trace_alignment_check(local_positions, ray_ids, origin, basis, previous,
             raise ValueError(f'{model} raw-coordinate registration exceeds its physical tangent bounds.')
         origin=registered
         report['fitted_rays']=len(fitted)
-    maximum=residual(origin,checked)
+        maximum = residual(origin, fit_count)
     if maximum>tolerance:
         raise ValueError(f'Exported-ray world transforms disagree ({maximum:.6g} mm trajectory residual).')
     angular_maximum=0.
     if local_directions is not None:
-        for index,item in pairs:
-            vector=basis@np.asarray(local_directions[index],dtype=float)
-            old=np.asarray(item['direction'],dtype=float)
-            if np.linalg.norm(vector)<1e-12 or np.linalg.norm(old)<1e-12:
-                raise ValueError('A matched exported ray has a zero direction vector.')
-            vector/=np.linalg.norm(vector);old/=np.linalg.norm(old)
-            angular_maximum=max(angular_maximum,math.atan2(float(np.linalg.norm(np.cross(vector,old))),float(vector@old)))
+        vectors = (basis @ np.asarray(local_directions, dtype=float)[indices, :, None])[..., 0]
+        norms = np.sqrt(dot_rows(vectors, vectors))
+        previous_norms = np.sqrt(dot_rows(directions, directions))
+        if np.any(norms < 1e-12) or np.any(previous_norms < 1e-12):
+            raise ValueError('A matched exported ray has a zero direction vector.')
+        vectors /= norms[:, None]
+        directions /= previous_norms[:, None]
+        cross = np.cross(vectors, directions)
+        sines = np.sqrt(dot_rows(cross, cross))
+        cosines = dot_rows(vectors, directions)
+        angular_maximum = max(map(math.atan2, sines, cosines))
         if angular_maximum>1e-7:
             raise ValueError(f'Exported-ray world directions disagree ({angular_maximum:.6g} rad).')
     report.update(status='verified-independent-holdout' if report['fitted_rays'] else 'verified',
@@ -13455,21 +13488,36 @@ def _trace_projected_density(spool,statistics,end_z_mm,planes=81,bins=128,check_
             if not raw:break
             cancel()
             yield np.frombuffer(raw,dtype='<f8').reshape(-1,5)
+    # Project in small plane-major tiles. Keep the ray order within each
+    # histogram and the original block boundaries for identical weighted sums.
+    tile_size = 16
+    def projections(block, dim):
+        position = np.ascontiguousarray(block[:,dim])
+        slope = np.ascontiguousarray(block[:,dim+2])
+        for begin in range(0,len(z),tile_size):
+            sl = slice(begin, begin+tile_size)
+            values = offset[sl,None] * slope
+            values += position
+            yield sl, values
     for block in blocks():
         for dim in (0,1):
-            values=block[:,dim,None]+block[:,dim+2,None]*offset
-            lower[dim]=np.minimum(lower[dim],values.min(axis=0))
-            upper[dim]=np.maximum(upper[dim],values.max(axis=0))
+            for sl, values in projections(block, dim):
+                lower[dim,sl] = np.minimum(lower[dim,sl], values.min(axis=1))
+                upper[dim,sl] = np.maximum(upper[dim,sl], values.max(axis=1))
     pad=np.maximum(1.e-9,np.maximum(abs(lower),abs(upper))*1.e-12)
     lower-=pad;upper+=pad
     widths=(upper-lower)/bins
     counts=np.zeros((2,len(z),bins))
     for block in blocks():
+        weights = np.ascontiguousarray(block[:,4])
         for dim in (0,1):
-            values=block[:,dim,None]+block[:,dim+2,None]*offset
-            indices=np.clip(((values-lower[dim])/widths[dim]).astype(np.int64),0,bins-1)
-            for col in range(len(z)):
-                counts[dim,col]+=np.bincount(indices[:,col],weights=block[:,4],minlength=bins)
+            for sl, values in projections(block, dim):
+                values -= lower[dim,sl,None]
+                values /= widths[dim,sl,None]
+                values.clip(0, bins - 1, out=values)
+                indices = values.astype(np.intp)
+                for col, row in enumerate(indices,sl.start):
+                    counts[dim,col]+=np.bincount(row,weights=weights,minlength=bins)
     result=dict(z_edges_mm=edges.tolist(),z_mm=z.tolist(),sum_weights=float(statistics['sum_weights']),
                 unit=weight_unit+'/mm',population='All positive-weight outgoing rays; projected over the other transverse coordinate.',
                 bins=int(bins),normalization='One common absolute colour scale for all drifts and both projections.')
@@ -13500,8 +13548,11 @@ def _trace_numeric_blocks(stream,delimiter,columns):
 
 def _trace_table_blocks(path,target,native_weight_scale):
     keys=('RN','OX','OY','OZ','DX','DY','DZ','S0')
-    if path.suffix=='.npy':
-        rays=np.load(path,mmap_mode='r',allow_pickle=False)
+    if isinstance(path, io.BytesIO) or path.suffix=='.npy':
+        # Avoid mapping overhead for small local exports. Larger tables
+        # stay file-backed and are still consumed in bounded blocks.
+        mode = 'r' if not isinstance(path, io.BytesIO) and path.stat().st_size > 16 * 1024**2 else None
+        rays = np.load(path, mmap_mode=mode, allow_pickle=False)
         try:
             if rays.ndim!=1 or not rays.dtype.names or any(
                     k not in rays.dtype.names or rays.dtype[k]!=np.dtype('<f8') for k in keys):
@@ -13510,7 +13561,8 @@ def _trace_table_blocks(path,target,native_weight_scale):
                 rows=rays[start:start+8192]
                 yield np.column_stack([rows[k] for k in keys])
         finally:
-            rays._mmap.close()
+            if isinstance(rays, np.memmap):
+                rays._mmap.close()
         return
     with path.open('r',encoding='utf-8-sig',newline='') as stream:
         declaration=stream.readline().rstrip('\r\n')
@@ -13572,8 +13624,11 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
     witnesses=[]
     alignment=dict(status='not-requested',matched_rays=0,registration_mm=[0.,0.,0.])
     first=True
+    if not isinstance(path, io.BytesIO):
+        path = Path(path)
     with contextlib.ExitStack() as resources:
-        spool=(resources.enter_context(tempfile.TemporaryFile(dir=Path(path).parent))
+        spool=(resources.enter_context(tempfile.SpooledTemporaryFile(max_size=4*1024**2,
+               dir=None if isinstance(path, io.BytesIO) else path.parent))
                if density_end_z_mm is not None and abs(float(density_end_z_mm)-float(reference_z_mm))>1.e-9 else None)
         def consume(block):
             nonlocal origin,first,total_rows,zero_weight,nonforward,backward,alignment
@@ -13582,7 +13637,8 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
             if np.any(~np.isfinite(block[:,-1])) or np.any(block[:,-1]<0):
                 raise ValueError('RAY export contains invalid or negative S0 weights.')
             positive=block[:,-1]>0;zero_weight+=int((~positive).sum())
-            block=block[positive]
+            if not positive.all():
+                block=block[positive]
             if not len(block):return
             if not np.all(np.isfinite(block)):
                 raise ValueError('RAY export contains nonfinite ray coordinates.')
@@ -13614,8 +13670,11 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
             projectable=np.abs(direction[:,2])>1e-9
             backward+=int((direction[:,2]<-1.e-9).sum())
             nonforward+=int((~projectable).sum())
-            world=world[projectable];direction=direction[projectable]
-            selected=block[projectable]
+            if projectable.all():
+                selected=block
+            else:
+                world=world[projectable];direction=direction[projectable]
+                selected=block[projectable]
             if not len(selected):return
             state=_trace_world_state(world,direction,float(reference_z_mm))
             moments.add(state,selected[:,-1])
@@ -13626,7 +13685,7 @@ def _read_traced_ray_csv(path, target, component, reference_z_mm,
                 witnesses.extend(dict(id=int(row[0]),position_mm=point.tolist(),direction=vector.tolist())
                     for row,point,vector in zip(selected[:remaining],world[:remaining],direction[:remaining]))
 
-        with contextlib.closing(_trace_table_blocks(Path(path),target,native_weight_scale)) as blocks:
+        with contextlib.closing(_trace_table_blocks(path,target,native_weight_scale)) as blocks:
             for block in blocks:
                 consume(block)
         result=moments.result()
@@ -13735,8 +13794,162 @@ def _traced_alias_input(path):
         if error:_notify('message',message=f'Could not remove temporary SideView RML {temporary.name}: {error}')
 
 
+def _sideview_geometry(ray, directory, aliases, original, controls):
+    """Use the first completed trace at this operating point for derived frames."""
+    notes = []
+    snapshot=directory/'configured.rml'
+    ray.command('save',_quote(_ray_path(snapshot)),STARTUP_TIMEOUT_S)
+    if not snapshot.is_file():raise RayUIError('RAY did not save the configured SideView geometry.')
+    saved=ET.parse(snapshot)
+    reverse={value:key for key,value in aliases.items()}
+    for obj in saved.findall('./beamline/object'):
+        obj.set('name',reverse.get(obj.get('name',''),obj.get('name','')))
+    restored=directory/'geometry.rml';saved.write(restored,encoding='utf-8',xml_declaration=True)
+    crystal_repair=_repair_traced_crystal_geometry(restored)
+    if crystal_repair['applied']:
+        notes.append('Native crystal incident-axis frames were converted to surface/world frames using RAY grazing angles and the stored inter-element distances. Actual rays independently verify these coordinates; crystal diffraction is not recalculated.')
+    frame_repair=_repair_traced_pgm_geometry(restored)
+    frame_repair['crystal_coordinates']=crystal_repair
+    if frame_repair['applied']:
+        notes.append('SX700 world vectors were resolved from the current native RAY angles and preceding distances; saved reference vectors were retained in the diagnostic provenance.')
+    if crystal_repair['applied']:
+        frame_repair['applied']=True
+        frame_repair['method']+='; '+crystal_repair['method']
+    runtime_document=inspect_rml(restored)
+    runtime_document['summary'].update(filename=original.name,path=str(original))
+    layout=build_beamline_layout(runtime_document,effective_controls=controls)
+    return runtime_document, layout, frame_repair, notes
+
+
+def _sideview_scalar_rows(directory, aliases):
+    """Read one fresh ScalarBeamProperties row per alias, or leave it for results()."""
+    import csv
+    rows = {}
+    for alias in aliases:
+        for ext, delimiter in (('tsv', '\t'), ('csv', ',')):
+            path = directory / f'scalar_{alias}-ScalarBeamProperties.{ext}'
+            if not path.is_file():
+                continue
+            try:
+                with path.open(encoding='utf-8-sig', newline='') as handle:
+                    first = handle.readline().rstrip('\r\n')
+                    if first in ('sep=,', 'sep=;', 'sep=\t'):
+                        delimiter = first[-1]
+                    else:
+                        handle.seek(0)
+                    table = list(csv.reader(handle, delimiter=delimiter))
+                if (len(table) not in (2, 3) or len(table[0]) != len(table[-1])
+                        or len(set(table[0])) != len(table[0])):
+                    continue
+                values = dict(zip(table[0], table[-1]))
+                pairs = [(alias + '_' + key, float(values[alias + '_' + key]))
+                         for key in ('incoming_NO', 'outgoing_NO', 'flux')]
+                if (all(math.isfinite(value) for _, value in pairs)
+                        and all(value >= 0 and value.is_integer() for _, value in pairs[:2])):
+                    rows[alias] = pairs
+                    break
+            except (OSError, ValueError, KeyError, csv.Error):
+                continue
+    return rows
+
+
+def _sideview_scalars(ray, directory, aliases, target, binary):
+    """Fetch current native counts and fluxes; never cache them across traces."""
+    rows = {}
+    if binary:
+        directory.mkdir()
+        args = ' '.join(map(_quote, (','.join(aliases), 'ScalarBeamProperties',
+                                     _ray_path(directory), 'scalar_')))
+        try:
+            ray.single_reply_command('export', args, EXPORT_TIMEOUT_S)
+        except (RayUITimeoutError, RayUIProcessClosedError):
+            raise
+        except RayUIError:
+            # Older servers may reject this export item.
+            pass
+    # Export can acknowledge before the files are complete. A synchronous
+    # target query acts as a barrier for both scalar and legacy ray exports.
+    target_pairs = parse_result_pairs(ray.results(target))
+    if binary:
+        rows = _sideview_scalar_rows(directory, aliases)
+    rows[target] = target_pairs
+    for alias in aliases:
+        if alias not in rows:
+            _check_cancelled()
+            rows[alias] = parse_result_pairs(ray.results(alias))
+    return rows
+
+
+class SideViewSession:
+    """Own one native binary RAY client for sequential SideView requests."""
+
+    def __init__(self):
+        self.client = None
+        self._key = None
+        self._geometry = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        client, self.client = self.client, None
+        self._key = None
+        self._geometry = None
+        if client is not None:
+            client.close()
+
+    def geometry(self, point, build, *, cache):
+        # The result is mutable (e.g. crystal drift corrections). Never expose
+        # the retained snapshot to callers, or retain more than one point.
+        if cache and self._geometry is not None and self._geometry[0] == point:
+            return _preview_copy.deepcopy(self._geometry[1]), True
+        self._geometry = None
+        snapshot = build()
+        if cache:
+            self._geometry = _preview_copy.deepcopy((point, snapshot))
+        return snapshot, False
+
+    @staticmethod
+    def _resources(original):
+        # Resolve relative resource references beside the original RML.
+        files = set()
+        for node in ET.parse(original).iter('param'):
+            paths = [node.get('relative'), node.get('absolute')]
+            if node.get('id', '').lower().endswith('file'):
+                paths.append((node.text or '').strip())
+            for path in filter(None, paths):
+                files.add(original.parent / path)
+        return [_file_fingerprint(path) for path in sorted(files)]
+
+    @contextlib.contextmanager
+    def connect(self, original, digest, aliased, config):
+        key = (original, digest, hashlib.sha256(aliased.read_bytes()).digest(),
+               self._resources(original), _file_fingerprint(RAY_BACKGROUND_EXE),
+               ray_thread_policy(config), config['optics_mode'])
+        try:
+            if self.client is not None and (key != self._key or self.client.process.poll() is not None):
+                self.close()
+            reused = self.client is not None
+            if not reused:
+                self.client = _SideViewRayClient(RAY_BACKGROUND_EXE, worker_id='SideView',
+                                                 role='SideView diagnostic')
+                self.client.start()
+                self.client.load(aliased)
+                self._key = key
+            yield self.client, reused
+            # Legacy CSV exports accumulate selections across traces.
+            if not self.client._raw_advertised or self.client._xml_backend:
+                self.close()
+        except BaseException:
+            self.close()
+            raise
+
+
 def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_path,
-                           event_callback=None, cancel_file=None):
+                           event_callback=None, cancel_file=None, *, session=None, prepare_only=False):
     """One explicitly requested RAY trace and streaming, per-element diagnostics.
 
     Call in an isolated worker, just like run_scan. The caller atomically writes
@@ -13777,21 +13990,23 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                     with _traced_alias_input(prepared) as (aliased,aliases):
                         source=aliases[info.source];target=aliases[info.target]
                         _notify('stage',stage='SideView RAY setup',message='Prepare one exported-ray diagnostic trace')
-                        with _SideViewRayClient(RAY_BACKGROUND_EXE,worker_id='SideView',role='SideView diagnostic') as ray:
+                        phase_started=time.perf_counter()
+                        owner = SideViewSession() if session is None else contextlib.nullcontext(session)
+                        with owner as active, active.connect(original, original_hash, aliased, cfg) as (ray, reused):
                             ray.point_context=dict(energy_eV=energy,cff=cff)
-                            phase_started=time.perf_counter()
-                            ray.load(aliased)
                             if Path(prepared)==original:
                                 for setting in controls['parameter_settings']:
                                     ray.setparam_numeric_if_needed(aliases[setting['element']],setting['parameter'],setting['value'])
-                            binary=ray.supports_raw_tables(source)
+                            binary=reused or ray.supports_raw_tables(source)
+                            if prepare_only:
+                                # Leave operating-point edits and all ray generation to Trace.
+                                return binary
                             bytes_per_ray=160 if binary else 320*max(1,2*len(document['components'])-1)
                             if _trace_shutil.disk_usage(directory).free<rays*bytes_per_ray+64*1024**2:
                                 raise OSError('Insufficient temporary disk space for the requested ray tables.')
                             timings['launch_load_s']=time.perf_counter()-phase_started
                             phase_started=time.perf_counter()
-                            kind=('undulator' if re.sub(r'[^a-z]','',info.source_type.lower())=='gaussianundulator'
-                                  else 'other')
+                            kind=source_kind(info.source_type)
                             if kind=='undulator':
                                 candidates=[]
                                 for harmonic in cfg['harmonics']:
@@ -13829,32 +14044,14 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                             _verify_source_energy(ray,source,kind,energy)
                             ray.trace()
                             timings['trace_s']=time.perf_counter()-phase_started
-                            # Exported rays belong to this completed trace. RAY can
-                            # update derived parameters during tracing, so an older
-                            # pre-trace save is not its coordinate-frame snapshot.
-                            _notify('stage',stage='SideView RAY geometry',message='Save the native geometry after the completed trace')
+                            _notify('stage',stage='SideView RAY geometry',message='Resolve the configured geometry')
                             phase_started=time.perf_counter()
-                            snapshot=directory/'configured.rml'
-                            ray.command('save',_quote(_ray_path(snapshot)),STARTUP_TIMEOUT_S)
-                            if not snapshot.is_file():raise RayUIError('RAY did not save the configured SideView geometry.')
-                            saved=ET.parse(snapshot)
-                            reverse={value:key for key,value in aliases.items()}
-                            for obj in saved.findall('./beamline/object'):
-                                obj.set('name',reverse.get(obj.get('name',''),obj.get('name','')))
-                            restored=directory/'geometry.rml';saved.write(restored,encoding='utf-8',xml_declaration=True)
-                            crystal_repair=_repair_traced_crystal_geometry(restored)
-                            if crystal_repair['applied']:
-                                notes.append('Native crystal incident-axis frames were converted to surface/world frames using RAY grazing angles and the stored inter-element distances. Actual rays independently verify these coordinates; crystal diffraction is not recalculated.')
-                            frame_repair=_repair_traced_pgm_geometry(restored)
-                            frame_repair['crystal_coordinates']=crystal_repair
-                            if frame_repair['applied']:
-                                notes.append('SX700 world vectors were resolved from the current native RAY angles and preceding distances; saved reference vectors were retained in the diagnostic provenance.')
-                            if crystal_repair['applied']:
-                                frame_repair['applied']=True
-                                frame_repair['method']+='; '+crystal_repair['method']
-                            runtime_document=inspect_rml(restored)
-                            runtime_document['summary'].update(filename=original.name,path=str(original))
-                            layout=build_beamline_layout(runtime_document,effective_controls=controls)
+                            point = (energy, cff, chosen_harmonic, rays, controls)
+                            snapshot, geometry_reused = active.geometry(point, lambda: _sideview_geometry(
+                                ray, directory, aliases, original, controls), cache=binary and session is not None)
+                            runtime_document, layout, frame_repair, geometry_notes = snapshot
+                            notes.extend(geometry_notes)
+                            timings['geometry_s'] = time.perf_counter() - phase_started
                             timings['source_geometry_setup_s']=source_setup_s+time.perf_counter()-phase_started
                             components=runtime_document['components'];layout_by_name={c['name']:c for c in layout['components']}
                             total=max(1,2*len(components)-1);completed=0
@@ -13881,17 +14078,18 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                 reply=ray.single_reply_command('export',arguments)
                                 if not str(reply).strip().startswith('export path:'):
                                     raise RayUIError('Unexpected RAY export response: '+str(reply))
-                            # The dedicated background server acknowledges before
-                            # writing completes. Keep its barrier and reuse its reply.
-                            target_results=ray.results(target)
+                            scalar_started = time.perf_counter()
+                            scalar_rows = _sideview_scalars(ray, directory / 'scalars',
+                                                            tuple(aliases.values()), target, binary)
+                            timings['scalar_s'] = time.perf_counter() - scalar_started
                             ray.sideview_export_directory=None
-                            timings['export_s']=time.perf_counter()-phase_started
+                            timings['export_s'] = scalar_started - phase_started
                             export_bytes=sum(path.stat().st_size for path in exportdir.iterdir() if path.is_file())
                             initial_export_s=timings['export_s']
                             phase_started=time.perf_counter()
                             for index,component in enumerate(components):
                                 name=component['name'];alias=aliases[name];layout_component=layout_by_name[name]
-                                scalar_pairs=parse_result_pairs(target_results if alias==target else ray.results(alias))
+                                scalar_pairs = scalar_rows[alias]
                                 reference_z=(layout_component.get('hit_mm') or layout_component.get('position_mm') or [0.,0.,0.])[2]
                                 raw_origin=None
                                 for stream in (('RawRaysOutgoing',) if index==0 else ('RawRaysIncoming','RawRaysOutgoing')):
@@ -13899,11 +14097,12 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                     if binary:
                                         path=exportdir/'rays.npy'
                                         transfer_start=time.perf_counter()
-                                        export_bytes+=ray.receive_raw_table(alias,stream,path)
+                                        size, path = ray.receive_raw_table(alias,stream,path,buffered=True)
+                                        export_bytes += size
                                         timings['export_s']+=time.perf_counter()-transfer_start
                                     else:
                                         path=exportdir/f'trace_{alias}-{stream}.csv'
-                                    if not path.is_file():
+                                    if not isinstance(path, io.BytesIO) and not path.is_file():
                                         raise RayUIError(f'RAY did not export the {stream} table for {name}.')
                                     try:
                                         next_element=(layout_by_name[components[index+1]['name']]
@@ -13929,7 +14128,10 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                             raise ValueError(f'{name} {stream}: {error}; frame diagnostic saved to {diagnostic}') from error
                                         raise
                                     finally:
-                                        path.unlink(missing_ok=True)
+                                        if isinstance(path, io.BytesIO):
+                                            path.close()
+                                        else:
+                                            path.unlink(missing_ok=True)
                                     witness=statistics.pop('_witnesses',[])
                                     histogram=statistics.pop('_projected_density',None)
                                     if histogram is not None:density_profiles[name]=histogram
@@ -13964,7 +14166,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                     _notify('progress',stage='SideView ray exports',completed=completed,total=total,
                                         percent=100.*completed/total,message=f'SideView export {completed}/{total}: {name} · {stream}')
                             timings['reduce_validate_s']=time.perf_counter()-phase_started-(timings['export_s']-initial_export_s)
-                            target_pairs=parse_result_pairs(target_results)
+                            target_pairs=scalar_rows[target]
                             flux=result_value(target_pairs,target,'flux',required=False,default=math.nan)
                             if info.sample_mirror:
                                 flux=next(row['sum_weights'] for row in streams
@@ -13990,19 +14192,23 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
         if hashlib.sha256(original.read_bytes()).hexdigest()!=original_hash:
             raise RuntimeError('The input RML changed while collecting SideView diagnostics.')
         notes.append('Intensity colours are histograms of every positive-S0 outgoing ray projected over the other transverse coordinate; S0/mm with one common logarithmic colour scale. RMS-only snapshots require a new Trace beam capture. No Gaussian density is synthesized.')
+        selection = _CONE_SELECTION if chosen_harmonic is not None else 'RML source at the requested photon energy'
+        if kind == 'wave':
+            chosen_harmonic = source_description(runtime_document)['harmonic']
+            selection = 'WAVE at the requested photon energy with the RML device settings'
         result=dict(schema=2,application=SCRIPT_VERSION,engine='rayui',layout=layout,rml_document=runtime_document,
             controls=controls,energy_ev=energy,cff=cff,number_rays=rays,harmonic=chosen_harmonic,
             experiment_target=info.target, optics_mode=cfg['optics_mode'],source_flux=source_flux,sample_flux=flux,
             segments=segments,streams=streams,frame_checks=frame_checks,frame_repair=frame_repair,notes=notes,
-            seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
+            session_reused=reused,geometry_reused=geometry_reused,seconds=time.perf_counter()-started,phase_seconds=timings,exported_bytes=export_bytes,ray_table_transport=transport,
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
-                output_path=str(output_path),source_selection=(_CONE_SELECTION
-                    if chosen_harmonic is not None else 'RML source at the requested photon energy'),
+                ray_analysis=ray._trace_arguments or 'full',
+                output_path=str(output_path),source_selection=selection,
                 geometry='RAY configured snapshot; SX700 raw origins independently registered from matching rays'))
         _notify('stage',stage='SideView complete',message=(
             f"Exported-ray SideView ready: {len(segments)} free paths · {rays:,} launched rays · "
-            f"trace {timings['trace_s']:.1f} s · {transport} transfer {timings['export_s']:.1f} s "
+            f"trace {timings['trace_s']:.1f} s · scalars {timings['scalar_s']:.3f} s · {transport} transfer {timings['export_s']:.1f} s "
             f"({export_bytes/1e6:.1f} MB) · evaluation {timings['reduce_validate_s']:.1f} s"))
         return result
     except InterruptedError as error:
@@ -15670,6 +15876,12 @@ def _workbench_finite(value, default=math.nan):
 
 def source_description(document):
     source=document['source'];p=_layout_parameters(source)
+    if is_wave_source(source['type']):
+        harmonic = _layout_scalar(p, 'undulatorHarmonic')
+        return dict(name=source['name'], type=source['type'], kind='wave',
+                    energy_ev=_layout_scalar(p, 'photonEnergy'),
+                    harmonic=int(harmonic) if harmonic is not None else None,
+                    energy_range_ev=None, harmonic_tunable=False)
     tunable='undulatorHarmonic' in p and 'photonEnergyAtNthHarmonic' in p
     return dict(name=source['name'],type=source['type'],kind='undulator' if tunable else 'other',
         energy_ev=_layout_scalar(p,'photonEnergyAtNthHarmonic' if tunable else 'photonEnergy'),
@@ -15717,23 +15929,25 @@ def _source_diagnostic_rml(path,current_mA=None,*,common_band=False):
     objects=beamline.findall('object')
     if not objects:raise ValueError('The RML has no source.')
     for obj in objects[1:]:beamline.remove(obj)
-    count=objects[0].find("./param[@id='numberRays']")
-    if count is None:count=ET.SubElement(objects[0],'param',{'id':'numberRays'})
-    count.text='1'
+    set_ray_count(tree.getroot(), objects[0], 1)
     if common_band:
         for key, value in _NATIVE_SOURCE_BAND.items():
-            param = objects[0].find(f"./param[@id='{key}']")
+            param = object_param(objects[0], key)
             if param is None:
                 raise ValueError(f'Cannot set the shared source band. Missing {key}.')
             param.text = str(value)
     if current_mA is not None:
-        current=objects[0].find("./param[@id='ringCurrent']")
-        if current is None:current=ET.SubElement(objects[0],'param',{'id':'ringCurrent','unit':'mA','enabled':'T'})
+        current=object_param(objects[0], 'ringCurrent')
+        if current is None:current=ET.SubElement(property_block(objects[0]),'param',{'id':'ringCurrent','unit':'mA','enabled':'T'})
         current.text=format(float(current_mA),'.12g')
     origin,basis=_trace_local_frame(inspect_rml(original)['source'])
     name='BW_SOURCE_SCREEN'+('_1' if objects[0].get('name')=='BW_SOURCE_SCREEN' else '')
     import uuid
     screen=ET.SubElement(beamline,'object',{'name':name,'type':'ImagePlane','uuid':str(uuid.uuid4())})
+    if objects[0].find('placement') is not None:
+        placement = ET.SubElement(screen, 'placement')
+        ET.SubElement(screen, 'opticalSurfaceProperties')
+        screen = placement
     ET.SubElement(screen,'param',{'id':'distanceImagePlane','unit':'mm','enabled':'T'}).text='10000'
     vectors=[('worldPosition',origin+10000.*basis[:,2])]+[('world'+a+'direction',basis[:,i]) for i,a in enumerate('XYZ')]
     for key,vector in vectors:
@@ -15747,6 +15961,27 @@ def _source_diagnostic_rml(path,current_mA=None,*,common_band=False):
     finally:
         error=_remove_runtime_rml(temporary)
         if error:_notify('message',message=f'Could not remove source input {temporary.name}: {error}')
+
+
+def _append_source_phase(chunks, a):
+    if np.any(~np.isfinite(a)) or np.any(a[:,-1]<0):raise ValueError('Invalid source ray coordinates or S0 weights.')
+    a=a[a[:,-1]>0]
+    if not len(a):return
+    if np.any(a[:,5]<=1.e-12):raise ValueError('Source rays do not propagate in the positive local-Z direction.')
+    xp=a[:,3]/a[:,5];yp=a[:,4]/a[:,5]
+    chunks.append(np.column_stack((a[:,0]-a[:,2]*xp,a[:,1]-a[:,2]*yp,xp,yp,a[:,6])))
+
+
+def _read_source_phase_npy(path, target):
+    chunks = []
+    total = 0
+    for block in _trace_table_blocks(path, target, None):
+        _check_cancelled()
+        total += len(block)
+        _append_source_phase(chunks, block[:, 1:])
+    if not chunks:
+        raise ValueError('RAY exported no positive-intensity source rays.')
+    return np.concatenate(chunks), total
 
 
 def _read_source_phase_csv(path,target,check_cancel=None):
@@ -15766,12 +16001,8 @@ def _read_source_phase_csv(path,target,check_cancel=None):
             nonlocal total
             if not block:return
             cancel();a=np.array(block,dtype=float);block.clear();total+=len(a)
-            if np.any(~np.isfinite(a)) or np.any(a[:,-1]<0):raise ValueError('Invalid source ray coordinates or S0 weights.')
-            a=a[a[:,-1]>0]
-            if not len(a):return
-            if np.any(a[:,5]<=1.e-12):raise ValueError('Source rays do not propagate in the positive local-Z direction.')
-            a[:,:3]*=scale;xp=a[:,3]/a[:,5];yp=a[:,4]/a[:,5]
-            chunks.append(np.column_stack((a[:,0]-a[:,2]*xp,a[:,1]-a[:,2]*yp,xp,yp,a[:,6])))
+            a[:,:3]*=scale
+            _append_source_phase(chunks, a)
         for row in reader:
             if row:
                 try:block.append([float(row[i]) for i in columns])
@@ -15803,6 +16034,8 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
         if kind=='undulator':
             if harmonic is None or int(harmonic)!=float(harmonic) or int(harmonic)<1:raise ValueError('Select a positive integer harmonic.')
             harmonic=int(harmonic)
+        elif kind == 'wave':
+            harmonic = description['harmonic']
         else:harmonic=None
         gate=RayMemoryGate(cfg);lease=gate.acquire(rays,cancel=lambda:bool(_CANCEL_FILE and _CANCEL_FILE.exists()))
         _notify('stage',stage='Source RAY setup',message='Load the RML source without beamline optics')
@@ -15811,8 +16044,10 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
         with _source_diagnostic_rml(original,current_mA,common_band=kind=='undulator') as prepared,_traced_alias_input(prepared) as (aliased,aliases),\
              tempfile.TemporaryDirectory(prefix='beamline_source_') as td:
             td=Path(td);source=aliases[document['source']['name']]
-            with RayBackgroundClient(RAY_BACKGROUND_EXE,worker_id='Source',role='Source footprint') as ray:
+            client = _SideViewRayClient if kind == 'wave' else RayBackgroundClient
+            with client(RAY_BACKGROUND_EXE,worker_id='Source',role='Source footprint') as ray:
                 ray.point_context=dict(energy_eV=energy,harmonic=harmonic);ray.load(aliased);limits=None
+                binary = kind == 'wave' and ray.supports_raw_tables(source)
                 if kind=='undulator':
                     ray.setparam_numeric_if_needed(source,'undulatorHarmonic',harmonic)
                     lower=ray.getparam_float(source,'undulatorMinimalEnergyAtnthHarmonic')
@@ -15838,18 +16073,25 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
                     raise RayUIError('The native source snapshot does not confirm the requested harmonic/ray count.')
                 exportdir=td/'export';exportdir.mkdir()
                 _notify('stage',stage='Source ray export',message='Export the source phase space (one table)')
-                reply=ray.single_reply_command('export',' '.join((_quote(source),_quote('RawRaysOutgoing'),
-                    _quote(_ray_path(exportdir)),_quote('source_'))))
-                if not str(reply).strip().startswith('export path:'):raise RayUIError('Unexpected source export reply: '+str(reply))
+                if binary:
+                    table = exportdir / 'source.npy'
+                    ray.receive_raw_table(source, 'RawRaysOutgoing', table)
+                else:
+                    reply=ray.single_reply_command('export',' '.join((_quote(source),_quote('RawRaysOutgoing'),
+                        _quote(_ray_path(exportdir)),_quote('source_'))))
+                    if not str(reply).strip().startswith('export path:'):raise RayUIError('Unexpected source export reply: '+str(reply))
                 pairs=parse_result_pairs(ray.results(source));flux=result_value(pairs,source,'flux',required=False)
                 if not math.isfinite(flux):flux=result_value(pairs,source,'photonFlux')
-                phase,total=_read_source_phase_csv(exportdir/f'source_{source}-RawRaysOutgoing.csv',source)
+                if binary:
+                    phase,total = _read_source_phase_npy(table, source)
+                else:
+                    phase,total=_read_source_phase_csv(exportdir/f'source_{source}-RawRaysOutgoing.csv',source)
                 expected=_result_ray_count(pairs,source,'outgoing_NO')
                 if expected is not None and total!=expected:raise RayUIError('Native and exported source ray counts disagree.')
                 if not math.isfinite(flux) or flux<=0 or not math.isclose(float(phase[:,4].sum()),flux,rel_tol=2.e-5):
                     raise RayUIError('Exported source S0 sum and native photon flux disagree.')
         source_parameters=source_radiation_parameters(document,current_mA)
-        angular=(distance==0. or (kind=='undulator' and distance<=source_parameters['length_m']/2.) or
+        angular=(distance==0. or (kind in ('undulator','wave') and distance<=source_parameters['length_m']/2.) or
                  (kind=='dipole' and distance<=source_parameters['radius_m']*source_parameters['fan_rad']/2.))
         metadata=dict(application=SCRIPT_VERSION,kind=kind,energy_ev=energy,requested_energy_ev=requested_energy,harmonic=harmonic,
             number_rays=rays,exported_rays=total,positive_rays=len(phase),source_flux=flux,
@@ -22126,8 +22368,11 @@ def capture_internal_sideview(config, energy_eV, c_factor, number_rays, output_p
         emit(dict(type='progress',stage=stage,message=message,percent=percent))
     cancel()
     harmonic=None
+    kind = source_kind(document['source']['type'])
+    if kind == 'wave':
+        raise ValueError('Undulator Source requires RAY-UI for WAVE. Select RAY-UI in Side view.')
     source_selection='Internal dipole spectrum in a 0.1% full energy band'
-    if source_kind(document['source']['type'])=='undulator':
+    if kind=='undulator':
         jobs,_=_internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=cff),[energy],cfg['harmonics'],
                                              emit,cancel=cancel,central_cone=True)
         if not jobs or jobs[0].source_flux<=0.:
@@ -26374,7 +26619,54 @@ def run_calculation_worker(request_file):
             fresh_cache.cleanup()
 
 
-def run_sideview_trace_worker(request_file, output_path):
+def run_sideview_session_worker():
+    """Serve sequential GUI requests until EOF or the first failed request."""
+    with SideViewSession() as session:
+        for line in sys.stdin:
+            request_file, output_path = json.loads(line)
+            if output_path is None:
+                # Best effort only. A queued Trace must still get a clean attempt.
+                try:
+                    request = json.loads(Path(request_file).read_text(encoding='utf-8'))
+                    ready = capture_traced_sideview(**request, output_path=None,
+                                                     session=session, prepare_only=True)
+                    _worker_event({'type': 'sideview_prepared', 'ready': ready})
+                except Exception as exc:
+                    session.close()
+                    _worker_event({'type': 'sideview_prepared', 'ready': False,
+                                   'message': f'Side view preparation skipped: {exc}'})
+                continue
+            code = run_sideview_trace_worker(request_file, output_path, session=session)
+            if code:
+                return code
+    return 0
+
+
+def _sideview_json_bytes(data):
+    """Keep the existing JSON schema without walking every histogram bin in Python."""
+    def convert(value):
+        if isinstance(value, (np.ndarray, np.generic, Path)):
+            return _cli_json_safe(value)
+        raise TypeError(type(value).__name__)
+
+    try:
+        import orjson
+    except ImportError:
+        pass
+    else:
+        try:
+            return orjson.dumps(data, default=convert, option=orjson.OPT_NON_STR_KEYS)
+        except TypeError:
+            pass  # e.g. integers outside the encoder's 64-bit range
+    try:
+        return json.dumps(data, default=convert, ensure_ascii=False, allow_nan=False,
+                          separators=(',', ':')).encode('utf-8')
+    except (TypeError, ValueError):
+        return json.dumps(_cli_json_safe(data), ensure_ascii=False, allow_nan=False,
+                          separators=(',', ':')).encode('utf-8')
+
+
+def run_sideview_trace_worker(request_file, output_path, *, session=None):
     """Capture one beam snapshot in an isolated worker process."""
     import traceback
     for stream in (sys.stdout, sys.stderr):
@@ -26386,6 +26678,8 @@ def run_sideview_trace_worker(request_file, output_path):
         engine=request.get('engine','rayui')
         if engine not in captures:
             raise ValueError(f'Unknown Side view tracer: {engine}.')
+        if session is not None and (request.get('fresh_calculation') or engine != 'rayui'):
+            session.close()
         input_path = resolve_rml_path(request['config']['rml_path'])
         input_rml = input_path.read_bytes()
         config = request['config']
@@ -26396,14 +26690,15 @@ def run_sideview_trace_worker(request_file, output_path):
             data = captures[engine](settings, energy_eV=request['energy_eV'],
                 c_factor=request['c_factor'], number_rays=request['number_rays'],
                 output_path=output_path, event_callback=_worker_event,
-                cancel_file=request.get('cancel_file'))
+                cancel_file=request.get('cancel_file'),
+                **({'session': session} if engine == 'rayui' else {}))
         if request.get('fresh_calculation'):
             data['provenance']['config']['output_dir'] = config['output_dir']
         # Publish only a complete compact result, never an incomplete export.
         destination = Path(output_path).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
         attach_result_rml(data,input_path,input_rml)
-        _atomic_json(destination, _cli_json_safe(data))
+        _atomic_bytes(destination, _sideview_json_bytes(data))
         _worker_event({'type':'sideview_trace_finished', 'result_path':str(destination),
                        'message':'Traced beam diagnostic complete'})
         return 0

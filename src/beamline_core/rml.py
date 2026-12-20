@@ -12,6 +12,47 @@ from pathlib import Path
 from . import contamination
 
 
+_PARAMETER_BLOCKS = ('placement', 'opticalSourceProperties', 'opticalSurfaceProperties')
+
+
+def object_parameters(obj, root=None):
+    """Yield live parameter nodes from legacy objects or RML 2 property blocks.
+
+    Only the first object owns the document-wide trace count in the Workbench
+    model. Keep nested data inside individual parameters opaque.
+    """
+    if root is not None and root.find('./beamline/object') is obj:
+        yield from root.findall("./tracing/param[@id='numberRays']")
+    for child in obj:
+        if child.tag in _PARAMETER_BLOCKS:
+            yield from child.findall('param')
+        elif child.tag == 'param':
+            yield child
+
+
+def object_param(obj, key, root=None):
+    return next((p for p in object_parameters(obj, root) if p.get('id') == key), None)
+
+
+def property_block(obj):
+    for tag in ('opticalSourceProperties', 'opticalSurfaceProperties'):
+        block = obj.find(tag)
+        if block is not None:
+            return block
+    return obj
+
+
+def set_ray_count(root, source, count):
+    node = object_param(source, 'numberRays', root)
+    if node is None:
+        tracing = root.find('tracing')
+        if tracing is None and (root.findtext('version') or '').strip() == '2.0.0':
+            raise ValueError('Missing tracing block in RML 2.0.0.')
+        node = ET.Element('param', id='numberRays')
+        (source if tracing is None else tracing).insert(0, node)
+    node.text = str(int(count))
+
+
 def is_image_plane(component):
     label = re.sub(r'[^a-z]', '', component.get('type', '').lower())
     return label in ('imageplane', 'imageplanebundle', 'screen', 'detector')
@@ -50,7 +91,7 @@ def inspect_pgm_controls(raw, selection=''):
         objects=raw.findall('./beamline/object')
         if not objects and raw.tag=='beamline': objects=raw.findall('./object')
         components=[dict(index=i+1,name=o.get('name',''),type=o.get('type',''),
-            parameters=[dict(id=p.get('id',p.tag),text=(p.text or '').strip(),attributes=dict(p.attrib)) for p in o])
+            parameters=[dict(id=p.get('id',p.tag),text=(p.text or '').strip(),attributes=dict(p.attrib)) for p in object_parameters(o)])
             for i,o in enumerate(objects)]
     elif isinstance(raw,dict):
         components=raw.get('components',[])
@@ -227,11 +268,18 @@ def inspect_rml(path):
                 xml = serialize(child)
                 text = (child.text or '').strip()
                 flattened.append(dict(id=name, path=location, value=text, attributes=dict(child.attrib), xml=xml))
-                if include_direct and element is obj:
-                    parameters.append(dict(id=child.get('id', child.tag), value=_xml_value(child),
-                                           text=text, attributes=dict(child.attrib), xml=xml))
                 visit(child, location)
 
+        if include_direct:
+            if any(child.tag in _PARAMETER_BLOCKS for child in obj):
+                nodes = object_parameters(obj, root)
+            else:
+                # Legacy inspection also exposes direct non-parameter children.
+                nodes = (child for child in obj if child.tag is not ET.Comment)
+            for node in nodes:
+                parameters.append(dict(id=node.get('id', node.tag), value=_xml_value(node),
+                                       text=(node.text or '').strip(), attributes=dict(node.attrib),
+                                       xml=serialize(node)))
         visit(obj, '')
         return parameters, flattened
     components=[]

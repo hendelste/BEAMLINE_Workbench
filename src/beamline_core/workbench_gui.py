@@ -137,6 +137,7 @@ from beamline_core.thermal_scan import (
     transient_views,
 )
 from beamline_core.version import APP_VERSION, BASE_DIR, SCRIPT_VERSION
+from beamline_core.ray_paths import resolve_rayui_executable
 from beamline_core.workbench_engine import (
     _require_comparison_gap,
     _BRAGG_CURVE_VIEW,
@@ -254,6 +255,7 @@ from beamline_core.workbench_engine import (
     scan_absorption_edges,
     scan_preflight,
     source_kind,
+    is_wave_source,
     validate_ai_proposals,
     validate_optimizer_request,
 )
@@ -9741,7 +9743,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self.sideview_tracer_editor=ttk.Combobox(cell,textvariable=self.sideview_tracer,
             values=tuple(self.SIDEVIEW_TRACERS),state='readonly',width=9,style='Compact.TCombobox')
         self.sideview_tracer_editor.pack(fill='x',pady=(2,0))
-        self.sideview_tracer_editor.bind('<<ComboboxSelected>>',lambda event:self._sync_sideview_trace_controls())
+        self.sideview_tracer_editor.bind('<<ComboboxSelected>>', self._select_sideview_tracer)
         _parameter_help(self.sideview_tracer_editor,'Internal uses the detailed source in a 0.1% band and the Workbench optics. '
             'RayUI uses its own source and RML optics and needs the RayUI background executable.',caption)
         cell=ttk.Frame(options,style='Card.TFrame');cell.grid(row=2,column=0,sticky='ew',pady=(6,0))
@@ -10001,6 +10003,102 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 if variable is not None and math.isfinite(value) and value>0:variable.set(f'{value:g}')
         finally:self._sideview_trace_prefilling=False
 
+    @staticmethod
+    def _sideview_worker_options():
+        kwargs={'stdout':subprocess.PIPE,'stderr':subprocess.STDOUT,'text':True,
+                'encoding':'utf-8','errors':'replace','bufsize':1}
+        if os.name=='nt':
+            kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
+        else:kwargs['start_new_session']=True
+        return kwargs
+
+    def _select_sideview_tracer(self, event):
+        self._sync_sideview_trace_controls()
+        if not self.busy:
+            if self.sideview_tracer.get() == 'Internal':
+                self._close_sideview_session()
+            else:
+                self._prepare_sideview()
+
+    def _prepare_sideview(self):
+        import tempfile
+        if self.busy or self.closing:
+            return
+        if self.sideview_tracer.get() != 'RayUI' or 'sideview' in self._fresh_results:
+            return
+        try:
+            launcher = resolve_rayui_executable(self.variables['ray_executable'].get())
+            if not launcher.is_file() or (os.name != 'nt' and not os.access(launcher, os.X_OK)):
+                return
+        except (OSError, ValueError):
+            return
+        process = getattr(self, '_sideview_session', None)
+        if process is not None and process.poll() is None:
+            return
+        self._close_sideview_session()
+        try:
+            energy, cff, rays = self._sideview_trace_request_values()
+            config = dict(self.transfer_point(self._raw_config(), energy),
+                          optics_mode=self.sideview_optics_mode.get())
+            if not config.get('rml_path'):
+                return
+            request = dict(config=config, energy_eV=energy, c_factor=cff, number_rays=rays)
+            self._sideview_warm_dir = tempfile.TemporaryDirectory(prefix='sideview-start-')
+            path = Path(self._sideview_warm_dir.name) / 'prepare.json'
+            path.write_text(json.dumps(request), encoding='utf-8')
+            self._sideview_process(path, None, True, self._sideview_worker_options())
+            self._sideview_idle = self.root.after(120000, self._close_sideview_session)
+        except (OSError, TypeError, ValueError) as exc:
+            self._close_sideview_session()
+            self._event_log(f'Side view preparation skipped: {exc}')
+
+    def _close_sideview_session(self):
+        idle = getattr(self, '_sideview_idle', None)
+        if idle is not None:
+            self.root.after_cancel(idle)
+            self._sideview_idle = None
+        folder = getattr(self, '_sideview_warm_dir', None)
+        self._sideview_warm_dir = None
+        process = getattr(self, '_sideview_session', None)
+        self._sideview_session = None
+        if process is not None:
+            # EOF tells the idle worker to quit its own RAY process first.
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            def reap():
+                process.wait()
+                if folder is not None:
+                    folder.cleanup()
+            threading.Thread(target=reap, daemon=True).start()
+        elif folder is not None:
+            folder.cleanup()
+
+    def _sideview_process(self, request_path, output, persistent, kwargs):
+        idle = getattr(self, '_sideview_idle', None)
+        if idle is not None:
+            self.root.after_cancel(idle)
+            self._sideview_idle = None
+        if not persistent:
+            self._close_sideview_session()
+            return subprocess.Popen(workbench_command(WORKBENCH_ENTRY, '--sideview-trace',
+                                    str(request_path), str(output)), env=worker_environment(), **kwargs)
+        process = getattr(self, '_sideview_session', None)
+        if process is None or process.poll() is not None:
+            if process is not None:
+                self._close_sideview_session()
+            process = subprocess.Popen(workbench_command(WORKBENCH_ENTRY, '--sideview-session'),
+                                       stdin=subprocess.PIPE, env=worker_environment(), **kwargs)
+            self._sideview_session = process
+        try:
+            process.stdin.write(json.dumps([str(request_path), str(output) if output is not None else None]) + '\n')
+            process.stdin.flush()
+        except OSError:
+            self._close_sideview_session()
+            raise
+        return process
+
     def _start_sideview_trace(self):
         if self.busy:
             return
@@ -10008,6 +10106,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             if not self._resolve_rml_selection():return
             energy,c_factor,number_rays=self._sideview_trace_request_values()
             tracer=self.sideview_tracer.get()
+            if tracer == 'Internal' and is_wave_source(self.rml_document['source']['type']):
+                raise ValueError('Undulator Source requires WAVE. Select RayUI in Side view to trace this source.')
             engine=self.SIDEVIEW_TRACERS[tracer]
             config=_diagnostic_trace_config(dict(self.transfer_point(self._raw_config(),energy),optics_mode=self.sideview_optics_mode.get()),
                                             number_rays,engine=engine)
@@ -10021,13 +10121,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                      'fresh_calculation':'sideview' in self._fresh_results}
             request_path=directory/'request.json'
             request_path.write_text(json.dumps(request,indent=2,ensure_ascii=False),encoding='utf-8')
-            kwargs={'stdout':subprocess.PIPE,'stderr':subprocess.STDOUT,'text':True,
-                    'encoding':'utf-8','errors':'replace','bufsize':1}
-            if os.name=='nt':
-                kwargs['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)
-            else:kwargs['start_new_session']=True
-            process=subprocess.Popen(workbench_command(WORKBENCH_ENTRY,
-                                      '--sideview-trace',str(request_path),str(output)),env=worker_environment(),**kwargs)
+            kwargs = self._sideview_worker_options()
+            persistent = engine == 'rayui' and not request['fresh_calculation']
+            process = self._sideview_process(request_path, output, persistent, kwargs)
             self.process=process
             self._worker_kind='sideview'
             self._sideview_trace_output=output
@@ -10050,18 +10146,25 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._event_log(f'Side view {tracer} trace started · E={energy:g} eV{c_caption} · {number_rays:,} rays · {config["optics_mode"]}')
             self._sync_activity()
             def read_trace():
+                completed = False
                 try:
                     for line in process.stdout:
                         for segment in line.rstrip('\r\n').split('\r'):
                             if self.EVENT_PREFIX in segment:
                                 try:event=json.loads(segment.split(self.EVENT_PREFIX,1)[1].strip())
                                 except json.JSONDecodeError:self.queue.put(('log',segment))
-                                else:self.queue.put(('sideview_event',event))
+                                else:
+                                    self.queue.put(('sideview_event', event))
+                                    if persistent and event.get('type') == 'sideview_trace_finished':
+                                        completed = True
+                                        return
                             elif segment:self.queue.put(('log',segment))
                 finally:
-                    code=process.wait()
-                    for message in _runtime_cleanup_messages(config['rml_path'],process.pid):
-                        self.queue.put(('log',message))
+                    code = 0
+                    if not completed:
+                        code = process.wait()
+                        for message in _runtime_cleanup_messages(config['rml_path'],process.pid):
+                            self.queue.put(('log',message))
                     self.queue.put(('sideview_exit',code))
             threading.Thread(target=read_trace,name='beamline-sideview-output',daemon=True).start()
         except Exception as exc:
@@ -10130,6 +10233,11 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self._update_stage_remaining(event,self._last_activity)
 
     def _finish_sideview_trace(self,code):
+        if getattr(self, '_sideview_session', None) is not None:
+            if code or self.cancel_requested or self.closing:
+                self._close_sideview_session()
+            else:
+                self._sideview_idle = self.root.after(120000, self._close_sideview_session)
         if not self.cancel_requested and not self._sideview_trace_finished and code==0:
             try:self._accept_sideview_trace(self._sideview_trace_output)
             except Exception as exc:
@@ -11053,7 +11161,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             except ValueError:
                 source_type=str(self.rml_document['source'].get('type') or 'unknown')
                 friendly=(f'The selected RML uses the source type “{source_type}”, which this workbench cannot calculate.\n\n'
-                    'Supported source types are Gaussian Undulator and Dipole. Select an RML with one of these sources, '
+                    'Supported source types are Gaussian Undulator, Undulator Source (WAVE) and Dipole. Select an RML with one of these sources, '
                     'or change the source element in RAY-UI and reload the file.')
                 self._input_rml_document=self.rml_document
                 self._pgm_rml_identity=os.path.normcase(str(path.resolve()))
@@ -12316,6 +12424,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         if self.busy and self._cancel_at is not None and time.monotonic()-self._cancel_at > 18:
             self._force_stop()
         if self.closing and not self.busy:
+            self._close_sideview_session()
             if self._mono_design is not None:
                 self._mono_design.close(confirm=False)
             self._monitor.stop()
@@ -13187,6 +13296,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         if dialog is not None and selected != str(self.tabs['broadband']) and dialog.state() != 'withdrawn':
             dialog.withdraw()
         self._sync_workspace_nav()
+        if selected == str(self.tabs['sideview']):
+            self._prepare_sideview()
         if selected == str(self.tabs['monodesign']):
             self._select_mono_design(self._mono_design_view)
         if selected == str(self.tabs['misalignment']):
@@ -13519,6 +13630,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             self.cancel_calculation()
             self.status.set('The workbench will close after the calculation stops…')
         else:
+            self._close_sideview_session()
             if self._mono_design is not None:
                 self._mono_design.close(confirm=False)
             self._closed=True
