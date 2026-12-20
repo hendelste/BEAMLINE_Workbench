@@ -203,3 +203,47 @@ class SideViewStartupTests(unittest.TestCase):
         app._prepare_sideview()
         self.assertEqual(app.sideview_tracer.get(), 'RayUI')
         app._sideview_process.assert_not_called()
+
+    def test_wave_does_not_fall_back_to_internal_dipole(self):
+        app = self.app
+        app.rml_document = {'source': {'type': 'Undulator Source'}}
+        app.variables['ray_executable'].get.return_value = 'absent-rayui-launcher'
+        app._prepare_sideview()
+        self.assertEqual(app.sideview_tracer.get(), 'RayUI')
+        app._sideview_process.assert_not_called()
+
+
+class WaveSourceTests(unittest.TestCase):
+    def test_wave_uses_spectral_energy_and_rml_harmonic(self):
+        source = dict(name='UE49', type='Undulator Source', parameters=[
+            dict(id='photonEnergy', text='501'),
+            dict(id='photonEnergyAtNthHarmonic', text='500'),
+            dict(id='undulatorHarmonic', text='3')])
+        self.assertEqual(engine.source_kind(source['type']), 'wave')
+        self.assertEqual(engine.source_kind('Gaussian Undulator'), 'undulator')
+        self.assertEqual(engine.source_kind('Dipole'), 'dipole')
+        description = engine.source_description(dict(source=source))
+        self.assertEqual(description['energy_ev'], 501)
+        self.assertEqual(description['harmonic'], 3)
+        self.assertFalse(description['harmonic_tunable'])
+        ray = Mock()
+        ray.getparam_float.return_value = 501.
+        engine._verify_source_energy(ray, 'UE49', 'wave', 501.)
+        ray.getparam_float.assert_called_once_with('UE49', 'photonEnergy')
+
+    def test_wave_scan_preserves_device(self):
+        with patch.object(engine, 'energy_grid', return_value=[500., 501.]):
+            kind, _, jobs, _ = engine.prepare_source_jobs(Mock(source_type='Undulator Source'))
+        self.assertEqual(kind, 'wave')
+        self.assertEqual([(j.energy_eV, j.harmonic) for j in jobs], [(500., None), (501., None)])
+
+    def test_wave_binary_phase_projects_to_source_plane(self):
+        import numpy as np
+        dtype = [(key, '<f8') for key in ('RN','OX','OY','OZ','DX','DY','DZ','S0')]
+        rows = np.array([(1, 5, 6, 2, .5, -.5, 1, 7), (2, 0, 0, 0, 0, 0, 0, 0)], dtype=dtype)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'source.npy'
+            np.save(path, rows)
+            phase, total = engine._read_source_phase_npy(path, 'UE49')
+        self.assertEqual(total, 2)
+        np.testing.assert_array_equal(phase, [[4, 7, .5, -.5, 7]])

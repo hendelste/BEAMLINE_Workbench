@@ -255,6 +255,7 @@ from beamline_core.workbench_engine import (
     scan_absorption_edges,
     scan_preflight,
     source_kind,
+    is_wave_source,
     validate_ai_proposals,
     validate_optimizer_request,
 )
@@ -9964,10 +9965,14 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 available = launcher.is_file() and (os.name == 'nt' or os.access(launcher, os.X_OK))
             except (OSError, ValueError):
                 available = False
-            default = 'RayUI' if available else 'Internal'
+            document = getattr(self, 'rml_document', None) or {}
+            wave = is_wave_source(document.get('source', {}).get('type', ''))
+            default = 'RayUI' if available or wave else 'Internal'
             if self.sideview_tracer.get() != default:
                 self.sideview_tracer.set(default)
                 self._sync_sideview_trace_controls()
+            if not available:
+                return
         if self.sideview_tracer.get() != 'RayUI' or 'sideview' in self._fresh_results:
             return
         process = getattr(self, '_sideview_session', None)
@@ -11097,7 +11102,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             except ValueError:
                 source_type=str(self.rml_document['source'].get('type') or 'unknown')
                 friendly=(f'The selected RML uses the source type “{source_type}”, which this workbench cannot calculate.\n\n'
-                    'Supported source types are Gaussian Undulator and Dipole. Select an RML with one of these sources, '
+                    'Supported source types are Gaussian Undulator, Undulator Source (WAVE) and Dipole. Select an RML with one of these sources, '
                     'or change the source element in RAY-UI and reload the file.')
                 self._input_rml_document=self.rml_document
                 self._pgm_rml_identity=os.path.normcase(str(path.resolve()))

@@ -378,16 +378,23 @@ def inspect_grating(path: Path) -> GratingInfo:
     raise ValueError("No PGM grating with cFactor found in the RML.")
 
 
+def is_wave_source(source_type: str) -> bool:
+    return re.sub(r"[^a-z]", "", source_type.lower()) == "undulatorsource"
+
+
 def source_kind(source_type: str) -> str:
     normalized = re.sub(r"[^a-z]", "", source_type.lower())
     if normalized == "dipole":
         detected = "dipole"
     elif normalized == "gaussianundulator":
         detected = "undulator"
+    elif is_wave_source(source_type):
+        # RAY-UI runs WAVE with the device and harmonic configured in the RML.
+        detected = "wave"
     else:
         raise ValueError(
             f"The RML source type '{source_type}' is not supported by this workbench. "
-            "Supported source types are Gaussian Undulator and Dipole. "
+            "Supported source types are Gaussian Undulator, Undulator Source (WAVE) and Dipole. "
             "Choose an RML with one of these source elements, or change the source element in RAY-UI and reload the file."
         )
 
@@ -1510,7 +1517,7 @@ def trace_one(
     results_started = time.perf_counter()
     target_pairs = parse_result_pairs(ray.results(info.target))
     source_pairs = parse_result_pairs(ray.results(info.source))
-    if kind == "undulator":
+    if kind in ("undulator", "wave"):
         # Use the photons actually launched, just like Side view and Compare.
         source_flux = result_value(source_pairs, info.source, "flux")
     else:
@@ -5719,7 +5726,7 @@ def prepare_source_jobs(info, include_refinement_energies=False):
         # source-only comparisons stored above, without extra optical traces.
         line_jobs=list(map_jobs)
     else:
-        _notify('stage',stage='Build scan grid',message='Dipole source: build the energy/c grid without undulator spectrum preparation')
+        _notify('stage',stage='Build scan grid',message=f'{info.source_type}: build the energy/c grid with the RML source settings')
         map_jobs=build_dipole_jobs(); line_jobs=list(map_jobs);midpoint_jobs=[]
     return kind,line_jobs,map_jobs,midpoint_jobs
 
@@ -13949,8 +13956,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
                                 raise OSError('Insufficient temporary disk space for the requested ray tables.')
                             timings['launch_load_s']=time.perf_counter()-phase_started
                             phase_started=time.perf_counter()
-                            kind=('undulator' if re.sub(r'[^a-z]','',info.source_type.lower())=='gaussianundulator'
-                                  else 'other')
+                            kind=source_kind(info.source_type)
                             if kind=='undulator':
                                 candidates=[]
                                 for harmonic in cfg['harmonics']:
@@ -14132,6 +14138,10 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
         if hashlib.sha256(original.read_bytes()).hexdigest()!=original_hash:
             raise RuntimeError('The input RML changed while collecting SideView diagnostics.')
         notes.append('Intensity colours are histograms of every positive-S0 outgoing ray projected over the other transverse coordinate; S0/mm with one common logarithmic colour scale. RMS-only snapshots require a new Trace beam capture. No Gaussian density is synthesized.')
+        selection = _CONE_SELECTION if chosen_harmonic is not None else 'RML source at the requested photon energy'
+        if kind == 'wave':
+            chosen_harmonic = source_description(runtime_document)['harmonic']
+            selection = 'WAVE at the requested photon energy with the RML device settings'
         result=dict(schema=2,application=SCRIPT_VERSION,engine='rayui',layout=layout,rml_document=runtime_document,
             controls=controls,energy_ev=energy,cff=cff,number_rays=rays,harmonic=chosen_harmonic,
             experiment_target=info.target, optics_mode=cfg['optics_mode'],source_flux=source_flux,sample_flux=flux,
@@ -14140,8 +14150,7 @@ def capture_traced_sideview(config, energy_eV, c_factor, number_rays, output_pat
             provenance=dict(rml_path=str(original),rml_sha256=original_hash,
                 ray_binary=_file_fingerprint(RAY_BACKGROUND_EXE),config=cfg,
                 ray_analysis=ray._trace_arguments or 'full',
-                output_path=str(output_path),source_selection=(_CONE_SELECTION
-                    if chosen_harmonic is not None else 'RML source at the requested photon energy'),
+                output_path=str(output_path),source_selection=selection,
                 geometry='RAY configured snapshot; SX700 raw origins independently registered from matching rays'))
         _notify('stage',stage='SideView complete',message=(
             f"Exported-ray SideView ready: {len(segments)} free paths · {rays:,} launched rays · "
@@ -15813,6 +15822,12 @@ def _workbench_finite(value, default=math.nan):
 
 def source_description(document):
     source=document['source'];p=_layout_parameters(source)
+    if is_wave_source(source['type']):
+        harmonic = _layout_scalar(p, 'undulatorHarmonic')
+        return dict(name=source['name'], type=source['type'], kind='wave',
+                    energy_ev=_layout_scalar(p, 'photonEnergy'),
+                    harmonic=int(harmonic) if harmonic is not None else None,
+                    energy_range_ev=None, harmonic_tunable=False)
     tunable='undulatorHarmonic' in p and 'photonEnergyAtNthHarmonic' in p
     return dict(name=source['name'],type=source['type'],kind='undulator' if tunable else 'other',
         energy_ev=_layout_scalar(p,'photonEnergyAtNthHarmonic' if tunable else 'photonEnergy'),
@@ -15894,6 +15909,27 @@ def _source_diagnostic_rml(path,current_mA=None,*,common_band=False):
         if error:_notify('message',message=f'Could not remove source input {temporary.name}: {error}')
 
 
+def _append_source_phase(chunks, a):
+    if np.any(~np.isfinite(a)) or np.any(a[:,-1]<0):raise ValueError('Invalid source ray coordinates or S0 weights.')
+    a=a[a[:,-1]>0]
+    if not len(a):return
+    if np.any(a[:,5]<=1.e-12):raise ValueError('Source rays do not propagate in the positive local-Z direction.')
+    xp=a[:,3]/a[:,5];yp=a[:,4]/a[:,5]
+    chunks.append(np.column_stack((a[:,0]-a[:,2]*xp,a[:,1]-a[:,2]*yp,xp,yp,a[:,6])))
+
+
+def _read_source_phase_npy(path, target):
+    chunks = []
+    total = 0
+    for block in _trace_table_blocks(path, target, None):
+        _check_cancelled()
+        total += len(block)
+        _append_source_phase(chunks, block[:, 1:])
+    if not chunks:
+        raise ValueError('RAY exported no positive-intensity source rays.')
+    return np.concatenate(chunks), total
+
+
 def _read_source_phase_csv(path,target,check_cancel=None):
     """All positive-S0 rays, in the source-local Z=0 reference plane."""
     cancel=check_cancel or _check_cancelled
@@ -15911,12 +15947,8 @@ def _read_source_phase_csv(path,target,check_cancel=None):
             nonlocal total
             if not block:return
             cancel();a=np.array(block,dtype=float);block.clear();total+=len(a)
-            if np.any(~np.isfinite(a)) or np.any(a[:,-1]<0):raise ValueError('Invalid source ray coordinates or S0 weights.')
-            a=a[a[:,-1]>0]
-            if not len(a):return
-            if np.any(a[:,5]<=1.e-12):raise ValueError('Source rays do not propagate in the positive local-Z direction.')
-            a[:,:3]*=scale;xp=a[:,3]/a[:,5];yp=a[:,4]/a[:,5]
-            chunks.append(np.column_stack((a[:,0]-a[:,2]*xp,a[:,1]-a[:,2]*yp,xp,yp,a[:,6])))
+            a[:,:3]*=scale
+            _append_source_phase(chunks, a)
         for row in reader:
             if row:
                 try:block.append([float(row[i]) for i in columns])
@@ -15948,6 +15980,8 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
         if kind=='undulator':
             if harmonic is None or int(harmonic)!=float(harmonic) or int(harmonic)<1:raise ValueError('Select a positive integer harmonic.')
             harmonic=int(harmonic)
+        elif kind == 'wave':
+            harmonic = description['harmonic']
         else:harmonic=None
         gate=RayMemoryGate(cfg);lease=gate.acquire(rays,cancel=lambda:bool(_CANCEL_FILE and _CANCEL_FILE.exists()))
         _notify('stage',stage='Source RAY setup',message='Load the RML source without beamline optics')
@@ -15956,8 +15990,10 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
         with _source_diagnostic_rml(original,current_mA,common_band=kind=='undulator') as prepared,_traced_alias_input(prepared) as (aliased,aliases),\
              tempfile.TemporaryDirectory(prefix='beamline_source_') as td:
             td=Path(td);source=aliases[document['source']['name']]
-            with RayBackgroundClient(RAY_BACKGROUND_EXE,worker_id='Source',role='Source footprint') as ray:
+            client = _SideViewRayClient if kind == 'wave' else RayBackgroundClient
+            with client(RAY_BACKGROUND_EXE,worker_id='Source',role='Source footprint') as ray:
                 ray.point_context=dict(energy_eV=energy,harmonic=harmonic);ray.load(aliased);limits=None
+                binary = kind == 'wave' and ray.supports_raw_tables(source)
                 if kind=='undulator':
                     ray.setparam_numeric_if_needed(source,'undulatorHarmonic',harmonic)
                     lower=ray.getparam_float(source,'undulatorMinimalEnergyAtnthHarmonic')
@@ -15983,18 +16019,25 @@ def capture_source_phase_space(config,energy_eV,harmonic,number_rays=100000,curr
                     raise RayUIError('The native source snapshot does not confirm the requested harmonic/ray count.')
                 exportdir=td/'export';exportdir.mkdir()
                 _notify('stage',stage='Source ray export',message='Export the source phase space (one table)')
-                reply=ray.single_reply_command('export',' '.join((_quote(source),_quote('RawRaysOutgoing'),
-                    _quote(_ray_path(exportdir)),_quote('source_'))))
-                if not str(reply).strip().startswith('export path:'):raise RayUIError('Unexpected source export reply: '+str(reply))
+                if binary:
+                    table = exportdir / 'source.npy'
+                    ray.receive_raw_table(source, 'RawRaysOutgoing', table)
+                else:
+                    reply=ray.single_reply_command('export',' '.join((_quote(source),_quote('RawRaysOutgoing'),
+                        _quote(_ray_path(exportdir)),_quote('source_'))))
+                    if not str(reply).strip().startswith('export path:'):raise RayUIError('Unexpected source export reply: '+str(reply))
                 pairs=parse_result_pairs(ray.results(source));flux=result_value(pairs,source,'flux',required=False)
                 if not math.isfinite(flux):flux=result_value(pairs,source,'photonFlux')
-                phase,total=_read_source_phase_csv(exportdir/f'source_{source}-RawRaysOutgoing.csv',source)
+                if binary:
+                    phase,total = _read_source_phase_npy(table, source)
+                else:
+                    phase,total=_read_source_phase_csv(exportdir/f'source_{source}-RawRaysOutgoing.csv',source)
                 expected=_result_ray_count(pairs,source,'outgoing_NO')
                 if expected is not None and total!=expected:raise RayUIError('Native and exported source ray counts disagree.')
                 if not math.isfinite(flux) or flux<=0 or not math.isclose(float(phase[:,4].sum()),flux,rel_tol=2.e-5):
                     raise RayUIError('Exported source S0 sum and native photon flux disagree.')
         source_parameters=source_radiation_parameters(document,current_mA)
-        angular=(distance==0. or (kind=='undulator' and distance<=source_parameters['length_m']/2.) or
+        angular=(distance==0. or (kind in ('undulator','wave') and distance<=source_parameters['length_m']/2.) or
                  (kind=='dipole' and distance<=source_parameters['radius_m']*source_parameters['fan_rad']/2.))
         metadata=dict(application=SCRIPT_VERSION,kind=kind,energy_ev=energy,requested_energy_ev=requested_energy,harmonic=harmonic,
             number_rays=rays,exported_rays=total,positive_rays=len(phase),source_flux=flux,
@@ -22230,8 +22273,11 @@ def capture_internal_sideview(config, energy_eV, c_factor, number_rays, output_p
         emit(dict(type='progress',stage=stage,message=message,percent=percent))
     cancel()
     harmonic=None
+    kind = source_kind(document['source']['type'])
+    if kind == 'wave':
+        raise ValueError('Undulator Source requires RAY-UI for WAVE. Select RAY-UI in Side view.')
     source_selection='Internal dipole spectrum in a 0.1% full energy band'
-    if source_kind(document['source']['type'])=='undulator':
+    if kind=='undulator':
         jobs,_=_internal_source_profile_jobs(document,dict(cfg,_gap_profile_c=cff),[energy],cfg['harmonics'],
                                              emit,cancel=cancel,central_cone=True)
         if not jobs or jobs[0].source_flux<=0.:

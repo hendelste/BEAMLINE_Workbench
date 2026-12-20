@@ -64,7 +64,7 @@ def source_radiation_parameters(document,current_mA=None):
         try:return float(val)*factors[dimension][unit or default_unit]
         except KeyError:raise ValueError(f'Unknown source unit {unit!r} for {key}.')
     kind='undulator' if 'undulator' in source['type'].lower() else 'dipole' if 'dipole' in source['type'].lower() or 'bending' in source['type'].lower() else None
-    if kind is None:raise ValueError('This workbench supports detailed source calculations only for Gaussian Undulator and Dipole RML sources. Choose a compatible RML or change the source element in RAY-UI and reload.')
+    if kind is None:raise ValueError('This workbench supports detailed source calculations only for Gaussian Undulator, Undulator Source (WAVE) and Dipole RML sources. Choose a compatible RML or change the source element in RAY-UI and reload.')
     ee=quantity('electronEnergy',default_unit='GeV',dimension='energy')
     if ee is None or ee<=0:raise ValueError('The RML must store a positive electronEnergy.')
     current=quantity('ringCurrent',default_unit='mA',dimension='current')
