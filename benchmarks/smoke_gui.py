@@ -358,7 +358,12 @@ def main():
                     assert not app.point_c.get() and not app.common_point
                     assert app.scan_context.review
                     app._misalignment_tab.refresh()
-                    assert app._misalignment_tab.prepare_button.instate(['disabled'])
+                    # DCM sensitivity uses direct traces without a c factor or quadratic preview.
+                    tab = app._misalignment_tab
+                    assert app._dcm_scan() and tab.prepare_button.instate(['!disabled'])
+                    assert tab.c_entry.instate(['disabled']) and not tab.point[1].get()
+                    assert tab.quadratic_control.instate(['disabled'])
+                    assert tab.ray_count.get() >= 262144
                     app._activate_beamline_rml(Path(__file__).resolve().parents[1] /
                                               'files/rml/Section_04/sotexs_2400_MLtest_SH.rml')
                     assert int(app.variables['rays_per_point'].get()) == 65536
