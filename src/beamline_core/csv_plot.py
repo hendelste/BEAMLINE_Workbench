@@ -194,6 +194,7 @@ def _axis_tables(axis, shared_color):
         if not isinstance(patch,StepPatch) or not patch.get_visible():
             continue
         values, edges, _ = patch.get_data()
+        values = getattr(patch, '_workbench_component', values)
         if patch.orientation=='vertical' and len(values):
             centers = (edges[:-1]+edges[1:])/2
             curves.setdefault(_artist_label(patch),[]).append(

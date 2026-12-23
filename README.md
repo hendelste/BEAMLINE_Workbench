@@ -1,6 +1,54 @@
-# BEAMLINE Workbench 0.903
+# BEAMLINE Workbench 0.91
 
 Desktop application for analysing synchrotron beamlines from RML files. The Workbench calculates ray paths, spectral transmission, resolving power, and the thermal load on optical elements. **Internal** is the default tracer. You can install **RAY-UI** separately and select it as an alternative.
+
+## Updates in 0.91
+
+Open **Analysis…** next to Working point. Run an internal Trace point, then choose **Use current as A**. Open a second result as B to compare. Previously saved results can lack diagnostics. Recalculate a point to populate them.
+
+- **Profiles** shows the projected photon distribution, the 80% interval and a heuristic shape classification. The smoothed display and the FWHM estimator use different binning. **Enclosed flux** reports the shortest X and Y intervals for 50, 80, 90 and 95% independently. These intervals do not define a 2D encircled fraction.
+- **Convergence** shows successive estimates. Check the sampling status. Reaching a pass or ray limit does not certify convergence. Width errors use a delete-one-group jackknife over four Sobol scrambles. The estimates describe sampling variation, exclude systematic uncertainties and can be unstable for multiple peaks. Flux stays on the central 0.1% full bandwidth. Only E/ΔE can use additional wings.
+- **Footprint** synchronizes axes and cursors. Drag a rectangle with pan and zoom off to integrate the visible binned density. **Difference** shows B minus A in local experiment coordinates. It uses area overlaps on the union of the image extents and zero outside each saved image. Compare matching physical planes and origins. **Scan difference** compares only common energy, c and harmonic coordinates. A zero denominator leaves relative change blank.
+- **Measurement** accepts numeric two-column text with whitespace or comma separators. Use µm and intensity for X or Y, or eV and the selected quantity in the displayed units for E. Profile measurements are peak-normalized. Figure export uses a white background. CSV exports the plotted data.
+- **Harmonics** reports source emission orders for A. Components individually below 0.1% at every stage are grouped in the plot and retained in CSV. This does not classify photons by grating order. **Polarization** uses a projected horizontal reference and normalized Stokes parameters. Stage values refer to outgoing packets upstream and incident packets at the experiment. **Coherence model** treats a footprint as an incoherent secondary emitter and plots its normalized Fourier modulus in the far field. It does not model actual storage-ring mutual coherence.
+- **Energy map** plots calculated samples only. Select Other source harmonics to see the percentage outside the nominal harmonic at the experiment. **Pareto** maximizes flux and resolving power while minimizing the product of X and Y FWHM. Check statistical quality before choosing a point. **Timing** sums worker times, excluding restored points. Parallel sums can exceed wall time. On-axis scans reuse source samples at the same energy, harmonic, scramble and size in one worker. Adjacent c values can therefore be statistically correlated.
+- **Sessions & queue** saves named input snapshots and plot choices as JSON. RML files remain external. Select one or more jobs and click Run selected. Restore, undo and redo affect the main inputs. Results are saved in the usual local results folder. The queue uses the internal tracer. Local executable, diode and output paths stay local.
+- **Resolution & tolerances** compares fresh fixed-sample traces of point A. Single electron, ideal slopes and half slit height are separate sensitivity tests. A case may be unchanged when the corresponding physical element is absent. Contributions are not additive. Normal random rotations and shifts use local axes and independent draws per optic. Use realistic tolerances and enough draws. No changes are written to the RML. A saved point requires the original RML with matching checksum.
+
+## Updates in 0.908
+
+**Internal spectral scans and Trace point** can now extend the energy window for experimental resolving power. The source setting, harmonic and optics remain fixed. Flux, transmission, diode currents and spot profiles still use only the central 0.1% full bandwidth. If the peak lacks two well-contained half-height crossings, separate traces add disjoint pairs of sidebands up to 0.2%, 0.4% and 0.8% full width. Their weights integrate only those additional intervals.
+
+The dashboard, reports and scan tables record the full resolution window and extra ray count. Each extension adds up to 262,144 samples per original pass, in addition to the flux sample budget. A central estimate below 80 effective hits requires more flux samples first. The adaptive time limit is checked between window expansions. If the peak remains truncated, E/ΔE is unavailable. Sample convergence and sufficient spectral coverage are separate checks.
+
+Fixed optics, matched RayUI comparisons, intermediate optical footprints, Misalignment and thermal analyses retain their respective spectral definitions. Recalculate saved points to use the new method.
+
+## Updates in 0.907
+
+Internal point traces measure the connected main peak of a photon-weighted histogram with 512 bins and Gaussian smoothing. The smoothing bandwidth decreases with effective sample count and is limited by the interquartile range and local peak density. Very distant tails can trigger finer binning around the core. Spatial footprints include empty exterior bins for hard aperture edges. Energy widths require both half-height crossings within the sampled window. An unresolved energy width leaves resolving power unavailable. The 80 effective sample minimum and convergence tolerances are unchanged.
+
+Recalculate older results for comparisons. Narrow cores with extended tails can yield substantially smaller widths. For structured peaks, check the profile and repeat at higher statistics. A stable flux alone does not establish a stable FWHM.
+
+## Updates in 0.906
+
+- **Trace point** starts with **Adaptive + widths**. This checks flux precision and changes in available spot widths and resolving power across passes. **Adaptive flux** checks flux alone. **Fixed samples** uses one batch. The selection is separate from energy scans. Compare uses matched fixed budgets.
+- Experiment footprint plots flag unavailable, unchecked or unstable FWHM values. Changes between passes describe numerical stability. They do not measure systematic error or confidence intervals.
+- In the working-point dashboard, use **Refine best points** on a completed Internal scan. The two highest-ranked eligible settings and axial half-steps inside the scan bounds are traced again. The initial sample count is at least twice the scan setting. Increase the per-point cap if needed. Review convergence and constraints before applying a result. Export the comparison before restoring the original scan with **Current result**.
+- **Misalignment** supports DCM beamlines. Prepare the RML reference, edit an optic and use **Precise calc** to recompute dynamical diffraction with matched source samples. The response at the selected plane includes downstream acceptance up to that plane. No quadratic approximation is used for crystals.
+
+## Updates in 0.905
+
+- Open **Dashboard** from Working point or the Performance scan toolbar. Select a directly traced result A. **Pin A as B** keeps that row available when selecting another point or opening a second NPZ file. Differences are B minus A, relative to A when nonzero. Opening a file here leaves the active beamline unchanged.
+- Choose maximum experiment flux or resolving power, or minimum horizontal or vertical FWHM. Enter optional energy bounds, minimum resolving power, maximum widths or maximum estimated relative flux error in percent. **Optimize** ranks eligible positive-flux traces. Missing values cannot satisfy bounds. **Require recorded target met** excludes fixed traces and failed adaptive targets. The first result is the best observed grid point within the chosen limits. Check adjacent points and repeat with more samples before adopting a setting.
+- **Apply A** transfers energy, the applicable c and harmonic to the matching RML revision using Working point. **Trace A adaptively** also sets the sampling mode and target for subsequent runs. Review apertures, tuning, pilot, budget and time limit under Tracer and sampling. **Check widths & E/ΔE** enables the performance criterion with the configured tolerance. Fixed optics omit the resolving power criterion for internal traces.
+- **Convergence of A** displays recorded passes and estimated flux errors. New traces record spot widths and resolving power where available. Internal batches accumulate, so cumulative changes differ from the batch comparison used to check stability. Sampling errors exclude optical-model and calibration uncertainties. Earlier files may have fewer metrics. **Report** exports a self-contained HTML page suitable for printing. **CSV** exports unrounded numerical comparisons.
+
+## Updates in 0.904
+
+- Short fully traced single-harmonic PGM scans with two to four c settings and at least three energies show separate curves in the overview. Sparse grids identify sampled points. Flux error bars use matching recorded estimates where available. Padded spot ranges keep small changes in perspective.
+- The multilayer response marks the sampled peak and the nearest half-height crossings of the mean reflectivity. Widths require both crossings. The PINK overview uses the single mirror response as a reference, separate from end-to-end flux.
+- In Broadband, split the outgoing spectrum by undulator harmonic, stack intensities or show each harmonic’s share of the selected flux per energy bin. Empty bins have no contribution. The full spectrum gives context for the narrow energy window. Per-bin shares differ from integrated shares in the legend. ASCII exports preserve individual layers.
+- Figure exports use 300 dpi by default for raster output, editable SVG text and embedded TrueType fonts in PDF. Footprints preserve physical aspect ratio.
 
 ## Updates in 0.903
 

@@ -146,7 +146,7 @@ class MisalignmentPlot:
                     axis.set_title(title, loc='left', fontsize=10, color=self.theme['ink'], weight='bold')
         values = (reference, preview, traced)
         baselines = (reference, reference, trace_reference)
-        row_count = 3 if traced is not None else 2
+        row_count = sum(v is not None for v in values)
         for i, (axis, (_, keys, _), rows) in enumerate(zip(figure.axes, self.METRICS, self.artists)):
             maximum = 100.
             for j, ((name, _), data, baseline, row) in enumerate(zip(self.SERIES, values, baselines, rows)):
@@ -162,7 +162,7 @@ class MisalignmentPlot:
                     valid = math.isfinite(value) and math.isfinite(ref) and ref > 0.
                     ratio = 100.*value/ref if valid else 0.
                     maximum = max(maximum, ratio)
-                    y = k + .24*(j - (row_count-1)/2)
+                    y = k + .24*(sum(v is not None for v in values[:j]) - (row_count-1)/2)
                     bar.set_visible(valid)
                     bar.set_y(y-bar.get_height()/2.)
                     bar.set_width(ratio)

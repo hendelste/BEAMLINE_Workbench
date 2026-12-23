@@ -50,7 +50,11 @@ class _MapNumbers(ticker.ScalarFormatter):
     """Keep the shared exponent without rounding fractional scan limits to integers."""
     def __call__(self, value, pos=None):
         if value in self.axis.get_view_interval():
-            return self.fix_minus(f'{(value-self.offset) / 10.**self.orderOfMagnitude:.7g}')
+            lo, hi = self.axis.get_view_interval()
+            span = abs(hi-lo)
+            # Avoid spurious precision while keeping distinct limits when zoomed.
+            digits = 5 if span == 0 else min(15, max(5, int(np.log10(max(abs(lo),abs(hi))/span))+5))
+            return self.fix_minus(f'{(value-self.offset) / 10.**self.orderOfMagnitude:.{digits}g}')
         return super().__call__(value, pos)
 
 
@@ -266,6 +270,15 @@ class Figure(MatplotlibFigure):
         super().__init__(*args, **kwargs)
         _figures.add(self)
         self._light = paint.is_light
+
+    def savefig(self, fname, **kwargs):
+        """Keep publication settings local to Workbench figures, including toolbar saves."""
+        kwargs.setdefault('dpi', 300)
+        kwargs.setdefault('facecolor', self.get_facecolor())
+        if kwargs.get('bbox_inches') == 'tight':
+            kwargs.setdefault('pad_inches', .16)
+        with rc_context({'svg.fonttype': 'none', 'pdf.fonttype': 42, 'savefig.transparent': False}):
+            return super().savefig(fname, **kwargs)
 
     def add_subplot(self, *args, **kwargs):
         with rc_context(_defaults()):

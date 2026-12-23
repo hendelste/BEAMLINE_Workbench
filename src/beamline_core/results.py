@@ -268,7 +268,8 @@ STATISTICS_EXPORT_FIELDS = ('actual_number_rays','launched_rays_total',
     'sample_incoming_rays','sample_outgoing_rays','count_relative_error','flux_relative_error',
     'effective_sample_size','statistics_basis','statistics_status','adaptive_passes',
     'quality_target_met','metric_relative_change','zero_hit_probability_upper95',
-    'adaptive_settings','adaptive_trace_history')
+    'adaptive_settings','adaptive_trace_history','resolution_window_pct','resolution_extra_rays',
+    'x_se_um','y_se_um','rp_se','other_harmonics_pct','stokes','performance')
 
 def _plot_grid(bundle):
     energies = np.asarray(bundle['energies'], dtype=float)

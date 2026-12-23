@@ -105,6 +105,7 @@ class WorkspaceNavigation:
                 self._nav_links[key] = self._nav_button(self._nav_secondary, label,
                     lambda k=key: self._nav_open(k), paint.PANEL)
         self.install_point_controls(self._nav_primary)
+        self.lab_button = self._nav_button(self._nav_primary, 'Analysis…', self.show_lab, self.NAV_BG, bold=True)
         self._nav_icons['point'] = _icon(self.point_button, 'point', paint.ON_AMBER)
         self.point_button.configure(image=self._nav_icons['point'], compound='left')
         _WorkbenchTooltip(self.point_button,
@@ -121,6 +122,14 @@ class WorkspaceNavigation:
             row.bind('<Map>', self._layout_workspace_nav, add='+')
         self._sync_workspace_nav()
         self.root.after_idle(self._layout_workspace_nav)
+
+    def show_lab(self):
+        from .research_lab import Lab
+        if not hasattr(self, '_lab') or not self._lab.winfo_exists():
+            self._lab = Lab(self)
+        self._lab.deiconify()
+        self._lab.lift()
+        return self._lab
 
     def _nav_button(self, parent, label, command, bg, bold=False):
         button = tk.Button(parent, text='  '+label if bold else label, command=command, bg=bg, fg=self.INK,
@@ -139,7 +148,7 @@ class WorkspaceNavigation:
                 icon = _icon(button, name, paint.ON_AMBER if name == 'point' else paint.AMBER)
                 self._nav_icons[name] = icon
                 button.configure(image=icon)
-        _flow_workbench_buttons(self._nav_primary, [*self._nav_groups.values(), self.point_button])
+        _flow_workbench_buttons(self._nav_primary, [*self._nav_groups.values(), self.point_button, self.lab_button])
         buttons = [self._nav_links[key] for key, _ in GROUPS[self._nav_active]]
         _flow_workbench_buttons(self._nav_secondary, buttons)
         width = self._nav_secondary.winfo_width()

@@ -63,6 +63,8 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
         title.append(f"c = {point['cff']:g}")
     if point.get('harmonic'):
         title.append(f"H{point['harmonic']}")
+    if point.get('resolution_window_pct'):
+        title.append(f"Flux 0.1% · E/ΔE window {point['resolution_window_pct']:g}%")
     if verified := point.get('verified_source'):
         title.append(f"On-axis · K = {verified['k']:.6g} · {verified['current_mA']:g} mA")
     for shape in shapes:
@@ -73,7 +75,11 @@ def draw_footprint(fig, point, draw_3d, *, view, equal, colour, limit, full):
     # that axes to almost zero. Place the annotations outside the projection.
     fig.set_layout_engine('none' if spatial else 'constrained')
     fig.set_facecolor(paint.PANEL)
-    fig.suptitle('  ·  '.join(title), fontsize=12, weight='bold', color=paint.INK)
+    warning = point.get('width_warning')
+    caption = '  ·  '.join(title)
+    if warning:
+        caption += '\n'+warning
+    fig.suptitle(caption, fontsize=10 if warning else 12, weight='bold', color=paint.RED if warning else paint.INK)
     if not maps['density']:
         fig.text(.5, .5, 'No hits recorded for this selection.', ha='center')
         return fig

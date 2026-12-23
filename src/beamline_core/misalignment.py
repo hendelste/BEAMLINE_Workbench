@@ -65,9 +65,9 @@ def metrics(x, y, energies, weights, energy, *, dispersive, footprint=False, inc
         result['incident_footprint'] = incident
     # Keep the original display and metrics. The alternate readout uses
     # the same weighted histogram and sample threshold as Trace point.
-    width = _point_width(energies, weights) if dispersive else math.nan
-    result['histogram'] = dict(spot_x=1000.*_point_width(x, weights),
-                               spot_y=1000.*_point_width(y, weights),
+    width = _point_width(energies, weights, effective=effective) if dispersive else math.nan
+    result['histogram'] = dict(spot_x=1000.*_point_width(x, weights, pad_empty_edges=True, effective=effective),
+                               spot_y=1000.*_point_width(y, weights, pad_empty_edges=True, effective=effective),
                                resolution=energy/width if width > 0 else math.nan)
     if effective < 25.:
         return result

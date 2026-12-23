@@ -2443,6 +2443,8 @@ class _MisalignmentTab:
             ttk.Label(group, text=title, style='Card.TLabel').pack(anchor='w')
             entry = ttk.Entry(group, textvariable=variable, width=width, style='Compact.TEntry')
             entry.pack(fill='x')
+            if title == 'c':
+                self.c_entry = entry
             entry.bind('<Return>', lambda _: self.prepare())
             variable.trace_add('write', self.point_edited)
         sampling = ttk.Frame(inputs, style='Card.TFrame')
@@ -2472,7 +2474,7 @@ class _MisalignmentTab:
         view_row = ttk.Frame(results, style='Card.TFrame')
         view_row.pack(fill='x', pady=(0, 4))
         self.all_quadratic = tk.BooleanVar(master=page, value=True)
-        all_optics = ttk.Checkbutton(view_row, text='Quadratic all optics', variable=self.all_quadratic,
+        self.quadratic_control = all_optics = ttk.Checkbutton(view_row, text='Quadratic all optics', variable=self.all_quadratic,
                                     command=self.change_preview_model)
         all_optics.pack(side='right', padx=(8, 0))
         _WorkbenchTooltip(all_optics, 'Include second-order transport through all mirrors and gratings. Switching prepares the new model.')
@@ -2632,10 +2634,14 @@ class _MisalignmentTab:
             self.update_buttons()
             return
         self.loading = False
-        if self.app._dcm_scan():
-            self.note.set('DCM preview unavailable. Misalignment does not model crystal rocking curves.')
-            self.update_buttons()
-        elif auto_prepare:
+        dcm = self.app._dcm_scan()
+        self.c_entry.configure(state='disabled' if dcm else 'normal')
+        self.quadratic_control.state(['disabled' if dcm else '!disabled'])
+        if dcm:
+            self.point[1].set('')
+            if self.ray_count.get() < 262144:
+                self.ray_count.set(262144)
+        if auto_prepare:
             self.prepare()
         else:
             self.update_buttons()
@@ -2797,7 +2803,7 @@ class _MisalignmentTab:
             self.refresh(auto_prepare=False)
             self.note.set('Beamline changed. Review the new settings before preparing.')
             return
-        if self.document is None or self.job is not None or selection < 0 or self.app._dcm_scan():
+        if self.document is None or self.job is not None or selection < 0:
             return
         try:
             energy, cff, harmonic = [float(v.get().replace(',', '.')) if v.get().strip() else None for v in self.point]
@@ -2841,6 +2847,8 @@ class _MisalignmentTab:
         self.source_launch = key, launch
         self.radius_preview = None
         self.precise_reference, self.precise_result = self.plane_traces.get(target, (None, None))
+        if getattr(self.prepared[0], 'crystal_trace', False):
+            self.precise_reference = self.prepared[0].reference
         self.queue_preview()
 
     def trace(self):
@@ -2909,7 +2917,7 @@ class _MisalignmentTab:
         self.page.after(60, poll)
 
     def update_buttons(self):
-        self.prepare_button.state(['!disabled' if self.observations and self.job is None and not self.app._dcm_scan() else 'disabled'])
+        self.prepare_button.state(['!disabled' if self.observations and self.job is None else 'disabled'])
         self.trace_button.state(['!disabled' if self.prepared and self.job is None and not self.app.busy else 'disabled'])
         self.app._sync_result_cache_buttons()
 
@@ -2926,7 +2934,8 @@ class _MisalignmentTab:
             changes = self.input_changes(len(model.planes))
             radii = self.radius_overrides(len(model.planes))
             edited = model
-            if radii:
+            crystal = getattr(model, 'crystal_trace', False)
+            if radii and not crystal:
                 if self.radius_preview is None or self.radius_preview[0] != radii:
                     quadratic = 'all' if self.all_quadratic.get() else True
                     edited = _misalignment_radius_preview(self.prepared, radii, quadratic, lambda: None)
@@ -2935,7 +2944,18 @@ class _MisalignmentTab:
                     edited = self.radius_preview[1]
             view = self.view.get()
             preview_footprint = view in (self.VIEWS[1], self.INCIDENT_VIEWS[0])
-            result = edited.evaluate(changes, _heat_acceptance, footprint=preview_footprint)
+            if crystal:
+                if not radii and not np.any(changes):
+                    result = model.reference
+                elif (self.precise_result and np.array_equal(self.precise_result[0], changes)
+                      and self.precise_result[2] == radii):
+                    result = self.precise_result[1]
+                else:
+                    self.figures_empty()
+                    self.note.set('DCM · changed geometry. Run Precise calc to update the rocking curves.')
+                    return
+            else:
+                result = edited.evaluate(changes, _heat_acceptance, footprint=preview_footprint)
             element = self.prepared[1][-1]
             opening = _misalignment_opening(element) if view != self.VIEWS[0] else ()
         except ValueError as error:
@@ -2943,6 +2963,8 @@ class _MisalignmentTab:
             return
         precise = self.precise_result
         point = precise[1] if precise and np.array_equal(precise[0], changes) and precise[2] == radii else None
+        if crystal:
+            point = result
         reference, precise_reference = model.reference, self.precise_reference
         if self.width_method.get() == 'Histogram FWHM':
             def display(row):
@@ -2950,7 +2972,7 @@ class _MisalignmentTab:
             reference, result, point, precise_reference = map(display, (reference, result, point, precise_reference))
         name = element['name']
         incident = view in self.INCIDENT_VIEWS
-        info = f'Preview · {model.description} · flux uses fixed optical transmission.'
+        info = model.description if crystal else f'Preview · {model.description} · flux uses fixed optical transmission.'
         if any(contamination.active(optic.get('contamination')) for optic in self.prepared[1]):
             info += ' Contamination uses the nominal incidence angles.'
         if self.job is not None:
@@ -2970,11 +2992,13 @@ class _MisalignmentTab:
             info += ' Too little transmitted statistical weight for widths.'
         caption = f'{"incident beam" if incident else "footprint"} at {name}'
         field = 'incident_footprint' if incident else 'footprint'
+        if crystal:
+            preview_footprint = False
         if preview_footprint:
             reference = model.reference_incident if incident else model.reference_footprint
             hits = reference, result[field]
             caption = f'Preview · {caption}'
-        elif view in (self.VIEWS[2], self.INCIDENT_VIEWS[1]):
+        elif view in (self.VIEWS[2], self.INCIDENT_VIEWS[1]) or (crystal and view != self.VIEWS[0]):
             if point is None:
                 message = f'Run Precise calc to compare footprints at {name}.'
                 self.note.set('Precise trace running…' if self.job is not None else message)
@@ -2984,7 +3008,7 @@ class _MisalignmentTab:
             caption = f'Precise calc · {caption}'
         else:
             self.note.set(info)
-            self.plot.update(reference, result, point, precise_reference, observation=name)
+            self.plot.update(reference, None if crystal else result, point, precise_reference, observation=name)
             return
         accepted = tuple(_heat_acceptance(element, rays[:, 0], rays[:, 1]) for rays in hits) if incident else None
         # Shapes are normalized to each method's RML reference. Only the full
@@ -2997,7 +3021,7 @@ class _MisalignmentTab:
             if self.job is not None:
                 info += ' · trace running'
         counts = f'{len(hits[0]):,} / {len(hits[1]):,} hits (RML / edited)'
-        if point and not incident:
+        if point and not incident and not crystal:
             dx = point['spot_x'] - result['spot_x']
             dy = point['spot_y'] - result['spot_y']
             if math.isfinite(dx) and math.isfinite(dy):
@@ -3418,6 +3442,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         for variable in self._c_range_inputs:
             variable.trace_add('write',self._c_range_edited)
         self.point_energy=tk.StringVar()
+        self.point_sampling = tk.StringVar(value='Adaptive + widths')
         self.point_c=tk.StringVar()
         self.point_element=tk.StringVar(value='Experiment (default)')
         self._point_elements={}
@@ -5755,7 +5780,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             choices('order', ['Before grating' if any(s['kind']=='grating' for s in stages) else 'No grating'])
         source_stream = stages[0]['streams'].get('Outgoing', {}) if stages else {}
         if stream is not None and source_stream.get('harmonics'):
-            choices('harmonic', ['All', 'By harmonic', *(
+            choices('harmonic', ['All', 'By harmonic', 'Stacked', 'Share per bin (%)', *(
                 f'H{h}' if h else 'Below H1' for h in source_stream['harmonics'])])
         else:
             undulator = stages and self._heat_result['source'].get('kind') == 'undulator'
@@ -5768,6 +5793,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         state = 'normal' if stream is not None else 'disabled'
         for widget in (self._bb_export,self._bb_export_data,*self._bb_display_checks):
             widget.configure(state=state)
+        if self._bb_vars['harmonic'].get() in ('Stacked', 'Share per bin (%)'):
+            for widget in self._bb_display_checks[1:3]:
+                widget.configure(state='disabled')
         self._bb_notes.configure(state='normal' if stages else 'disabled')
         self.dirty['broadband'] = True
         self._sync_heatload_controls()
@@ -5791,7 +5819,8 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                 v['quantity'], v['window'], v['extent'], self._bb_log.get(), figure=panel.make_figure(),
                 raw_cells=not self._bb_smooth_footprint.get(), smooth_footprint=self._bb_smooth_footprint.get(),
                 smooth_spectrum=self._bb_smooth_spectrum.get(), footprint_colour=v['footprint_colour'],
-                energy_scale=v['energy_scale'], split_harmonics=v['harmonic']=='By harmonic',
+                energy_scale=v['energy_scale'], split_harmonics=v['harmonic'] in ('By harmonic','Stacked','Share per bin (%)'),
+                harmonic_display=v['harmonic'],
                 harmonic=(0 if v['harmonic']=='Below H1' else
                           int(v['harmonic'][1:]) if v['harmonic'].startswith('H') else None)))
         self.dirty['broadband'] = False
@@ -5804,7 +5833,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             defaultextension='.png', initialfile='broadband.png', filetypes=[('PNG','*.png'), ('PDF','*.pdf'), ('SVG','*.svg')])
         if path:
             try:
-                figure.savefig(path, dpi=180, bbox_inches='tight')
+                figure.savefig(path, dpi=300, bbox_inches='tight')
             except (OSError, ValueError) as error:
                 messagebox.showerror('Export broadband figure', str(error), parent=self.root)
 
@@ -7568,7 +7597,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             defaultextension='.png',initialfile='heatload.png',filetypes=[('PNG','*.png'),('PDF','*.pdf'),('SVG','*.svg')])
         if path:
             try:
-                panel.figure.savefig(path,dpi=180,bbox_inches='tight')
+                panel.figure.savefig(path,dpi=300,bbox_inches='tight')
             except (OSError,ValueError) as error:
                 messagebox.showerror('Export Heatload figure',str(error),parent=self.root)
 
@@ -7989,6 +8018,13 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         _parameter_help(cbox,
             'PGM c = cos β / cos α for Energy curves and single-point calculations. Choose or type a value. Blank uses the RML reference.',
             c_label)
+        # A separate point policy keeps ordinary energy scans unchanged.
+        policy = ttk.Combobox(point_row, state='readonly', textvariable=self.point_sampling,
+                              values=('Adaptive + widths', 'Adaptive flux', 'Fixed samples'))
+        policy.pack(fill='x', pady=(3,0))
+        form.bind_combobox(policy)
+        policy.bind('<<ComboboxSelected>>', lambda _: self._sync_activity(), add='+')
+        _WorkbenchTooltip(policy, 'Trace point only. Uses the pilot, targets and limits from Tracer and sampling. Compare uses fixed samples.')
         buttons=[]
         for label,action in [('Trace point','point'),('Compare tracers','compare')]:
             button=ttk.Button(point_row,text=label,style='Run.TButton' if action=='point' else 'Action.TButton',
@@ -8035,7 +8071,9 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         self._scan_plan_button=plan=ttk.Button(row,text='Preview workload…',style='Compact.TButton',command=self._show_scan_plan)
         opened=ttk.Button(result_bar,text='Open scan result…',style='Compact.TButton',command=self.open_result)
         export=ttk.Button(result_bar,text='Export exact ASCII…',style='Compact.TButton',command=self.export_exact_data,state='disabled')
-        for button in (opened,export):
+        dashboard = ttk.Button(result_bar, text='Dashboard…', style='Compact.TButton',
+                               command=self.show_point_dashboard)
+        for button in (opened,dashboard,export):
             button.pack(side='left',padx=(0,5))
         self._result_cache_button(result_bar, 'energy').pack(side='left', padx=(0,5))
         setup.pack(side='left')
@@ -8673,7 +8711,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
             editor.configure(xscrollcommand=scroll_range)
         if key=='rays_per_point' and 'adaptive_rays' in self.variables:
             editor.configure(width=10)
-            adaptive=ttk.Checkbutton(frame,text='Adaptive',variable=self.variables['adaptive_rays'])
+            adaptive=ttk.Checkbutton(frame,text='Adaptive scan',variable=self.variables['adaptive_rays'])
             adaptive.grid(row=0,column=1,padx=(4,0))
             self.editors['adaptive_rays']=adaptive
             adaptive_spec=next(s for s in PARAMETER_SCHEMA if s['key']=='adaptive_rays')
@@ -9361,7 +9399,15 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
         for name in ('adaptive_target_error_pct','adaptive_max_rays','adaptive_quality_scope',
                      'adaptive_min_rays','adaptive_max_passes','adaptive_max_point_time_s'):
             activity[name]=bool(activity.get(name,True)) and adaptive
-        activity['adaptive_metric_tolerance_pct']=(adaptive and raw.get('adaptive_quality_scope')=='performance')
+        # Targets and caps are shared by independent point and scan policies.
+        point_policy = self.point_sampling.get()
+        if not comparing and point_policy != 'Fixed samples':
+            for key in ('adaptive_target_error_pct', 'adaptive_min_rays', 'adaptive_max_rays',
+                        'adaptive_max_passes', 'adaptive_max_point_time_s'):
+                activity[key] = True
+        activity['adaptive_metric_tolerance_pct'] = (
+            (adaptive and raw.get('adaptive_quality_scope') == 'performance')
+            or (not comparing and point_policy == 'Adaptive + widths'))
         for spec in PARAMETER_SCHEMA:
             key = spec['key']
             if key not in self.editors:
@@ -11670,6 +11716,10 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                     if not math.isfinite(energy) or energy<=0 or (cff is not None and (not math.isfinite(cff) or cff<=1)):
                         raise ValueError('Enter a positive energy and a PGM c greater than one.')
                     point=dict(energies_eV=batch,cff=cff) if len(batch)>1 else dict(energy=energy,cff=cff)
+                    if point_action == 'point' and engine != 'Compare':
+                        policy = self.point_sampling.get()
+                        settings = dict(settings, adaptive_rays=policy != 'Fixed samples',
+                                        adaptive_quality_scope='performance' if policy == 'Adaptive + widths' else 'flux')
                     if point_action == 'point' and engine == _SCAN_INTERNAL:
                         point['all_element_footprints'] = True
                     if point_action in ('point', 'compare'):
@@ -13498,7 +13548,7 @@ class BeamlineWorkbench(WorkspaceNavigation, WorkingPointMixin, _WorkbenchAIMixi
                             include_table=model=='Detailed (LW)',view=view,spectrum_range=self.source_spectrum_range.get(),
                             show_kim=self.source_show_kim.get())
                 else:figure=panel.figure
-                figure.savefig(path,dpi=180,bbox_inches='tight',facecolor=paint.PANEL)
+                figure.savefig(path,dpi=300,bbox_inches='tight',facecolor=paint.PANEL)
                 self.status.set('Figure exported: '+Path(path).name)
             except Exception as exc:
                 messagebox.showerror('Export figure',str(exc),parent=self.root)

@@ -5957,11 +5957,11 @@ class SX700App:
             else:
                 return
         path=ask_save_file(parent=self.root,title="Save displayed plot",defaultextension=".png",
-                                         initialfile="monodesign_pgm.png",filetypes=[("PNG image","*.png"),("SVG vector image","*.svg")])
+                                         initialfile="monodesign_pgm.png",filetypes=[("PNG image","*.png"),("PDF document","*.pdf"),("SVG vector image","*.svg")])
         if not path:
             return
         try:
-            figure.savefig(path,dpi=200,bbox_inches=None if is_preview else "tight",facecolor=paint.PANEL)
+            figure.savefig(path,dpi=300,bbox_inches=None if is_preview else "tight",facecolor=paint.PANEL)
             self._export_notification("Figure exported")
         except Exception as exc:
             self.show_error("Cannot save plot",exc)

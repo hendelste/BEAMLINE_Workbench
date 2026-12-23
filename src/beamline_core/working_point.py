@@ -526,6 +526,15 @@ class WorkingPointMixin:
         self.scan_context.queue()
         self.status.set('Working point applied · local edits remain possible')
 
+    def show_point_dashboard(self):
+        from .point_dashboard import Dashboard
+        panel = getattr(self, '_point_dashboard', None)
+        if panel is None or not panel.win.winfo_exists():
+            self._point_dashboard = Dashboard(self)
+        else:
+            panel.win.deiconify()
+            panel.win.lift()
+
     def show_working_point(self):
         document = self._scan_rml_document()
         if not document:
@@ -541,6 +550,10 @@ class WorkingPointMixin:
         undulator = source['kind'] == 'undulator'
         pgm = bool(document['pgm_controls']['pgm_available'] or core._heat_ml_pair(document))
         title(panel, Path(document['summary']['path']).stem)
+        def dashboard():
+            win.destroy()
+            self.show_point_dashboard()
+        ttk.Button(panel, text='Dashboard · compare, optimize and report…', command=dashboard).pack(fill='x')
         if self.scan_context.review:
             note(panel, self.scan_context.review)
         note(panel, 'Use one point for Source, Side view, Trace point, Heatload and Broadband.'

@@ -60,7 +60,7 @@ def _export(win, figure, name):
     try:
         if Path(path).suffix.lower() not in ('.png', '.svg', '.pdf'):
             raise ValueError('Choose a PNG, SVG or PDF file.')
-        figure.savefig(path, dpi=220, bbox_inches='tight', pad_inches=.18)
+        figure.savefig(path, dpi=300, bbox_inches='tight', pad_inches=.18)
     except (OSError, ValueError) as exc:
         messagebox.showerror('Export plot', str(exc), parent=win)
 
